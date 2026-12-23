@@ -1,0 +1,16 @@
+# Unified 3-layer memory configuration.
+# Copy to memory.local.toml to customize paths (gitignored).
+
+[memory]
+# Optional markdown vault (for example an Obsidian folder) indexed into SQLite FTS5.
+# vault_path = "~/notes"
+# Optional Hermes Agent memories directory for a one-time import of USER.md / MEMORY.md.
+# hermes_memories_dir = "~/.hermes/memories"
+# Target character budget for compiled chat context (curated + recall + history).
+max_context_chars = 24000
+# Number of uncompacted messages in a thread before automatic summarization triggers.
+compaction_trigger_messages = 16
+# Role used to summarize older turns and extract durable facts ($0 via subscription).
+compaction_role = "triage"
+# Maximum vault + episodic hits injected per turn.
+recall_limit = 5

@@ -1,0 +1,45 @@
+{
+  "Version": "1.90.0-t0000000-g0000000",
+  "TUN": true,
+  "BackendState": "Running",
+  "HaveNodeKey": true,
+  "AuthURL": "",
+  "TailscaleIPs": ["100.101.102.103", "fd7a:115c:a1e0::1"],
+  "Self": {
+    "ID": "nTEST1CNTRL",
+    "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000000",
+    "HostName": "my-laptop",
+    "DNSName": "my-laptop.example-tailnet.ts.net.",
+    "OS": "macOS",
+    "UserID": 123456789,
+    "TailscaleIPs": ["100.101.102.103", "fd7a:115c:a1e0::1"],
+    "Online": true,
+    "Active": true
+  },
+  "Health": [],
+  "MagicDNSSuffix": "example-tailnet.ts.net",
+  "CurrentTailnet": {
+    "Name": "owner@example.com",
+    "StableID": "TTEST000",
+    "MagicDNSSuffix": "example-tailnet.ts.net",
+    "MagicDNSEnabled": true
+  },
+  "CertDomains": ["my-laptop.example-tailnet.ts.net"],
+  "Peer": {
+    "nodekey:1111111111111111111111111111111111111111111111111111111111111111": {
+      "HostName": "my-phone",
+      "DNSName": "my-phone.example-tailnet.ts.net.",
+      "OS": "iOS",
+      "UserID": 123456789,
+      "Online": true
+    }
+  },
+  "User": {
+    "123456789": {
+      "ID": 123456789,
+      "LoginName": "owner@example.com",
+      "DisplayName": "Example Owner"
+    }
+  },
+  "ClientVersion": null
+}

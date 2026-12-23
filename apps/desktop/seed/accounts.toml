@@ -1,0 +1,38 @@
+# Created by the theONEBOT desktop app on first run. Edit freely: the app never overwrites it.
+# Each slot is a CLI you installed and logged into yourself.
+
+[slots.claude-sub-main]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "default"
+binary = "claude"
+max_concurrency = 2
+cooldown_default_sec = 1800
+
+[slots.codex-sub-main]
+kind = "cli_sub"
+driver = "codex-cli"
+model_family = "openai"
+model = "default"
+binary = "codex"
+max_concurrency = 2
+cooldown_default_sec = 900
+
+[slots.gemini-sub-main]
+kind = "cli_sub"
+driver = "antigravity-cli"
+model_family = "gemini"
+model = "default"
+binary = "agy"
+max_concurrency = 2
+cooldown_default_sec = 600
+
+[slots.grok-sub-main]
+kind = "cli_sub"
+driver = "grok-build"
+model_family = "xai"
+model = "default"
+binary = "grok"
+max_concurrency = 2
+cooldown_default_sec = 900

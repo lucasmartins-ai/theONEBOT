@@ -1,0 +1,1648 @@
+//! Agentic DAG orchestrator with deterministic Rust guardrails, isolated git
+//! worktrees, 2-stage quality pipeline (0-token verifier + cross-family review
+//! `author_family != reviewer_family`), per-step SQLite checkpointing,
+//! `SUSPENDED_QUOTA` hibernation, and `boot_recovery()`.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use nexus_harness::{WorktreeManager, run_cli_worker_in_worktree};
+use nexus_ledger::{Ledger, NewApproval, NewTask, Task};
+use nexus_memory::prune_output;
+use nexus_protocol::{lang::pick, tr};
+use nexus_protocol::{EventType, ProjectSpec, ProviderKind, Sensitivity, TaskStatus, new_id};
+use nexus_router::{
+    ChatRequest, Message, ProviderError, RouteQuery, Router, RouterError, breaker, resolve_route,
+};
+use nexus_security::DlpRedactor;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+use crate::{OrchestratorError, Result};
+
+const WORKER_TIMEOUT: Duration = Duration::from_secs(600);
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(300);
+const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_VERIFY_OUTPUT_BYTES: usize = 64 * 1024;
+const VERIFY_PRUNE_CHARS: usize = 6_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineStage {
+    Coding,
+    Verifying,
+    Reviewing,
+    Finalizing,
+    AwaitingMergeApproval,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCheckpoint {
+    pub stage: PipelineStage,
+    pub round: u32,
+    pub repo_path: String,
+    pub base_sha: String,
+    pub worktree_path: Option<String>,
+    pub branch_name: Option<String>,
+    pub author_slot: Option<String>,
+    pub author_family: Option<String>,
+    #[serde(default)]
+    pub reviewer_slot: Option<String>,
+    #[serde(default)]
+    pub require_merge_approval: bool,
+    #[serde(default)]
+    pub approved_head_sha: Option<String>,
+    #[serde(default)]
+    pub target_branch: Option<String>,
+    pub last_feedback: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeTaskOutcome {
+    Done {
+        task_id: String,
+        worktree_path: PathBuf,
+        branch_name: String,
+        author_family: String,
+        reviewer_slot: String,
+        review_rounds: u32,
+    },
+    WaitingApproval {
+        task_id: String,
+        approval_id: String,
+        worktree_path: PathBuf,
+        branch_name: String,
+    },
+    SuspendedQuota {
+        task_id: String,
+        stage: PipelineStage,
+        resume_at: Option<i64>,
+    },
+    Cancelled {
+        task_id: String,
+    },
+    Failed {
+        task_id: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct RecoveryItem {
+    pub task: Task,
+    pub checkpoint: Option<TaskCheckpoint>,
+}
+
+#[derive(Clone)]
+pub struct DagOrchestrator {
+    ledger: Ledger,
+    router: Arc<Router>,
+    worktrees: WorktreeManager,
+    dlp: DlpRedactor,
+}
+
+impl DagOrchestrator {
+    pub fn new(
+        ledger: Ledger,
+        router: Arc<Router>,
+        worktrees: WorktreeManager,
+        dlp: DlpRedactor,
+    ) -> Self {
+        Self {
+            ledger,
+            router,
+            worktrees,
+            dlp,
+        }
+    }
+
+    pub fn worktrees(&self) -> &WorktreeManager {
+        &self.worktrees
+    }
+
+    /// Recruits a child sub-agent under `parent_task_id`, enforcing
+    /// `depth <= routing.global.max_delegation_depth` deterministically in Rust.
+    pub async fn recruit_child(
+        &self,
+        parent_task_id: &str,
+        role: &str,
+        objective: &str,
+        project_id: Option<&str>,
+        sensitivity: Sensitivity,
+    ) -> Result<String> {
+        let parent = self
+            .ledger
+            .get_task(parent_task_id)
+            .await?
+            .ok_or_else(|| OrchestratorError::TaskNotFound(parent_task_id.to_owned()))?;
+        let max_depth = i64::from(self.router.config().routing.global.max_delegation_depth);
+        if parent.depth + 1 > max_depth {
+            return Err(OrchestratorError::MaxDepthExceeded {
+                depth: parent.depth + 1,
+                max_depth,
+            });
+        }
+
+        let child_id = new_id("tsk");
+        self.ledger
+            .insert_task(&NewTask {
+                task_id: &child_id,
+                root_task_id: &parent.root_task_id,
+                parent_task_id: Some(parent_task_id),
+                role,
+                objective,
+                status: TaskStatus::Queued,
+                sensitivity,
+            })
+            .await?;
+
+        let default_budget = self.router.config().routing.global.default_task_budget_usd;
+        let budget = (default_budget > 0.0).then_some(default_budget);
+        self.ledger
+            .set_task_project_and_budget(
+                &child_id,
+                project_id.or(parent.project_id.as_deref()),
+                budget,
+            )
+            .await?;
+
+        self.ledger
+            .append_event(
+                parent_task_id,
+                EventType::Recruit,
+                &json!({
+                    "child_task_id": child_id,
+                    "role": role,
+                    "objective": objective,
+                    "depth": parent.depth + 1,
+                })
+                .to_string(),
+            )
+            .await?;
+        Ok(child_id)
+    }
+
+    /// Cancels `task_id` and all non-terminal children in its subtree.
+    pub async fn cancel_child(&self, task_id: &str) -> Result<u64> {
+        Ok(self.ledger.cancel_task_tree(task_id).await?)
+    }
+
+    /// Pauses `task_id` in `WAITING_APPROVAL` and creates a Tier 2 approval row
+    /// with DLP-redacted arguments.
+    pub async fn escalate_to_human(
+        &self,
+        task_id: &str,
+        tool_name: &str,
+        action_summary: &str,
+        args_raw: &str,
+        risk_reason: &str,
+    ) -> Result<String> {
+        let redacted = self.dlp.redact(args_raw)?;
+        let approval_id = new_id("apr");
+        self.ledger
+            .create_approval(&NewApproval {
+                approval_id: &approval_id,
+                task_id,
+                tool_name,
+                action_summary,
+                args_redacted: &redacted.text,
+                risk_reason,
+            })
+            .await?;
+        self.ledger
+            .update_task_status(task_id, TaskStatus::WaitingApproval)
+            .await?;
+        self.ledger
+            .append_event(
+                task_id,
+                EventType::ApprovalReq,
+                &json!({
+                    "approval_id": approval_id,
+                    "tool_name": tool_name,
+                    "action_summary": action_summary,
+                    "risk_reason": risk_reason,
+                })
+                .to_string(),
+            )
+            .await?;
+        Ok(approval_id)
+    }
+
+    /// Scans SQLite on daemon startup (or periodic quota wake-up) for tasks
+    /// interrupted in `RUNNING` or due to resume from `SUSPENDED_QUOTA`.
+    pub async fn boot_recovery(&self, now: i64) -> Result<Vec<RecoveryItem>> {
+        let tasks = self.ledger.list_recoverable_tasks(now).await?;
+        let mut out = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            let checkpoint = task
+                .checkpoint_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<TaskCheckpoint>(s).ok());
+            out.push(RecoveryItem { task, checkpoint });
+        }
+        Ok(out)
+    }
+
+    /// Executes (or resumes from its SQLite checkpoint) a coding task inside an
+    /// isolated git worktree through the 2-stage quality pipeline:
+    /// 1. Coder CLI worker edits inside the worktree.
+    /// 2. Deterministic verifier (`project.test_cmd` / `lint_cmd`, 0 tokens).
+    /// 3. Cross-family review (`exclude_family = author_family`, explicit `APPROVED`).
+    pub async fn run_code_task(
+        &self,
+        task_id: &str,
+        project: &ProjectSpec,
+        require_merge_approval: bool,
+    ) -> Result<CodeTaskOutcome> {
+        let task = self
+            .ledger
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_owned()))?;
+
+        if task.status == TaskStatus::Cancelled {
+            return Ok(CodeTaskOutcome::Cancelled {
+                task_id: task_id.to_owned(),
+            });
+        }
+
+        if let Some(cap) = task.budget_usd
+            && cap > 0.0
+            && task.spent_usd > cap
+        {
+            let reason = format!("budget exceeded ({:.4} > {:.4} USD)", task.spent_usd, cap);
+            self.fail_task(task_id, &reason).await?;
+            return Ok(CodeTaskOutcome::Failed {
+                task_id: task_id.to_owned(),
+                reason,
+            });
+        }
+
+        // Inspect existing checkpoint BEFORE mutating status or recreating a worktree.
+        let existing_cp = task
+            .checkpoint_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<TaskCheckpoint>(s).ok());
+
+        if let Some(cp) = &existing_cp {
+            match cp.stage {
+                PipelineStage::Completed => {
+                    return Ok(CodeTaskOutcome::Done {
+                        task_id: task_id.to_owned(),
+                        worktree_path: PathBuf::from(cp.worktree_path.as_deref().unwrap_or("")),
+                        branch_name: cp.branch_name.clone().unwrap_or_default(),
+                        author_family: cp.author_family.clone().unwrap_or_else(|| "unknown".into()),
+                        reviewer_slot: cp
+                            .reviewer_slot
+                            .clone()
+                            .unwrap_or_else(|| "checkpoint".into()),
+                        review_rounds: cp.round + 1,
+                    });
+                }
+                PipelineStage::AwaitingMergeApproval => {
+                    let pending = self.ledger.list_pending_approvals().await?;
+                    let approval_id = pending
+                        .into_iter()
+                        .find(|a| a.task_id == task_id)
+                        .map(|a| a.approval_id)
+                        .unwrap_or_default();
+                    return Ok(CodeTaskOutcome::WaitingApproval {
+                        task_id: task_id.to_owned(),
+                        approval_id,
+                        worktree_path: PathBuf::from(cp.worktree_path.as_deref().unwrap_or("")),
+                        branch_name: cp.branch_name.clone().unwrap_or_default(),
+                    });
+                }
+                PipelineStage::Verifying | PipelineStage::Reviewing | PipelineStage::Finalizing => {
+                    // Never silently recreate a clean worktree when resuming past Coding.
+                    let missing = cp
+                        .worktree_path
+                        .as_deref()
+                        .map(|p| !Path::new(p).is_dir())
+                        .unwrap_or(true);
+                    if missing {
+                        let reason = format!(
+                            "worktree missing while resuming stage {:?}; refusing to run on clean checkout",
+                            cp.stage
+                        );
+                        self.fail_task(task_id, &reason).await?;
+                        return Ok(CodeTaskOutcome::Failed {
+                            task_id: task_id.to_owned(),
+                            reason,
+                        });
+                    }
+                }
+                PipelineStage::Coding => {}
+            }
+        }
+
+        let max_rounds = self.router.config().routing.global.max_review_rounds.max(1);
+        let repo_path = PathBuf::from(
+            existing_cp
+                .as_ref()
+                .map_or(project.repo_path.as_str(), |c| c.repo_path.as_str()),
+        );
+        let handle = self.worktrees.create(&repo_path, task_id).await?;
+        let mut cp = match existing_cp {
+            Some(mut c) => {
+                c.worktree_path = Some(handle.worktree_path.to_string_lossy().into_owned());
+                c.branch_name = Some(handle.branch_name.clone());
+                c
+            }
+            None => TaskCheckpoint {
+                stage: PipelineStage::Coding,
+                round: 0,
+                repo_path: handle.repo_path.to_string_lossy().into_owned(),
+                base_sha: handle.base_sha.clone(),
+                worktree_path: Some(handle.worktree_path.to_string_lossy().into_owned()),
+                branch_name: Some(handle.branch_name.clone()),
+                author_slot: task.assigned_slot.clone(),
+                author_family: task.author_family.clone(),
+                reviewer_slot: None,
+                require_merge_approval,
+                approved_head_sha: None,
+                target_branch: None,
+                last_feedback: None,
+            },
+        };
+
+        self.ledger
+            .update_task_execution(
+                task_id,
+                cp.author_slot.as_deref(),
+                cp.author_family.as_deref(),
+                cp.worktree_path.as_deref(),
+                cp.branch_name.as_deref(),
+            )
+            .await?;
+        if !self
+            .persist_checkpoint(task_id, TaskStatus::Running, &cp, None)
+            .await?
+        {
+            return Ok(CodeTaskOutcome::Cancelled {
+                task_id: task_id.to_owned(),
+            });
+        }
+
+        loop {
+            if self.is_cancelled(task_id).await? {
+                return Ok(CodeTaskOutcome::Cancelled {
+                    task_id: task_id.to_owned(),
+                });
+            }
+
+            // --- Stage 1: Coder CLI worker inside isolated worktree
+            if cp.stage == PipelineStage::Coding {
+                match self
+                    .run_coder_stage(task_id, &task, project, &handle.worktree_path, &cp)
+                    .await?
+                {
+                    CoderOutcome::Completed {
+                        slot_id,
+                        model_family,
+                    } => {
+                        cp.author_slot = Some(slot_id.clone());
+                        cp.author_family = Some(model_family.clone());
+                        self.ledger
+                            .update_task_execution(
+                                task_id,
+                                Some(&slot_id),
+                                Some(&model_family),
+                                None,
+                                None,
+                            )
+                            .await?;
+
+                        let diff =
+                            WorktreeManager::diff(&handle.worktree_path, &cp.base_sha).await?;
+                        self.ledger
+                            .append_event(
+                                task_id,
+                                EventType::DiffSnapshot,
+                                &json!({
+                                    "round": cp.round,
+                                    "files_changed": diff.files_changed,
+                                    "truncated": diff.truncated,
+                                    "patch_bytes": diff.patch.len(),
+                                })
+                                .to_string(),
+                            )
+                            .await?;
+
+                        cp.stage = PipelineStage::Verifying;
+                        if !self
+                            .persist_checkpoint(task_id, TaskStatus::Running, &cp, None)
+                            .await?
+                        {
+                            return Ok(CodeTaskOutcome::Cancelled {
+                                task_id: task_id.to_owned(),
+                            });
+                        }
+                    }
+                    CoderOutcome::SuspendedQuota { retry_at } => {
+                        if !self
+                            .persist_checkpoint(
+                                task_id,
+                                TaskStatus::SuspendedQuota,
+                                &cp,
+                                Some(retry_at),
+                            )
+                            .await?
+                        {
+                            return Ok(CodeTaskOutcome::Cancelled {
+                                task_id: task_id.to_owned(),
+                            });
+                        }
+                        return Ok(CodeTaskOutcome::SuspendedQuota {
+                            task_id: task_id.to_owned(),
+                            stage: PipelineStage::Coding,
+                            resume_at: Some(retry_at),
+                        });
+                    }
+                    CoderOutcome::Failed(reason) => {
+                        self.fail_task(task_id, &reason).await?;
+                        return Ok(CodeTaskOutcome::Failed {
+                            task_id: task_id.to_owned(),
+                            reason,
+                        });
+                    }
+                }
+            }
+
+            if self.is_cancelled(task_id).await? {
+                return Ok(CodeTaskOutcome::Cancelled {
+                    task_id: task_id.to_owned(),
+                });
+            }
+
+            // --- Stage 2a: Deterministic Verifier (0 tokens)
+            if cp.stage == PipelineStage::Verifying {
+                let verify = run_deterministic_verify(&handle.worktree_path, project).await;
+                self.ledger
+                    .append_event(
+                        task_id,
+                        EventType::VerifyResult,
+                        &json!({
+                            "round": cp.round,
+                            "passed": verify.passed,
+                            "command": verify.command,
+                            "output": verify.output,
+                        })
+                        .to_string(),
+                    )
+                    .await?;
+
+                if !verify.passed {
+                    if cp.round + 1 >= max_rounds {
+                        let reason = format!(
+                            "deterministic verification failed after {} round(s): {}",
+                            cp.round + 1,
+                            prune_output(&verify.output, 300)
+                        );
+                        self.fail_task(task_id, &reason).await?;
+                        return Ok(CodeTaskOutcome::Failed {
+                            task_id: task_id.to_owned(),
+                            reason,
+                        });
+                    }
+                    cp.round += 1;
+                    cp.last_feedback = Some(format!(
+                        "Verification command `{}` failed:\n{}",
+                        verify.command, verify.output
+                    ));
+                    cp.stage = PipelineStage::Coding;
+                    if !self
+                        .persist_checkpoint(task_id, TaskStatus::Running, &cp, None)
+                        .await?
+                    {
+                        return Ok(CodeTaskOutcome::Cancelled {
+                            task_id: task_id.to_owned(),
+                        });
+                    }
+                    continue;
+                }
+
+                cp.stage = PipelineStage::Reviewing;
+                if !self
+                    .persist_checkpoint(task_id, TaskStatus::Running, &cp, None)
+                    .await?
+                {
+                    return Ok(CodeTaskOutcome::Cancelled {
+                        task_id: task_id.to_owned(),
+                    });
+                }
+            }
+
+            if self.is_cancelled(task_id).await? {
+                return Ok(CodeTaskOutcome::Cancelled {
+                    task_id: task_id.to_owned(),
+                });
+            }
+
+            // --- Stage 2b: Cross-Family Review (author_family != reviewer_family)
+            if cp.stage == PipelineStage::Reviewing {
+                let diff = WorktreeManager::diff(&handle.worktree_path, &cp.base_sha).await?;
+                let review_prompt = self
+                    .dlp
+                    .redact(&format!(
+                        "Review the following diff for objective: {}\n\
+                         Start your first line with `APPROVED` or `CHANGES_REQUESTED` followed by concise findings.\n\n\
+                         Files: {:?}\nTruncated: {}\n```diff\n{}\n```",
+                        task.objective,
+                        diff.files_changed,
+                        diff.truncated,
+                        prune_output(&diff.patch, 14_000)
+                    ))?
+                    .text;
+
+                let reviewer_override = project.role_overrides.get("reviewer").map(Vec::as_slice);
+                let query = RouteQuery {
+                    role: "reviewer",
+                    live_override: None,
+                    project_override: reviewer_override,
+                    exclude_family: cp.author_family.as_deref(),
+                    cache_affinity_slot: cp.reviewer_slot.as_deref(),
+                    sensitivity: task.sensitivity,
+                };
+                let req = ChatRequest {
+                    system: Some(
+                        "You are a strict cross-family code reviewer. Be concise and objective."
+                            .to_owned(),
+                    ),
+                    messages: vec![Message::user(review_prompt)],
+                    ..ChatRequest::default()
+                };
+
+                match self.router.call(task_id, &query, &req, &mut |_| {}).await {
+                    Ok(routed) => {
+                        let review_text = routed.response.text();
+                        let approved = is_review_approved(&review_text);
+                        let reviewer_family = self
+                            .router
+                            .config()
+                            .accounts
+                            .slots
+                            .get(&routed.slot_id)
+                            .map(|s| s.model_family.clone())
+                            .unwrap_or_else(|| "unknown".into());
+
+                        self.ledger
+                            .append_event(
+                                task_id,
+                                EventType::ReviewResult,
+                                &json!({
+                                    "round": cp.round,
+                                    "reviewer_slot": routed.slot_id,
+                                    "reviewer_family": reviewer_family,
+                                    "author_family": cp.author_family,
+                                    "approved": approved,
+                                    "summary": prune_output(&review_text, 600),
+                                })
+                                .to_string(),
+                            )
+                            .await?;
+
+                        if !approved {
+                            if cp.round + 1 >= max_rounds {
+                                let reason = format!(
+                                    "cross-review did not approve after {} round(s): {}",
+                                    cp.round + 1,
+                                    prune_output(&review_text, 300)
+                                );
+                                self.fail_task(task_id, &reason).await?;
+                                return Ok(CodeTaskOutcome::Failed {
+                                    task_id: task_id.to_owned(),
+                                    reason,
+                                });
+                            }
+                            cp.round += 1;
+                            cp.last_feedback = Some(format!(
+                                "Cross-review ({}) requested changes:\n{}",
+                                routed.slot_id, review_text
+                            ));
+                            cp.stage = PipelineStage::Coding;
+                            if !self
+                                .persist_checkpoint(task_id, TaskStatus::Running, &cp, None)
+                                .await?
+                            {
+                                return Ok(CodeTaskOutcome::Cancelled {
+                                    task_id: task_id.to_owned(),
+                                });
+                            }
+                            continue;
+                        }
+
+                        cp.reviewer_slot = Some(routed.slot_id);
+                        cp.stage = PipelineStage::Finalizing;
+                        if !self
+                            .persist_checkpoint(task_id, TaskStatus::Running, &cp, None)
+                            .await?
+                        {
+                            return Ok(CodeTaskOutcome::Cancelled {
+                                task_id: task_id.to_owned(),
+                            });
+                        }
+                    }
+                    Err(RouterError::AllSlotsUnavailable {
+                        retry_at: Some(retry_at),
+                        ..
+                    }) => {
+                        if !self
+                            .persist_checkpoint(
+                                task_id,
+                                TaskStatus::SuspendedQuota,
+                                &cp,
+                                Some(retry_at),
+                            )
+                            .await?
+                        {
+                            return Ok(CodeTaskOutcome::Cancelled {
+                                task_id: task_id.to_owned(),
+                            });
+                        }
+                        return Ok(CodeTaskOutcome::SuspendedQuota {
+                            task_id: task_id.to_owned(),
+                            stage: PipelineStage::Reviewing,
+                            resume_at: Some(retry_at),
+                        });
+                    }
+                    Err(e) => {
+                        let reason = format!("reviewer unavailable: {e}");
+                        self.fail_task(task_id, &reason).await?;
+                        return Ok(CodeTaskOutcome::Failed {
+                            task_id: task_id.to_owned(),
+                            reason,
+                        });
+                    }
+                }
+            }
+
+            // --- Stage 3: Finalizing (commit approved diff + optional atomic Tier 2 merge gate)
+            if cp.stage == PipelineStage::Finalizing {
+                if self.is_cancelled(task_id).await? {
+                    return Ok(CodeTaskOutcome::Cancelled {
+                        task_id: task_id.to_owned(),
+                    });
+                }
+                let diff = WorktreeManager::diff(&handle.worktree_path, &cp.base_sha).await?;
+                let _ = WorktreeManager::commit_all(
+                    &handle.worktree_path,
+                    &format!("nexus({task_id}): {}", prune_output(&task.objective, 72)),
+                )
+                .await?;
+
+                let reviewer_slot = cp
+                    .reviewer_slot
+                    .clone()
+                    .unwrap_or_else(|| "reviewer".into());
+                if cp.require_merge_approval {
+                    cp.stage = PipelineStage::AwaitingMergeApproval;
+                    cp.approved_head_sha = WorktreeManager::head_sha(&handle.worktree_path).await.ok();
+                    cp.target_branch = WorktreeManager::current_branch(Path::new(&cp.repo_path)).await.ok();
+                    let cp_json = serde_json::to_string(&cp)?;
+                    let approval_id = new_id("apr");
+                    let summary = format!(
+                        "Branch `{}` ({}) verified & reviewed by `{}` ({} files changed)",
+                        handle.branch_name,
+                        cp.approved_head_sha
+                            .as_deref()
+                            .map(|s| &s[..s.len().min(10)])
+                            .unwrap_or("head"),
+                        reviewer_slot,
+                        diff.files_changed.len()
+                    );
+                    let args_redacted = self.dlp.redact(&handle.branch_name)?.text;
+                    let ev_payload = json!({
+                        "approval_id": approval_id,
+                        "tool_name": "git.merge_main",
+                        "action_summary": summary,
+                        "head_sha": cp.approved_head_sha,
+                        "target_branch": cp.target_branch,
+                        "risk_reason": "Tier 2 merge to main requires explicit approval",
+                    })
+                    .to_string();
+                    let safe_obj = self
+                        .dlp
+                        .redact(&task.objective)
+                        .map(|r| r.text)
+                        .unwrap_or_else(|_| "[redacted]".to_owned());
+                    let approval_payload = json!({
+                        "kind": "git_merge",
+                        "task_id": task_id,
+                        "repo_path": cp.repo_path,
+                        "worktree_path": handle.worktree_path.to_string_lossy(),
+                        "branch_name": handle.branch_name,
+                        "head_sha": cp.approved_head_sha,
+                        "target_branch": cp.target_branch,
+                        "objective": safe_obj,
+                    })
+                    .to_string();
+                    if !self
+                        .ledger
+                        .save_checkpoint_with_approval_payload(
+                            task_id,
+                            i64::from(cp.round),
+                            &cp_json,
+                            &NewApproval {
+                                approval_id: &approval_id,
+                                task_id,
+                                tool_name: "git.merge_main",
+                                action_summary: &summary,
+                                args_redacted: &args_redacted,
+                                risk_reason: "Tier 2 merge to main requires explicit approval",
+                            },
+                            Some(&approval_payload),
+                            &ev_payload,
+                        )
+                        .await?
+                    {
+                        return Ok(CodeTaskOutcome::Cancelled {
+                            task_id: task_id.to_owned(),
+                        });
+                    }
+                    return Ok(CodeTaskOutcome::WaitingApproval {
+                        task_id: task_id.to_owned(),
+                        approval_id,
+                        worktree_path: handle.worktree_path,
+                        branch_name: handle.branch_name,
+                    });
+                }
+
+                cp.stage = PipelineStage::Completed;
+                if !self
+                    .persist_checkpoint(task_id, TaskStatus::Done, &cp, None)
+                    .await?
+                {
+                    return Ok(CodeTaskOutcome::Cancelled {
+                        task_id: task_id.to_owned(),
+                    });
+                }
+                return Ok(CodeTaskOutcome::Done {
+                    task_id: task_id.to_owned(),
+                    worktree_path: handle.worktree_path,
+                    branch_name: handle.branch_name,
+                    author_family: cp.author_family.unwrap_or_else(|| "unknown".into()),
+                    reviewer_slot,
+                    review_rounds: cp.round + 1,
+                });
+            }
+        }
+    }
+
+    /// Executes a previously approved Tier 2 `git.merge_main` gate: merges the
+    /// task's `nexus/*` branch into the main repository, removes the worktree,
+    /// and advances the SQLite checkpoint to `Completed` / `DONE`.
+    pub async fn complete_approved_merge(&self, task_id: &str) -> Result<String> {
+        let task = self
+            .ledger
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| OrchestratorError::TaskNotFound(task_id.to_owned()))?;
+        if task.status != TaskStatus::WaitingApproval {
+            return Err(OrchestratorError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "task `{task_id}` is in status `{}` (expected WAITING_APPROVAL)",
+                    task.status
+                ),
+            )));
+        }
+        let mut cp: TaskCheckpoint = task
+            .checkpoint_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .ok_or_else(|| {
+                OrchestratorError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("task `{task_id}` missing structured checkpoint for merge"),
+                ))
+            })?;
+        if cp.stage != PipelineStage::AwaitingMergeApproval {
+            return Err(OrchestratorError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "task `{task_id}` checkpoint stage `{:?}` is not AwaitingMergeApproval",
+                    cp.stage
+                ),
+            )));
+        }
+        if !self.ledger.has_approved_tool(task_id, "git.merge_main").await? {
+            return Err(OrchestratorError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("task `{task_id}` has no APPROVED git.merge_main record"),
+            )));
+        }
+        let branch_name = cp
+            .branch_name
+            .clone()
+            .or(task.branch_name.clone())
+            .ok_or_else(|| {
+                OrchestratorError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("task `{task_id}` missing branch_name"),
+                ))
+            })?;
+        let repo_path = PathBuf::from(&cp.repo_path);
+        let safe_objective = self
+            .dlp
+            .redact(&task.objective)
+            .map(|r| r.text)
+            .unwrap_or_else(|_| "approved task".to_owned());
+        let commit_msg = format!(
+            "merge({task_id}): {}",
+            prune_output(&safe_objective, 72)
+        );
+        let merge_sha = WorktreeManager::merge_branch_verified(
+            &repo_path,
+            &branch_name,
+            &commit_msg,
+            cp.approved_head_sha.as_deref(),
+            cp.target_branch.as_deref(),
+        )
+        .await?;
+        let mut cleanup_note = pick("Worktree cleaned up.", "Worktree limpo.").to_owned();
+        if let Some(wt_str) = cp.worktree_path.as_deref().or(task.worktree_path.as_deref()) {
+            let root = self.worktrees.worktrees_root();
+            let wt_path = Path::new(wt_str);
+            let confined = nexus_protocol::os::canonicalize(root)
+                .ok()
+                .zip(nexus_protocol::os::canonicalize(wt_path).ok())
+                .is_some_and(|(rc, wc)| wc.starts_with(&rc));
+            if confined {
+                if let Err(e) =
+                    WorktreeManager::remove(&repo_path, wt_path, Some(&branch_name), true).await
+                {
+                    tracing::warn!(task_id, error = %e, "worktree cleanup after merge failed");
+                    cleanup_note = tr!("Warning: worktree cleanup failed ({e}).", "Aviso: limpeza do worktree falhou ({e}).");
+                }
+            } else {
+                cleanup_note = pick("Warning: the worktree is outside the managed root and was not removed.", "Aviso: worktree fora da raiz gerenciada não foi removido.").to_owned();
+            }
+        }
+        cp.stage = PipelineStage::Completed;
+        let saved = self
+            .persist_checkpoint(task_id, TaskStatus::Done, &cp, None)
+            .await?;
+        if !saved {
+            tracing::warn!(task_id, "task checkpoint not updated after merge (possibly cancelled)");
+        }
+        let _ = self
+            .ledger
+            .append_event(
+                task_id,
+                EventType::ApprovalExecuted,
+                &json!({
+                    "tool_name": "git.merge_main",
+                    "branch_name": branch_name,
+                    "merge_sha": merge_sha,
+                    "status": "merged",
+                })
+                .to_string(),
+            )
+            .await;
+        Ok(tr!(
+            "Branch `{branch_name}` merged (commit `{}`). {cleanup_note}",
+            "Branch `{branch_name}` mesclada com sucesso (commit `{}`). {cleanup_note}",
+            &merge_sha[..merge_sha.len().min(10)]
+        ))
+    }
+
+    async fn is_cancelled(&self, task_id: &str) -> Result<bool> {
+        Ok(self
+            .ledger
+            .get_task(task_id)
+            .await?
+            .is_some_and(|t| t.status == TaskStatus::Cancelled))
+    }
+
+    async fn run_coder_stage(
+        &self,
+        task_id: &str,
+        task: &Task,
+        project: &ProjectSpec,
+        wt_path: &Path,
+        cp: &TaskCheckpoint,
+    ) -> Result<CoderOutcome> {
+        let mut prompt_text = format!(
+            "Implement the following objective in the current git worktree:\n{}\n",
+            task.objective
+        );
+        if let Some(fb) = &cp.last_feedback {
+            prompt_text.push_str(&format!("\nPrevious round feedback to address:\n{fb}\n"));
+        }
+        let redacted = self.dlp.redact(&prompt_text)?;
+        let req = ChatRequest {
+            system: Some(
+                "You are a focused coding agent working inside an isolated git worktree. Make clean minimal edits."
+                    .to_owned(),
+            ),
+            messages: vec![Message::user(redacted.text)],
+            ..ChatRequest::default()
+        };
+
+        let coder_override = project.role_overrides.get("coder").map(Vec::as_slice);
+        let query = RouteQuery {
+            role: "coder",
+            live_override: None,
+            project_override: coder_override,
+            exclude_family: None,
+            cache_affinity_slot: cp.author_slot.as_deref(),
+            sensitivity: task.sensitivity,
+        };
+        let mut candidates = resolve_route(self.router.config(), &query)
+            .map_err(|e| OrchestratorError::Router(RouterError::Route(e)))?;
+        if coder_override.is_none()
+            && let Some(warm_slot) = query.cache_affinity_slot
+            && let Some(pos) = candidates.iter().position(|c| c.slot_id == warm_slot)
+            && pos > 0
+        {
+            let warm = candidates.remove(pos);
+            candidates.insert(0, warm);
+        }
+
+        let now = now_secs();
+        let mut earliest_retry: Option<i64> = None;
+
+        for c in candidates {
+            // Only CLI subscription workers can actually edit files inside a worktree.
+            if c.spec.kind != ProviderKind::CliSub {
+                continue;
+            }
+            if !self
+                .router
+                .within_daily_cap(c.slot_id, c.spec)
+                .await
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let Some(_conc_lease) = self
+                .router
+                .try_acquire_concurrency(c.slot_id, c.spec.max_concurrency)
+            else {
+                earliest_retry = min_opt(earliest_retry, Some(now + 5));
+                continue;
+            };
+            let peeked = breaker::peek(&self.ledger, c.slot_id, now).await?;
+            if let Some(breaker::Acquire::Skip { until, .. }) = peeked {
+                earliest_retry = min_opt(earliest_retry, until);
+                continue;
+            }
+            let probe = match peeked {
+                Some(_) => false,
+                None => match breaker::claim_probe(&self.ledger, c.slot_id, now).await? {
+                    breaker::Acquire::Use { probe } => probe,
+                    breaker::Acquire::Skip { until, .. } => {
+                        earliest_retry = min_opt(earliest_retry, until);
+                        continue;
+                    }
+                },
+            };
+
+            let result = match tokio::time::timeout(
+                WORKER_TIMEOUT,
+                run_cli_worker_in_worktree(c.spec, wt_path, &req),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => Err(ProviderError::transient(
+                    format!("worker timed out after {}s", WORKER_TIMEOUT.as_secs()),
+                    None,
+                )),
+            };
+
+            match result {
+                Ok((_, usage)) => {
+                    let done_now = now_secs();
+                    breaker::record_success(&self.ledger, c.slot_id, probe, done_now).await?;
+                    let u = usage.unwrap_or_default();
+                    let pool_name = c.spec.effective_quota_pool(c.slot_id);
+                    let cost_usd = c.spec.estimate_cost_usd(u.input_tokens, u.output_tokens);
+                    let _ = self
+                        .ledger
+                        .record_slot_usage_with_cache_tokens(
+                            c.slot_id,
+                            pool_name,
+                            u.input_tokens,
+                            u.output_tokens,
+                            u.cache_read_tokens,
+                            u.cache_write_tokens,
+                            cost_usd,
+                            done_now,
+                        )
+                        .await;
+                    self.ledger
+                        .append_event_with_tokens(
+                            task_id,
+                            EventType::ModelCall,
+                            &json!({
+                                "role": "coder",
+                                "slot_id": c.slot_id,
+                                "quota_pool": pool_name,
+                                "model": c.spec.model,
+                                "mode": "worktree_worker",
+                                "cost_usd": cost_usd,
+                            })
+                            .to_string(),
+                            u.input_tokens,
+                            u.output_tokens,
+                        )
+                        .await?;
+                    return Ok(CoderOutcome::Completed {
+                        slot_id: c.slot_id.to_owned(),
+                        model_family: c.spec.model_family.clone(),
+                    });
+                }
+                Err(e) => {
+                    // Reset any partial edits left by the failed worker so the
+                    // fallback family starts from a clean base and never leaks
+                    // unattributed edits from another model family.
+                    if cp.round == 0 {
+                        let _ = WorktreeManager::reset_clean(wt_path, &cp.base_sha).await;
+                    }
+                    let until = breaker::record_failure(
+                        &self.ledger,
+                        c.slot_id,
+                        c.spec,
+                        &e,
+                        probe,
+                        now_secs(),
+                    )
+                    .await?;
+                    earliest_retry = min_opt(earliest_retry, until);
+                    self.ledger
+                        .append_event(
+                            task_id,
+                            EventType::SlotSwitch,
+                            &json!({
+                                "role": "coder",
+                                "from": c.slot_id,
+                                "reason": e.reason(),
+                                "detail": e.detail(),
+                            })
+                            .to_string(),
+                        )
+                        .await?;
+                    continue;
+                }
+            }
+        }
+
+        match earliest_retry {
+            Some(retry_at) => Ok(CoderOutcome::SuspendedQuota { retry_at }),
+            None => Ok(CoderOutcome::Failed(
+                "no healthy cli_sub coder slot available (and no cooldown retry time)".into(),
+            )),
+        }
+    }
+
+    async fn persist_checkpoint(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+        cp: &TaskCheckpoint,
+        resume_at: Option<i64>,
+    ) -> Result<bool> {
+        let json_str = serde_json::to_string(cp)?;
+        let saved = self
+            .ledger
+            .save_task_checkpoint(task_id, status, i64::from(cp.round), &json_str, resume_at)
+            .await?;
+        Ok(saved)
+    }
+
+    async fn fail_task(&self, task_id: &str, reason: &str) -> Result<()> {
+        if self.is_cancelled(task_id).await.unwrap_or(false) {
+            return Ok(());
+        }
+        let _ = self
+            .ledger
+            .update_task_status(task_id, TaskStatus::Failed)
+            .await;
+        let _ = self
+            .ledger
+            .append_event(
+                task_id,
+                EventType::Error,
+                &json!({"reason": reason}).to_string(),
+            )
+            .await;
+        Ok(())
+    }
+}
+
+enum CoderOutcome {
+    Completed {
+        slot_id: String,
+        model_family: String,
+    },
+    SuspendedQuota {
+        retry_at: i64,
+    },
+    Failed(String),
+}
+
+struct VerifyOutcome {
+    passed: bool,
+    command: String,
+    output: String,
+}
+
+async fn run_deterministic_verify(wt_path: &Path, project: &ProjectSpec) -> VerifyOutcome {
+    let mut cmds = Vec::new();
+    if let Some(t) = project.test_cmd.as_deref().filter(|s| !s.trim().is_empty()) {
+        cmds.push(t);
+    }
+    if let Some(l) = project.lint_cmd.as_deref().filter(|s| !s.trim().is_empty()) {
+        cmds.push(l);
+    }
+    if cmds.is_empty() {
+        return VerifyOutcome {
+            passed: true,
+            command: "(none configured)".into(),
+            output: "no test/lint command configured".into(),
+        };
+    }
+
+    for cmd_str in cmds {
+        let res = run_shell_in_worktree(wt_path, cmd_str).await;
+        if !res.passed {
+            return res;
+        }
+    }
+    VerifyOutcome {
+        passed: true,
+        command: project
+            .test_cmd
+            .clone()
+            .or_else(|| project.lint_cmd.clone())
+            .unwrap_or_default(),
+        output: "all deterministic checks passed".into(),
+    }
+}
+
+async fn run_shell_in_worktree(wt_path: &Path, cmd_str: &str) -> VerifyOutcome {
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("sh");
+    #[cfg(not(windows))]
+    cmd.arg("-c").arg(cmd_str);
+    #[cfg(windows)]
+    let mut cmd = match nexus_protocol::os::shell_command(cmd_str) {
+        Ok(c) => Command::from(c),
+        Err(e) => {
+            return VerifyOutcome {
+                passed: false,
+                command: cmd_str.to_owned(),
+                output: format!("failed to spawn verifier: {e}"),
+            };
+        }
+    };
+    cmd.current_dir(wt_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return VerifyOutcome {
+                passed: false,
+                command: cmd_str.to_owned(),
+                output: format!("failed to spawn verifier: {e}"),
+            };
+        }
+    };
+    let mut tree = nexus_protocol::os::ProcessTree::adopt(child.id());
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let mut out_task = tokio::spawn(async move { read_capped(&mut stdout).await });
+    let mut err_task = tokio::spawn(async move { read_capped(&mut stderr).await });
+
+    let status = match tokio::time::timeout(VERIFY_TIMEOUT, child.wait()).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            out_task.abort();
+            err_task.abort();
+            return VerifyOutcome {
+                passed: false,
+                command: cmd_str.to_owned(),
+                output: format!("verifier wait failed: {e}"),
+            };
+        }
+        Err(_) => {
+            tree.kill();
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            out_task.abort();
+            err_task.abort();
+            return VerifyOutcome {
+                passed: false,
+                command: cmd_str.to_owned(),
+                output: format!("verifier timed out after {}s", VERIFY_TIMEOUT.as_secs()),
+            };
+        }
+    };
+    let out_s = match tokio::time::timeout(OUTPUT_DRAIN_TIMEOUT, &mut out_task).await {
+        Ok(Ok(s)) => s,
+        _ => {
+            out_task.abort();
+            String::new()
+        }
+    };
+    let err_s = match tokio::time::timeout(OUTPUT_DRAIN_TIMEOUT, &mut err_task).await {
+        Ok(Ok(s)) => s,
+        _ => {
+            err_task.abort();
+            String::new()
+        }
+    };
+    let combined = format!("{out_s}\n{err_s}");
+    VerifyOutcome {
+        passed: status.success(),
+        command: cmd_str.to_owned(),
+        output: prune_output(combined.trim(), VERIFY_PRUNE_CHARS),
+    }
+}
+
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> String {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 2048];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if kept.len() < MAX_VERIFY_OUTPUT_BYTES {
+                    let take = (MAX_VERIFY_OUTPUT_BYTES - kept.len()).min(n);
+                    kept.extend_from_slice(&buf[..take]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+/// Fail-closed verdict check: requires an explicit leading `APPROVED` token and
+/// rejects empty responses or any response mentioning `CHANGES_REQUESTED`.
+fn is_review_approved(text: &str) -> bool {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if first.is_empty() || text.to_ascii_uppercase().contains("CHANGES_REQUESTED") {
+        return false;
+    }
+    first == "APPROVED"
+        || first.starts_with("APPROVED ")
+        || first.starts_with("APPROVED:")
+        || first.starts_with("APPROVED.")
+        || first.starts_with("APPROVED!")
+}
+
+fn min_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+// The fake CLIs below are `#!/bin/sh` scripts.
+#[cfg(all(test, unix))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use nexus_harness::register_cli_drivers;
+    use nexus_protocol::{Config, DlpConfig};
+    use nexus_security::MemoryStore;
+
+    fn write_exec(dir: &Path, name: &str, body: &str) -> String {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&p, perms).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    async fn init_repo(dir: &Path) {
+        for args in [
+            &["init"][..],
+            &["config", "user.email", "test@nexus.local"],
+            &["config", "user.name", "Nexus Test"],
+        ] {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .await
+                .unwrap();
+            assert!(ok.success());
+        }
+        std::fs::write(dir.join("app.txt"), "initial\n").unwrap();
+        assert!(
+            Command::new("git")
+                .args(["-C", dir.to_str().unwrap(), "add", "app.txt"])
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["-C", dir.to_str().unwrap(), "commit", "-m", "init"])
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn review_verdict_is_fail_closed() {
+        assert!(is_review_approved("APPROVED\nLooks good."));
+        assert!(is_review_approved("  approved: clean"));
+        assert!(!is_review_approved(""));
+        assert!(!is_review_approved("Looks mostly fine but fix null check."));
+        assert!(!is_review_approved("APPROVED\nActually CHANGES_REQUESTED"));
+    }
+
+    #[tokio::test]
+    async fn code_pipeline_enforces_cross_family_review_and_depth_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo).await;
+
+        let claude_coder = write_exec(
+            tmp.path(),
+            "fake-claude",
+            r#"cat >/dev/null
+echo "feature-done" > app.txt
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"edited app.txt"}}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":10,"output_tokens":5}}\n'"#,
+        );
+        let codex_reviewer = write_exec(
+            tmp.path(),
+            "fake-codex",
+            r#"cat >/dev/null
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"APPROVED\\nClean change."}}\n'
+printf '{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":4}}\n'"#,
+        );
+
+        let cfg_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            format!(
+                r#"
+[slots.claude-sub]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "default"
+binary = "{claude_coder}"
+
+[slots.codex-sub]
+kind = "cli_sub"
+driver = "codex-cli"
+model_family = "openai"
+model = "default"
+binary = "{codex_reviewer}"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 1
+max_review_rounds = 2
+default_task_budget_usd = 0.0
+
+[roles.coder]
+strategy = "subscription_first"
+chain = ["claude-sub", "codex-sub"]
+
+[roles.reviewer]
+strategy = "different_family_than_author"
+chain = ["claude-sub", "codex-sub"]
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+
+        let orch = DagOrchestrator::new(
+            ledger.clone(),
+            Arc::new(router),
+            WorktreeManager::new(tmp.path().join("worktrees")),
+            DlpRedactor::new(DlpConfig::default()),
+        );
+
+        ledger
+            .insert_task(&NewTask {
+                task_id: "tsk_root",
+                root_task_id: "tsk_root",
+                parent_task_id: None,
+                role: "lead",
+                objective: "ship feature",
+                status: TaskStatus::Running,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+        let child_id = orch
+            .recruit_child(
+                "tsk_root",
+                "coder",
+                "write feature-done into app.txt",
+                Some("demo"),
+                Sensitivity::Standard,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            orch.recruit_child(&child_id, "coder", "too deep", None, Sensitivity::Standard)
+                .await,
+            Err(OrchestratorError::MaxDepthExceeded { .. })
+        ));
+
+        let proj = ProjectSpec {
+            repo_path: repo.to_string_lossy().into_owned(),
+            test_cmd: Some("grep -q feature-done app.txt".into()),
+            lint_cmd: None,
+            role_overrides: BTreeMap::new(),
+        };
+        let outcome = orch.run_code_task(&child_id, &proj, false).await.unwrap();
+        match outcome {
+            CodeTaskOutcome::Done {
+                author_family,
+                reviewer_slot,
+                ..
+            } => {
+                assert_eq!(author_family, "claude");
+                assert_eq!(reviewer_slot, "codex-sub");
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(repo.join("app.txt")).unwrap(),
+            "initial\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_suspension_and_checkpoint_recovery_resume_at_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo).await;
+
+        let claude_coder = write_exec(
+            tmp.path(),
+            "fake-claude",
+            r#"cat >/dev/null
+echo "ok-work" > app.txt
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"done"}}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":5,"output_tokens":3}}\n'"#,
+        );
+        let codex_429 = write_exec(
+            tmp.path(),
+            "fake-codex-429",
+            r#"cat >/dev/null
+echo "Error: rate limit exceeded, try again in 60s" >&2
+exit 1"#,
+        );
+
+        let cfg_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            format!(
+                r#"
+[slots.claude-sub]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "default"
+binary = "{claude_coder}"
+
+[slots.codex-sub]
+kind = "cli_sub"
+driver = "codex-cli"
+model_family = "openai"
+model = "default"
+binary = "{codex_429}"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 2
+default_task_budget_usd = 0.0
+
+[roles.coder]
+strategy = "subscription_first"
+chain = ["claude-sub"]
+
+[roles.reviewer]
+strategy = "different_family_than_author"
+chain = ["codex-sub"]
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+
+        let orch = DagOrchestrator::new(
+            ledger.clone(),
+            Arc::new(router),
+            WorktreeManager::new(tmp.path().join("worktrees")),
+            DlpRedactor::new(DlpConfig::default()),
+        );
+        ledger
+            .insert_task(&NewTask {
+                task_id: "tsk_q",
+                root_task_id: "tsk_q",
+                parent_task_id: None,
+                role: "coder",
+                objective: "test suspend",
+                status: TaskStatus::Queued,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+
+        let proj = ProjectSpec {
+            repo_path: repo.to_string_lossy().into_owned(),
+            test_cmd: Some("grep -q ok-work app.txt".into()),
+            lint_cmd: None,
+            role_overrides: BTreeMap::new(),
+        };
+        let out = orch.run_code_task("tsk_q", &proj, false).await.unwrap();
+        let resume_at = match out {
+            CodeTaskOutcome::SuspendedQuota {
+                stage, resume_at, ..
+            } => {
+                assert_eq!(stage, PipelineStage::Reviewing);
+                resume_at.expect("expected cooldown resume_at")
+            }
+            other => panic!("expected SuspendedQuota, got {other:?}"),
+        };
+
+        assert!(orch.boot_recovery(resume_at - 10).await.unwrap().is_empty());
+        let rec = orch.boot_recovery(resume_at + 1).await.unwrap();
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].task.task_id, "tsk_q");
+        assert_eq!(
+            rec[0].checkpoint.as_ref().unwrap().stage,
+            PipelineStage::Reviewing
+        );
+        // Atomic claim succeeds once and rejects a concurrent duplicate claim.
+        assert!(
+            ledger
+                .claim_suspended_task("tsk_q", resume_at + 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !ledger
+                .claim_suspended_task("tsk_q", resume_at + 1)
+                .await
+                .unwrap()
+        );
+    }
+}

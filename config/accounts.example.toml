@@ -1,0 +1,56 @@
+# Default pool: CLI subscriptions only, no API cost.
+# Copy to accounts.local.toml (git-ignored) to change accounts or profiles.
+
+[slots.claude-sub-main]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "default"
+binary = "claude"
+max_concurrency = 2
+cooldown_default_sec = 1800
+
+[slots.codex-sub-main]
+kind = "cli_sub"
+driver = "codex-cli"
+model_family = "openai"
+model = "default"
+binary = "codex"
+max_concurrency = 2
+cooldown_default_sec = 900
+
+[slots.gemini-sub-main]
+kind = "cli_sub"
+driver = "antigravity-cli"
+model_family = "gemini"
+model = "gemini-3.8-flash-medium"
+binary = "agy"
+max_concurrency = 2
+cooldown_default_sec = 600
+
+# Set profile_dir (a separate GROK_HOME) to keep your own MCP servers out of chats.
+[slots.grok-sub-main]
+kind = "cli_sub"
+driver = "grok-build"
+model_family = "xai"
+model = "default"
+binary = "grok"
+max_concurrency = 2
+cooldown_default_sec = 900
+
+# Optional: HTTP APIs and local engines. They join a chain only if you add them in routing.local.toml.
+[slots.gemini-flash-api]
+kind = "http_api"
+provider = "gemini"
+model_family = "gemini"
+model = "gemini-2.5-flash"
+key_ref = "nexus:gemini_api_key"
+daily_cap_usd = 2.00
+
+[slots.anthropic-sonnet-api]
+kind = "http_api"
+provider = "anthropic"
+model_family = "claude"
+model = "claude-sonnet-4"
+key_ref = "nexus:anthropic_api_key"
+daily_cap_usd = 5.00

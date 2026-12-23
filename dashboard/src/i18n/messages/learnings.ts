@@ -1,0 +1,36 @@
+import { defineMessages } from '..';
+
+export const learningsMsg = defineMessages({
+  en: {
+    kindPreference: 'Preference',
+    kindVoiceRule: 'Tone of voice',
+    kindPriority: 'Priority',
+    kindAntiPattern: 'Avoid',
+    kindRhythm: 'Rhythm',
+    title: 'theONEBOT learnings',
+    close: 'Close',
+    intro: 'Rules learned from your choices, dismissed ideas and edits. You can pause or delete any of them.',
+    placeholder: 'E.g. Prefer short answers with a list',
+    add: 'Add',
+    empty: 'No learnings saved yet. When you accept or dismiss Ideas, theONEBOT learns automatically.',
+    active: 'Active',
+    paused: 'Paused',
+    deleteLearning: 'Delete learning',
+  },
+  pt: {
+    kindPreference: 'Preferência',
+    kindVoiceRule: 'Tom de voz',
+    kindPriority: 'Prioridade',
+    kindAntiPattern: 'Evitar',
+    kindRhythm: 'Ritmo',
+    title: 'Aprendizados do theONEBOT',
+    close: 'Fechar',
+    intro: 'Regras aprendidas com suas escolhas, descartes de ideias e edições. Você pode pausar ou excluir qualquer uma.',
+    placeholder: 'Ex.: Preferir respostas curtas, com lista',
+    add: 'Adicionar',
+    empty: 'Nenhum aprendizado salvo ainda. Ao aceitar ou descartar ideias, o theONEBOT aprende automaticamente.',
+    active: 'Ativo',
+    paused: 'Pausado',
+    deleteLearning: 'Excluir aprendizado',
+  },
+});

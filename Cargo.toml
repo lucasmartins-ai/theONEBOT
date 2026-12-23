@@ -1,0 +1,78 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nexus-protocol",
+    "crates/nexus-ledger",
+    "crates/nexus-security",
+    "crates/nexus-router",
+    "crates/nexus-memory",
+    "crates/nexus-harness",
+    "crates/nexus-orchestrator",
+    "crates/nexus-pc",
+    "crates/nexus-daemon",
+    "crates/nexus-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+nexus-protocol = { path = "crates/nexus-protocol" }
+nexus-ledger = { path = "crates/nexus-ledger" }
+nexus-security = { path = "crates/nexus-security" }
+nexus-router = { path = "crates/nexus-router" }
+nexus-harness = { path = "crates/nexus-harness" }
+nexus-memory = { path = "crates/nexus-memory" }
+nexus-orchestrator = { path = "crates/nexus-orchestrator" }
+nexus-pc = { path = "crates/nexus-pc" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "fs", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+anyhow = "1.0.105"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+toml = "1.2.3"
+regex = "1.12.2"
+chrono = { version = "0.4.44", default-features = false, features = ["clock", "std"] }
+portable-pty = "0.9.0"
+# Default `v1` feature = macOS Keychain, Windows Credential Manager, Linux Secret Service.
+keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
+# `rustls` = rustls + aws-lc-rs provider + platform verifier (0.13 name for the
+# old `rustls-tls`). No default features: no system proxy, no HTTP/2 needed yet.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "ws", "query"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["compression-gzip"] }
+tokio-stream = "0.1.18"
+rust-embed = "8.11.0"
+clap = { version = "4.6.10", features = ["derive"] }
+# No-echo secret prompt on the TTY for `nexus keys set`.
+rpassword = "7.5.5"
+# `v7` = time-ordered ids (`nexus_protocol::new_id`).
+uuid = { version = "1.29.3", features = ["v7"] }
+
+# Dev/test builds: line tables only for workspace crates (file:line in panic
+# backtraces), no debuginfo for dependencies (their frames keep function names).
+# Shrinks target/debug by about a third. Release is untouched.
+# Full debuginfo for lldb: `cargo build --profile debugging` (target/debugging).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
+
+[profile.debugging.package."*"]
+debug = true
+
+# Workaround for macOS ARM64 ld_prime LINKEDIT alignment error on sqlx-macros in --release.
+[profile.release.build-override]
+opt-level = 1

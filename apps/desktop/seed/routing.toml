@@ -1,0 +1,38 @@
+# Created by the theONEBOT desktop app on first run. Edit freely: the app never overwrites it.
+
+[global]
+max_delegation_depth = 2
+max_review_rounds = 3
+default_task_budget_usd = 0.00
+
+[roles.triage]
+strategy = "subscription_first"
+chain = ["gemini-sub-main", "codex-sub-main", "claude-sub-main", "grok-sub-main"]
+
+[roles.chat]
+strategy = "subscription_first"
+chain = ["claude-sub-main", "codex-sub-main", "gemini-sub-main", "grok-sub-main"]
+
+[roles.automation]
+strategy = "subscription_first"
+chain = ["gemini-sub-main", "codex-sub-main", "claude-sub-main", "grok-sub-main"]
+
+[roles.small_task]
+strategy = "round_robin"
+chain = ["gemini-sub-main", "codex-sub-main", "grok-sub-main"]
+
+[roles.architect]
+strategy = "subscription_first"
+chain = ["claude-sub-main", "codex-sub-main", "gemini-sub-main", "grok-sub-main"]
+
+[roles.coder]
+strategy = "subscription_first"
+chain = ["claude-sub-main", "codex-sub-main", "gemini-sub-main", "grok-sub-main"]
+
+[roles.reviewer]
+strategy = "different_family_than_author"
+chain = ["codex-sub-main", "gemini-sub-main", "claude-sub-main", "grok-sub-main"]
+
+[roles.pc_ops]
+strategy = "fast_reliable"
+chain = ["gemini-sub-main", "codex-sub-main", "claude-sub-main", "grok-sub-main"]

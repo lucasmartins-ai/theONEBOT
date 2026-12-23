@@ -1,0 +1,12 @@
+{
+  "TCP": { "4747": { "HTTPS": true } },
+  "Web": {
+    "my-laptop.example-tailnet.ts.net:4747": {
+      "Handlers": {
+        "/": { "Proxy": "http://127.0.0.1:4747" },
+        "/api/v1/auth/tailscale": { "Proxy": "http://127.0.0.1:4747/api/v1/auth/tailscale/tsproxy_0123456789abcdef0123456789abcdef" },
+        "/docs": { "Path": "/srv/docs" }
+      }
+    }
+  }
+}

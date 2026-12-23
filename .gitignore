@@ -1,0 +1,11 @@
+.DS_Store
+target/
+runtime/
+config/*.local.toml
+sidecars/whatsapp-go/nexus-whatsapp
+dashboard/node_modules/
+apps/desktop/target/
+apps/desktop/dist/
+config/*.bak*
+*.tsbuildinfo
+__pycache__/

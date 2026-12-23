@@ -1,0 +1,23 @@
+[package]
+name = "nexus-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nexus-protocol.workspace = true
+nexus-router.workspace = true
+nexus-security.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+nexus-ledger.workspace = true
+tempfile.workspace = true
+toml.workspace = true

@@ -1,0 +1,1679 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+@theme {
+  /* Smallest text in the panel (`text-2xs`). Phones get a larger step below. */
+  --text-2xs: 0.6875rem;
+}
+
+@media (width < 48rem) {
+  :root {
+    --text-2xs: 0.75rem;
+  }
+}
+
+/* ============================================================================
+   theONEBOT — one dashboard for all your coding agents
+   Unified Multi-Surface Theme Engine:
+     • Liquid Glass (optical specular refraction + macOS NSGlassEffectView)
+     • Glassmorphism (calibrated frosted elevation hierarchy)
+     • Neumorphism (true dark matte & warm ceramic light extrusion)
+     • Retro (CRT phosphor, scanlines, matte analog grain, precision deck)
+     • Mix & Match secondary overlay layer + GPU spring motions
+   ============================================================================ */
+
+:root {
+  /* Per modern-web-guidance `dark-mode-toggle`: base stays `light dark` and
+     reflects `<meta name="color-scheme">` overrides cleanly without JS lock-in. */
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Customizable live tokens (driven by ThemeProvider — Volcanic Goldsmith) */
+  --lb-accent: #e6a83e;
+  --lb-accent-rgb: 230, 168, 62;
+  --lb-accent-ink: #120e0c;
+  --lb-gold: var(--lb-accent);
+  --lb-gold-hi: color-mix(in oklch, var(--lb-accent) 78%, #ffffff);
+  --lb-gold-dim: color-mix(in oklch, var(--lb-accent) 72%, #221404);
+  --lb-phosphor: #5ba87d;
+  --lb-danger: #e06c4a;
+
+  --lb-blur: 24px;
+  --lb-alpha: 0.72;
+  --lb-neu-depth: 0.54;
+  --lb-scanline-alpha: 0;
+  --lb-grain-alpha: 0.014;
+  --lb-font-scale: 1;
+
+  /* Radius scale tokens */
+  --lb-radius-panel: 1rem;
+  --lb-radius-card: 0.875rem;
+  --lb-radius-well: 0.75rem;
+  --lb-radius-btn: 0.75rem;
+  --lb-radius-pill: 999px;
+
+  /* Motion tokens (custom strong ease-out + subtle spring overshoot) */
+  --lb-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --lb-ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
+  --lb-dur-fast: 150ms;
+  --lb-dur-med: 240ms;
+  --lb-dur-sheet: 280ms;
+
+  /* Volcanic Obsidian & Ember Dusk Dark Palette */
+  --lb-bg: #0b0908;
+  --lb-sidebar: #100d0c;
+  --lb-surface: #171311;
+  --lb-surface-hi: #211b18;
+  --lb-well: #0d0a09;
+  --lb-border: rgba(255, 238, 220, 0.085);
+  --lb-border-strong: rgba(255, 224, 188, 0.16);
+  --lb-text: #f5efe8;
+  --lb-text-muted: #a69b92;
+  --lb-text-dim: #70655e;
+  --lb-shadow-dark: rgba(4, 2, 1, 0.76);
+  --lb-shadow-light: rgba(255, 240, 218, 0.06);
+  --lb-specular-top: rgba(255, 240, 218, 0.14);
+  --lb-specular-edge: rgba(255, 234, 206, 0.105);
+  --lb-glass-tint: 24, 20, 18;
+  --lb-dock-tint: 18, 15, 13;
+}
+
+/* ---------- Light Mode Semantic Palette ---------- */
+:root[data-mode="light"] {
+  --lb-bg: #edf1f7;
+  --lb-sidebar: #e7ecf3;
+  --lb-surface: #f7f9fc;
+  --lb-surface-hi: #ffffff;
+  --lb-well: #dfe5ef;
+  --lb-border: rgba(15, 23, 42, 0.11);
+  --lb-border-strong: rgba(15, 23, 42, 0.20);
+  --lb-text: #111827;
+  --lb-text-muted: #4b5563;
+  --lb-text-dim: #6b7280;
+  --lb-shadow-dark: rgba(15, 23, 42, 0.14);
+  --lb-shadow-light: rgba(255, 255, 255, 0.92);
+  --lb-specular-top: rgba(255, 255, 255, 0.88);
+  --lb-specular-edge: rgba(255, 255, 255, 0.56);
+  --lb-glass-tint: 255, 255, 255;
+  --lb-dock-tint: 248, 250, 253;
+  --lb-phosphor: #059669;
+  --lb-danger: #dc2626;
+}
+
+/* Surface-specific tonal tuning */
+:root[data-surface="neumorphism"][data-mode="dark"] {
+  --lb-bg: #16181d;
+  --lb-sidebar: #14161b;
+  --lb-surface: #1b1e24;
+  --lb-surface-hi: #22262e;
+  --lb-well: #111317;
+  --lb-border: rgba(255, 255, 255, 0.06);
+  --lb-shadow-dark: rgba(6, 7, 10, 0.86);
+  --lb-shadow-light: rgba(255, 255, 255, 0.055);
+}
+
+:root[data-surface="neumorphism"][data-mode="light"] {
+  --lb-bg: #e4e7ec;
+  --lb-sidebar: #dfe3e9;
+  --lb-surface: #e8ebf0;
+  --lb-surface-hi: #f2f4f8;
+  --lb-well: #d7dce4;
+  --lb-border: rgba(255, 255, 255, 0.55);
+  --lb-shadow-dark: rgba(140, 152, 170, 0.42);
+  --lb-shadow-light: rgba(255, 255, 255, 0.94);
+}
+
+:root[data-surface="retro"][data-mode="dark"] {
+  --lb-bg: #0a0d0b;
+  --lb-sidebar: #0c100d;
+  --lb-surface: #111612;
+  --lb-surface-hi: #161d18;
+  --lb-well: #070a08;
+  --lb-border: rgba(var(--lb-accent-rgb), 0.16);
+  --lb-border-strong: rgba(var(--lb-accent-rgb), 0.32);
+  --lb-text: #eef2e8;
+  --lb-text-muted: #9fa99b;
+  --lb-text-dim: #6f7a6d;
+}
+
+:root[data-surface="retro"][data-mode="light"] {
+  --lb-bg: #efe9dc;
+  --lb-sidebar: #e7e0d0;
+  --lb-surface: #f7f2e7;
+  --lb-surface-hi: #fcf9f2;
+  --lb-well: #e1d9c6;
+  --lb-border: rgba(45, 36, 22, 0.22);
+  --lb-border-strong: rgba(45, 36, 22, 0.42);
+  --lb-text: #1f1b15;
+  --lb-text-muted: #5a5042;
+  --lb-text-dim: #7b6f5e;
+}
+
+/* Radius scale presets */
+:root[data-radius="sharp"] {
+  --lb-radius-panel: 0.35rem;
+  --lb-radius-card: 0.28rem;
+  --lb-radius-well: 0.25rem;
+  --lb-radius-btn: 0.25rem;
+}
+:root[data-radius="balanced"] {
+  --lb-radius-panel: 0.95rem;
+  --lb-radius-card: 0.75rem;
+  --lb-radius-well: 0.65rem;
+  --lb-radius-btn: 0.625rem;
+}
+:root[data-radius="rounded"] {
+  --lb-radius-panel: 1.35rem;
+  --lb-radius-card: 1.05rem;
+  --lb-radius-well: 0.9rem;
+  --lb-radius-btn: 0.85rem;
+}
+:root[data-radius="pill"] {
+  --lb-radius-panel: 1.65rem;
+  --lb-radius-card: 1.25rem;
+  --lb-radius-well: 1.05rem;
+  --lb-radius-btn: 999px;
+}
+
+/* Font families */
+:root[data-font="system"] {
+  --lb-font-sans: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+:root[data-font="inter"] {
+  --lb-font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+:root[data-font="mono"] {
+  --lb-font-sans: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+/* Motion profiles */
+:root[data-motion="snappy"] {
+  --lb-dur-fast: 110ms;
+  --lb-dur-med: 170ms;
+  --lb-dur-sheet: 200ms;
+}
+:root[data-motion="eco"] {
+  --lb-dur-fast: 0ms;
+  --lb-dur-med: 90ms;
+  --lb-dur-sheet: 120ms;
+}
+
+/* Density spacing factor */
+:root[data-density="compact"] {
+  --lb-pad-scale: 0.86;
+}
+:root[data-density="balanced"] {
+  --lb-pad-scale: 1;
+}
+:root[data-density="comfortable"] {
+  --lb-pad-scale: 1.14;
+}
+
+html {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  font-size: calc(16px * var(--lb-font-scale, 1));
+  -webkit-text-size-adjust: 100%;
+}
+
+body,
+#root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: 100vw;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  background-color: var(--lb-bg);
+  color: var(--lb-text);
+  font-family: var(--lb-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  accent-color: var(--lb-accent);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Prevent iOS Safari from auto-zooming (and breaking viewport width) on focused form inputs */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Vertical-only contained scroll containers for locked native-like iOS feel */
+.lb-scroll-y {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  overscroll-behavior-x: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y pinch-zoom;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
+
+select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+/* Native macOS WKWebView over NSGlassEffectView / NSVisualEffectView:
+   let real macOS desktop Liquid Glass shine behind translucent themes! */
+body.is-macos-native[data-surface="liquid-glass"],
+:root[data-surface="liquid-glass"] body.is-macos-native,
+:root[data-surface="glassmorphism"] body.is-macos-native {
+  background-color: transparent !important;
+}
+
+/* Obsidian & Ember Dusk warm atmospheric glow behind smoked frosted glass (ZERO purple/blue AI slop!) */
+.lb-canvas {
+  background-color: var(--lb-bg);
+  color: var(--lb-text);
+}
+
+:root[data-surface="liquid-glass"] .lb-canvas,
+:root[data-surface="glassmorphism"] .lb-canvas {
+  background-image:
+    radial-gradient(ellipse 75% 42% at 50% -6%, rgba(255, 235, 210, 0.035), transparent 68%),
+    radial-gradient(ellipse 78% 54% at 62% 106%, rgba(74, 34, 16, 0.14), transparent 70%);
+}
+
+:root[data-mode="light"][data-surface="liquid-glass"] .lb-canvas,
+:root[data-mode="light"][data-surface="glassmorphism"] .lb-canvas {
+  background-image:
+    radial-gradient(ellipse 72% 52% at 16% -6%, rgba(var(--lb-accent-rgb), 0.20), transparent 68%),
+    radial-gradient(ellipse 58% 48% at 90% 104%, rgba(217, 119, 6, 0.12), transparent 66%),
+    radial-gradient(ellipse 50% 42% at 62% 28%, rgba(255, 255, 255, 0.72), transparent 70%);
+}
+
+body.is-macos-native .lb-canvas {
+  background-color: var(--lb-bg);
+}
+:root[data-surface="liquid-glass"] body.is-macos-native .lb-canvas {
+  background-color: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.26));
+  background-image:
+    radial-gradient(ellipse 70% 48% at 60% 104%, rgba(74, 34, 16, 0.22), transparent 70%),
+    radial-gradient(ellipse 46% 36% at 18% 92%, rgba(var(--lb-accent-rgb), 0.10), transparent 70%);
+}
+:root[data-surface="glassmorphism"] body.is-macos-native .lb-canvas {
+  background-color: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.42));
+}
+
+/* Native macOS traffic-light clearance */
+body.is-macos-native .lb-macos-titlebar-pad {
+  padding-top: 26px !important;
+}
+body.is-macos-native .lb-macos-header-drag {
+  -webkit-app-region: drag;
+}
+body.is-macos-native .lb-macos-header-drag button,
+body.is-macos-native .lb-macos-header-drag input,
+body.is-macos-native .lb-macos-header-drag a {
+  -webkit-app-region: no-drag;
+}
+
+/* Analog matte grain & CRT scanline overlays (0 cost when alpha = 0) */
+.lb-grain::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 55;
+  opacity: var(--lb-grain-alpha, 0.015);
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.lb-grain::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 56;
+  opacity: var(--lb-scanline-alpha, 0);
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 2px,
+    rgba(0, 0, 0, 0.42) 3px,
+    rgba(0, 0, 0, 0.42) 4px
+  );
+}
+
+/* ============================================================================
+   UNIFIED SURFACE CLASSES (.neu-panel, .neu-card, .neu-well, .neu-btn, etc.)
+   Automatically morph across Liquid Glass / Glassmorphism / Neumorphism / Retro
+   ============================================================================ */
+
+/* --- 1. LIQUID GLASS (default prism optical glass) --- */
+.neu-panel,
+.lb-panel {
+  border-radius: var(--lb-radius-panel);
+  background: linear-gradient(
+    145deg,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.92)) 0%,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.68)) 100%
+  );
+  backdrop-filter: blur(var(--lb-blur)) saturate(1.3);
+  border: 1px solid var(--lb-border);
+  box-shadow:
+    0 14px 36px -14px var(--lb-shadow-dark),
+    inset 0 1px 0 var(--lb-specular-top);
+}
+
+.neu-card,
+.lb-card {
+  border-radius: var(--lb-radius-card);
+  background: linear-gradient(
+    152deg,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.84)) 0%,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.60)) 100%
+  );
+  backdrop-filter: blur(calc(var(--lb-blur) * 0.85)) saturate(1.3);
+  border: 1px solid var(--lb-border);
+  box-shadow:
+    0 8px 22px -14px var(--lb-shadow-dark),
+    inset 0 1px 0 var(--lb-specular-top);
+}
+
+.neu-well,
+.lb-well {
+  border-radius: var(--lb-radius-well);
+  background: color-mix(in oklch, var(--lb-well) 74%, transparent);
+  border: 1px solid var(--lb-border);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.neu-btn,
+.lb-btn {
+  border-radius: var(--lb-radius-btn);
+  background: linear-gradient(
+    160deg,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.86)) 0%,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.62)) 100%
+  );
+  border: 1px solid var(--lb-border);
+  color: var(--lb-text);
+  box-shadow:
+    0 4px 14px -4px var(--lb-shadow-dark),
+    inset 0 1px 0 var(--lb-specular-top);
+  transition:
+    transform var(--lb-dur-fast) var(--lb-ease-out),
+    border-color var(--lb-dur-fast) var(--lb-ease-out),
+    background-color var(--lb-dur-fast) var(--lb-ease-out),
+    color var(--lb-dur-fast) var(--lb-ease-out);
+}
+
+.neu-btn:hover:not(:disabled),
+.lb-btn:hover:not(:disabled) {
+  border-color: rgba(var(--lb-accent-rgb), 0.52);
+}
+
+.neu-btn:active:not(:disabled),
+.lb-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.neu-btn-gold,
+.lb-btn-accent {
+  border-radius: var(--lb-radius-btn);
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklch, var(--lb-accent) 94%, #ffffff) 0%,
+    var(--lb-accent) 100%
+  );
+  border: 1px solid color-mix(in oklch, var(--lb-accent) 80%, #ffffff);
+  color: var(--lb-accent-ink);
+  box-shadow:
+    0 4px 14px -6px rgba(var(--lb-accent-rgb), 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition:
+    transform var(--lb-dur-fast) var(--lb-ease-out),
+    filter var(--lb-dur-fast) var(--lb-ease-out),
+    box-shadow var(--lb-dur-fast) var(--lb-ease-out);
+}
+
+.neu-btn-gold:hover:not(:disabled),
+.lb-btn-accent:hover:not(:disabled) {
+  filter: brightness(1.05);
+  box-shadow:
+    0 6px 18px -6px rgba(var(--lb-accent-rgb), 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.neu-btn-gold:active:not(:disabled),
+.lb-btn-accent:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.neu-active,
+.lb-active {
+  border-radius: var(--lb-radius-well);
+  background: linear-gradient(
+    145deg,
+    rgba(var(--lb-accent-rgb), 0.22) 0%,
+    rgba(var(--lb-accent-rgb), 0.10) 100%
+  );
+  border: 1px solid rgba(var(--lb-accent-rgb), 0.38);
+  color: var(--lb-text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.neu-composer,
+.lb-composer {
+  border-radius: var(--lb-radius-panel);
+  background: linear-gradient(
+    155deg,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.94)) 0%,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.74)) 100%
+  );
+  backdrop-filter: blur(var(--lb-blur)) saturate(1.3);
+  border: 1px solid var(--lb-border-strong);
+  box-shadow:
+    0 14px 36px -10px var(--lb-shadow-dark),
+    inset 0 1px 0 var(--lb-specular-top);
+}
+
+.neu-composer:focus-within,
+.lb-composer:focus-within {
+  border-color: rgba(var(--lb-accent-rgb), 0.42);
+  box-shadow:
+    0 14px 36px -12px var(--lb-shadow-dark),
+    inset 0 1px 0 var(--lb-specular-top);
+}
+
+/* Header, sidebar, and floating dock surfaces */
+.lb-sidebar-surface {
+  background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.78));
+  backdrop-filter: blur(var(--lb-blur)) saturate(1.55);
+  border-color: var(--lb-border);
+}
+
+.lb-header-surface {
+  background: rgba(var(--lb-dock-tint), calc(var(--lb-alpha) * 0.80));
+  backdrop-filter: blur(var(--lb-blur)) saturate(1.6);
+  border-color: var(--lb-border);
+}
+
+.lb-floating-dock {
+  background: linear-gradient(
+    180deg,
+    rgba(var(--lb-dock-tint), calc(var(--lb-alpha) * 0.94)) 0%,
+    rgba(var(--lb-dock-tint), calc(var(--lb-alpha) * 0.84)) 100%
+  );
+  backdrop-filter: blur(calc(var(--lb-blur) + 4px)) saturate(1.8);
+  border-top: 1px solid var(--lb-specular-edge);
+  box-shadow:
+    0 -8px 24px -10px var(--lb-shadow-dark),
+    inset 0 1px 0 var(--lb-specular-top);
+}
+
+/* --- 2. GLASSMORPHISM ENGINE --- */
+:root[data-surface="glassmorphism"] .neu-panel,
+:root[data-surface="glassmorphism"] .neu-card {
+  background: rgba(var(--lb-glass-tint), var(--lb-alpha));
+  backdrop-filter: blur(var(--lb-blur)) saturate(1.25);
+  border: 1px solid var(--lb-border);
+  box-shadow:
+    0 12px 28px -12px var(--lb-shadow-dark),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:root[data-surface="glassmorphism"] .neu-btn {
+  background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.88));
+  backdrop-filter: blur(calc(var(--lb-blur) * 0.6));
+  box-shadow: 0 2px 10px -4px var(--lb-shadow-dark);
+}
+
+/* --- 3. NEUMORPHISM ENGINE (Dark Matte + Warm Ceramic Light) --- */
+:root[data-surface="neumorphism"] .neu-panel,
+:root[data-surface="neumorphism"] .lb-panel {
+  background: linear-gradient(155deg, var(--lb-surface-hi) 0%, var(--lb-surface) 100%);
+  backdrop-filter: none;
+  border: 1px solid var(--lb-border);
+  box-shadow:
+    calc(11px * var(--lb-neu-depth)) calc(11px * var(--lb-neu-depth)) calc(24px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-6px * var(--lb-neu-depth)) calc(-6px * var(--lb-neu-depth)) calc(16px * var(--lb-neu-depth)) var(--lb-shadow-light),
+    inset 0 1px 0 var(--lb-shadow-light);
+}
+
+:root[data-surface="neumorphism"] .neu-card,
+:root[data-surface="neumorphism"] .lb-card {
+  background: linear-gradient(155deg, var(--lb-surface-hi) 0%, var(--lb-surface) 100%);
+  backdrop-filter: none;
+  border: 1px solid var(--lb-border);
+  box-shadow:
+    calc(8px * var(--lb-neu-depth)) calc(8px * var(--lb-neu-depth)) calc(18px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-4px * var(--lb-neu-depth)) calc(-4px * var(--lb-neu-depth)) calc(12px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+:root[data-surface="neumorphism"] .neu-well,
+:root[data-surface="neumorphism"] .lb-well {
+  background: var(--lb-well);
+  border: 1px solid transparent;
+  box-shadow:
+    inset calc(5px * var(--lb-neu-depth)) calc(5px * var(--lb-neu-depth)) calc(11px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    inset calc(-3px * var(--lb-neu-depth)) calc(-3px * var(--lb-neu-depth)) calc(8px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+:root[data-surface="neumorphism"] .neu-btn,
+:root[data-surface="neumorphism"] .lb-btn {
+  background: linear-gradient(155deg, var(--lb-surface-hi) 0%, var(--lb-surface) 100%);
+  backdrop-filter: none;
+  box-shadow:
+    calc(5px * var(--lb-neu-depth)) calc(5px * var(--lb-neu-depth)) calc(12px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-3px * var(--lb-neu-depth)) calc(-3px * var(--lb-neu-depth)) calc(8px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+:root[data-surface="neumorphism"] .neu-btn:active:not(:disabled),
+:root[data-surface="neumorphism"] .lb-btn:active:not(:disabled) {
+  box-shadow:
+    inset calc(4px * var(--lb-neu-depth)) calc(4px * var(--lb-neu-depth)) calc(9px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    inset calc(-2px * var(--lb-neu-depth)) calc(-2px * var(--lb-neu-depth)) calc(6px * var(--lb-neu-depth)) var(--lb-shadow-light);
+  transform: scale(0.985);
+}
+
+:root[data-surface="neumorphism"] .neu-active,
+:root[data-surface="neumorphism"] .lb-active {
+  background: var(--lb-well);
+  border: 1px solid rgba(var(--lb-accent-rgb), 0.38);
+  box-shadow:
+    inset calc(4px * var(--lb-neu-depth)) calc(4px * var(--lb-neu-depth)) calc(9px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    inset calc(-2px * var(--lb-neu-depth)) calc(-2px * var(--lb-neu-depth)) calc(6px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+:root[data-surface="neumorphism"] .lb-sidebar-surface,
+:root[data-surface="neumorphism"] .lb-header-surface {
+  background: var(--lb-sidebar);
+  backdrop-filter: none;
+}
+
+/* --- 4. RETRO CRT / CYBER-DECK ENGINE --- */
+:root[data-surface="retro"] .neu-panel,
+:root[data-surface="retro"] .neu-card,
+:root[data-surface="retro"] .neu-composer {
+  background: var(--lb-surface);
+  backdrop-filter: none;
+  border: 1px solid var(--lb-border);
+  box-shadow: none;
+}
+
+:root[data-surface="retro"] .neu-well {
+  background: var(--lb-well);
+  border: 1px solid var(--lb-border);
+  box-shadow: none;
+}
+
+:root[data-surface="retro"] .neu-btn {
+  background: var(--lb-surface-hi);
+  backdrop-filter: none;
+  border: 1px solid var(--lb-border);
+  box-shadow: none;
+}
+
+:root[data-surface="retro"] .neu-btn:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+
+:root[data-surface="retro"] .neu-active {
+  background: rgba(var(--lb-accent-rgb), 0.16);
+  border: 1px solid rgba(var(--lb-accent-rgb), 0.6);
+  box-shadow: none;
+}
+
+:root[data-surface="retro"] .lb-sidebar-surface,
+:root[data-surface="retro"] .lb-header-surface {
+  background: var(--lb-sidebar);
+  backdrop-filter: none;
+}
+
+/* --- MIX & MATCH OVERLAYS (secondary finish on header, dock, and composer) --- */
+:root[data-overlay="liquid-glass"] .lb-header-surface,
+:root[data-overlay="liquid-glass"] .lb-floating-dock,
+:root[data-overlay="liquid-glass"] .neu-composer {
+  background: linear-gradient(
+    148deg,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.88)) 0%,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.62)) 100%
+  );
+  backdrop-filter: blur(var(--lb-blur)) saturate(1.75);
+  border-color: var(--lb-specular-edge);
+  box-shadow:
+    0 12px 30px -10px var(--lb-shadow-dark),
+    inset 0 1px 0 var(--lb-specular-top);
+}
+
+:root[data-overlay="glassmorphism"] .lb-header-surface,
+:root[data-overlay="glassmorphism"] .lb-floating-dock,
+:root[data-overlay="glassmorphism"] .neu-composer {
+  background: rgba(var(--lb-glass-tint), var(--lb-alpha));
+  backdrop-filter: blur(var(--lb-blur)) saturate(1.2);
+}
+
+:root[data-overlay="retro"] .lb-header-surface,
+:root[data-overlay="retro"] .lb-floating-dock {
+  border-color: rgba(var(--lb-accent-rgb), 0.45);
+  box-shadow: 0 0 20px -8px rgba(var(--lb-accent-rgb), 0.45);
+}
+
+:root[data-overlay="neumorphism"] .lb-floating-dock {
+  background: var(--lb-surface);
+  box-shadow:
+    calc(8px * var(--lb-neu-depth)) calc(8px * var(--lb-neu-depth)) calc(18px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-4px * var(--lb-neu-depth)) calc(-4px * var(--lb-neu-depth)) calc(12px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+/* ============================================================================
+   SEMANTIC TEXT & TYPOGRAPHY HELPERS (Light + Dark Resilient)
+   ============================================================================ */
+
+.lb-text {
+  color: var(--lb-text);
+}
+.lb-text-muted {
+  color: var(--lb-text-muted);
+}
+.lb-text-dim {
+  color: var(--lb-text-dim);
+}
+.lb-text-accent {
+  color: var(--lb-accent);
+}
+.lb-gold-glow {
+  letter-spacing: -0.025em;
+}
+h1,
+h2 {
+  text-wrap: balance;
+}
+.lb-engraved {
+  letter-spacing: 0.14em;
+}
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* High-contrast rewarding Ivory Primary CTA (adapted from @buildwithomar Kestrel) */
+.lb-cta-ivory {
+  border-radius: var(--lb-radius-btn);
+  background: #f5efe8;
+  color: #120e0c;
+  border: 1px solid rgba(255, 244, 224, 0.75);
+  box-shadow:
+    0 6px 18px -6px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition:
+    transform var(--lb-dur-fast) var(--lb-ease-out),
+    box-shadow var(--lb-dur-fast) var(--lb-ease-out),
+    background-color var(--lb-dur-fast) var(--lb-ease-out);
+}
+.lb-cta-ivory:hover:not(:disabled) {
+  background: #fff9f0;
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 24px -6px rgba(var(--lb-accent-rgb), 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+.lb-cta-ivory:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+}
+.lb-cta-ivory .lb-cta-icon {
+  transition: transform var(--lb-dur-fast) var(--lb-ease-out);
+}
+.lb-cta-ivory:hover:not(:disabled) .lb-cta-icon {
+  transform: translateX(2px);
+}
+:root[data-mode="light"] .lb-cta-ivory {
+  background: #161210;
+  color: #f7f3ec;
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 20px -6px rgba(15, 12, 10, 0.36);
+}
+:root[data-mode="light"] .lb-cta-ivory:hover:not(:disabled) {
+  background: #231d19;
+}
+
+/* Mascot medallion and floating companion pill */
+.lb-mascot-medallion {
+  background: radial-gradient(circle at 50% 42%, rgba(42, 30, 24, 0.92), rgba(16, 13, 12, 0.96));
+  border: 1px solid rgba(var(--lb-accent-rgb), 0.34);
+  box-shadow:
+    0 12px 28px -10px rgba(0, 0, 0, 0.78),
+    0 0 26px -10px rgba(var(--lb-accent-rgb), 0.34),
+    inset 0 1px 0 rgba(255, 240, 218, 0.14);
+}
+.lb-mascot-medallion-thinking {
+  border-color: rgba(var(--lb-accent-rgb), 0.62);
+  box-shadow:
+    0 14px 30px -8px rgba(0, 0, 0, 0.8),
+    0 0 32px -6px rgba(var(--lb-accent-rgb), 0.48),
+    inset 0 1px 0 rgba(255, 240, 218, 0.22);
+}
+.lb-mascot-label {
+  background: rgba(24, 20, 18, 0.94);
+  backdrop-filter: blur(14px);
+  border-color: rgba(255, 238, 220, 0.16);
+  color: var(--lb-text);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+.lb-mascot-pill {
+  background: rgba(22, 18, 16, 0.82);
+  backdrop-filter: blur(18px);
+  border-color: rgba(255, 238, 220, 0.14);
+  box-shadow:
+    0 8px 22px -6px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 240, 218, 0.12);
+}
+.lb-mascot-pill:hover {
+  border-color: rgba(var(--lb-accent-rgb), 0.42);
+}
+:root[data-mode="light"] .lb-mascot-medallion {
+  background: radial-gradient(circle at 50% 42%, #29221d, #181310);
+}
+:root[data-mode="light"] .lb-mascot-label,
+:root[data-mode="light"] .lb-mascot-pill {
+  background: rgba(250, 246, 240, 0.92);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+/* Live mascot body motion (driven by mascot/mascotStore). Each state moves differently,
+   so it reads even when the eye is tiny. All motion stops under reduced motion. */
+.lb-mascot-body {
+  position: relative;
+  transform-origin: 50% 80%;
+  will-change: transform;
+}
+.lb-mascot-body[data-state="idle"] { animation: lb-mascot-breathe 4.2s ease-in-out infinite; }
+.lb-mascot-body[data-state="thinking"] { animation: lb-mascot-ponder 2.6s ease-in-out infinite; }
+.lb-mascot-body[data-state="writing"] { animation: lb-mascot-type 0.42s steps(2, jump-none) infinite; }
+.lb-mascot-body[data-state="acting"] { animation: lb-mascot-work 0.9s ease-in-out infinite; }
+.lb-mascot-body[data-state="approval"] { animation: lb-mascot-ask 1.6s ease-in-out infinite; }
+.lb-mascot-body[data-state="done"] { animation: lb-mascot-hop 0.7s cubic-bezier(0.3, 1.6, 0.5, 1) 2; }
+.lb-mascot-body[data-state="error"] { animation: lb-mascot-shake 0.5s ease-in-out 2; }
+.lb-mascot-body[data-state="quota"] { animation: lb-mascot-breathe 6.5s ease-in-out infinite; transform-origin: 50% 100%; }
+.lb-mascot-body[data-state="offline"] { opacity: 0.55; filter: grayscale(0.7); transform: translateY(2px) rotate(-4deg); }
+.lb-mascot-body[data-state="approval"]::after {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  border-radius: 9999px;
+  border: 2px solid rgba(121, 166, 220, 0.75);
+  animation: lb-mascot-ripple 1.6s ease-out infinite;
+  pointer-events: none;
+}
+@keyframes lb-mascot-breathe { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-1.5px) scale(1.015); } }
+@keyframes lb-mascot-ponder { 0%, 100% { transform: rotate(-5deg) translateY(0); } 50% { transform: rotate(4deg) translateY(-2px); } }
+@keyframes lb-mascot-type { 0% { transform: translateY(0); } 100% { transform: translateY(1.5px); } }
+@keyframes lb-mascot-work { 0%, 100% { transform: rotate(0) translateX(0); } 25% { transform: rotate(-3deg) translateX(-1px); } 75% { transform: rotate(3deg) translateX(1px); } }
+@keyframes lb-mascot-ask { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+@keyframes lb-mascot-hop { 0% { transform: translateY(0) scale(1, 1); } 35% { transform: translateY(-14%) scale(0.96, 1.05); } 70% { transform: translateY(0) scale(1.05, 0.95); } 100% { transform: translateY(0) scale(1, 1); } }
+@keyframes lb-mascot-shake { 0%, 100% { transform: translateX(0); } 20%, 60% { transform: translateX(-4%); } 40%, 80% { transform: translateX(4%); } }
+@keyframes lb-mascot-ripple { 0% { transform: scale(0.9); opacity: 0.9; } 100% { transform: scale(1.3); opacity: 0; } }
+
+/* Thought dots that rise from the ring while thinking (big variants only). */
+.lb-mascot-dots { position: absolute; right: 2%; top: 0; display: flex; gap: 3px; pointer-events: none; }
+.lb-mascot-dots i {
+  width: 6px; height: 6px; border-radius: 9999px;
+  background: rgba(var(--lb-accent-rgb), 0.85);
+  box-shadow: 0 0 8px rgba(var(--lb-accent-rgb), 0.6);
+  animation: lb-mascot-dot 1.2s ease-in-out infinite;
+}
+.lb-mascot-dots i:nth-child(2) { animation-delay: 0.18s; }
+.lb-mascot-dots i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes lb-mascot-dot { 0%, 100% { transform: translateY(0); opacity: 0.35; } 40% { transform: translateY(-6px); opacity: 1; } }
+
+/* Status caption beside the mascot; its dot takes the state's colour. */
+.lb-mascot-caption {
+  background: rgba(var(--lb-accent-rgb), 0.1);
+  border: 1px solid rgba(var(--lb-accent-rgb), 0.22);
+  color: var(--lb-text);
+}
+.lb-mascot-caption-dot { width: 6px; height: 6px; flex: none; border-radius: 9999px; background: var(--lb-accent); }
+.lb-mascot-caption[data-state="thinking"] .lb-mascot-caption-dot,
+.lb-mascot-caption[data-state="writing"] .lb-mascot-caption-dot,
+.lb-mascot-caption[data-state="acting"] .lb-mascot-caption-dot { animation: lb-mascot-blip 1s ease-in-out infinite; }
+.lb-mascot-caption[data-state="approval"] { background: rgba(121, 166, 220, 0.12); border-color: rgba(121, 166, 220, 0.4); }
+.lb-mascot-caption[data-state="approval"] .lb-mascot-caption-dot { background: #79a6dc; }
+.lb-mascot-caption[data-state="done"] .lb-mascot-caption-dot { background: #34d399; }
+.lb-mascot-caption[data-state="error"] { background: rgba(207, 42, 42, 0.12); border-color: rgba(239, 106, 76, 0.45); }
+.lb-mascot-caption[data-state="error"] .lb-mascot-caption-dot { background: #ef6a4c; }
+.lb-mascot-caption[data-state="quota"] { background: rgba(201, 140, 72, 0.12); border-color: rgba(201, 140, 72, 0.45); }
+.lb-mascot-caption[data-state="quota"] .lb-mascot-caption-dot { background: #c98c48; }
+.lb-mascot-caption[data-state="offline"] { opacity: 0.7; }
+.lb-mascot-caption[data-state="offline"] .lb-mascot-caption-dot { background: #8a847b; }
+@keyframes lb-mascot-blip { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+
+/* Bot avatars (views/BotsView): a slow float and a blink. */
+.lb-bot-avatar { flex: none; animation: lb-mascot-breathe 4.6s ease-in-out infinite; }
+.lb-bot-avatar .lb-bot-eyes { transform-box: fill-box; transform-origin: center; animation: lb-bot-blink 5.2s infinite; }
+@keyframes lb-bot-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }
+/* Crew mascots are pixel art: no blur filters, and motion moves by whole sprite
+   pixels (--lb-px, set by components/Fellow.tsx) in steps, never by fractions. */
+.lb-fellow { overflow: visible; image-rendering: pixelated; }
+.lb-bot-avatar.lb-fellow { animation: lb-px-bob 2.4s steps(1, end) infinite; }
+@keyframes lb-px-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(calc(var(--lb-px, 1px) * -1)); } }
+.lb-fellow .lb-px-blink { visibility: hidden; animation: lb-px-blink 5.2s steps(1, end) infinite; }
+@keyframes lb-px-blink { 0%, 95%, 100% { visibility: hidden; } 96%, 98% { visibility: visible; } }
+.lb-fellow .lb-px-mark { animation: lb-px-mark 1.2s steps(1, end) infinite; }
+@keyframes lb-px-mark { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1px); } }
+/* The live mascot body (CompanionMascot) around the pixel ring: no rotation or scale,
+   which would smear the pixels; whole-pixel steps instead. The ring draws its own dots. */
+.lb-mascot-body:has(.lb-fellow) { will-change: auto; }
+.lb-mascot-body:has(.lb-fellow) .lb-mascot-dots { display: none; }
+.lb-mascot-body[data-state="idle"]:has(.lb-fellow),
+.lb-mascot-body[data-state="quota"]:has(.lb-fellow) { animation: lb-px-step-y 3.2s steps(1, end) infinite; }
+.lb-mascot-body[data-state="thinking"]:has(.lb-fellow) { animation: lb-px-step-x 2.6s steps(1, end) infinite; }
+.lb-mascot-body[data-state="writing"]:has(.lb-fellow) { animation: lb-px-step-y 0.42s steps(1, end) infinite; }
+.lb-mascot-body[data-state="acting"]:has(.lb-fellow) { animation: lb-px-step-x 0.6s steps(1, end) infinite; }
+.lb-mascot-body[data-state="approval"]:has(.lb-fellow) { animation: lb-px-step-y 1.6s steps(1, end) infinite; }
+.lb-mascot-body[data-state="done"]:has(.lb-fellow) { animation: lb-px-hop 0.7s steps(1, end) 2; }
+.lb-mascot-body[data-state="error"]:has(.lb-fellow) { animation: lb-px-step-x 0.25s steps(1, end) 4; }
+.lb-mascot-body[data-state="offline"]:has(.lb-fellow) { transform: translateY(2px); }
+@keyframes lb-px-step-y { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+@keyframes lb-px-step-x { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(2px); } }
+@keyframes lb-px-hop { 0%, 100% { transform: translateY(0); } 33% { transform: translateY(-4px); } 66% { transform: translateY(-2px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .lb-mascot-body,
+  .lb-mascot-body::after,
+  .lb-mascot-dots i,
+  .lb-mascot-caption-dot,
+  .lb-bot-avatar,
+  .lb-bot-avatar .lb-bot-eyes,
+  .lb-fellow .lb-px-blink,
+  .lb-fellow .lb-px-mark { animation: none !important; }
+}
+:root[data-motion="eco"] .lb-mascot-body,
+:root[data-motion="eco"] .lb-mascot-body::after,
+:root[data-motion="eco"] .lb-mascot-dots i,
+:root[data-motion="eco"] .lb-mascot-caption-dot,
+:root[data-motion="eco"] .lb-bot-avatar,
+:root[data-motion="eco"] .lb-bot-avatar .lb-bot-eyes,
+:root[data-motion="eco"] .lb-fellow .lb-px-blink,
+:root[data-motion="eco"] .lb-fellow .lb-px-mark { animation: none !important; }
+
+/* Kestrel-style compact folded disclosure bars */
+.lb-disclosure {
+  border-radius: var(--lb-radius-card);
+  background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.64));
+  border: 1px solid var(--lb-border);
+  overflow: hidden;
+}
+.lb-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.8125rem;
+  color: var(--lb-text-muted);
+  transition: background-color var(--lb-dur-fast) var(--lb-ease-out), color var(--lb-dur-fast) var(--lb-ease-out);
+}
+.lb-disclosure > summary:hover {
+  background: rgba(255, 238, 220, 0.03);
+  color: var(--lb-text);
+}
+.lb-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.lb-disclosure > summary .lb-disclosure-chev {
+  transition: transform 0.2s var(--lb-ease-out);
+}
+.lb-disclosure[open] > summary .lb-disclosure-chev {
+  transform: rotate(90deg);
+}
+
+/* Light-mode legibility overrides for legacy Tailwind dark text hex classes
+   used inside existing views so Light Liquid Glass & Braun Ceramic stay crisp. */
+:root[data-mode="light"] .text-\[\#f8f5ec\],
+:root[data-mode="light"] .text-\[\#f7f5f0\],
+:root[data-mode="light"] .text-\[\#f5f3ee\],
+:root[data-mode="light"] .text-\[\#f3f1ec\],
+:root[data-mode="light"] .text-\[\#f3efe6\],
+:root[data-mode="light"] .text-\[\#ebe9e4\],
+:root[data-mode="light"] .text-\[\#e8e6e1\],
+:root[data-mode="light"] .text-\[\#e6e4de\],
+:root[data-mode="light"] .text-\[\#d5d2ca\] {
+  color: var(--lb-text);
+}
+
+:root[data-mode="light"] .text-\[\#c9c6be\],
+:root[data-mode="light"] .text-\[\#b9b6ae\],
+:root[data-mode="light"] .text-\[\#b8b5ad\],
+:root[data-mode="light"] .text-\[\#a8a59e\],
+:root[data-mode="light"] .text-\[\#9a9891\],
+:root[data-mode="light"] .text-\[\#8d8b84\] {
+  color: var(--lb-text-muted);
+}
+
+:root[data-mode="light"] .text-\[\#7c7a74\],
+:root[data-mode="light"] .text-\[\#676660\],
+:root[data-mode="light"] .text-\[\#82807a\] {
+  color: var(--lb-text-dim);
+}
+
+:root[data-mode="light"] .lb-text-accent,
+:root[data-mode="light"] [class*="text-[color:var(--lb-accent)]"],
+:root[data-mode="light"] [class*="text-[color:var(--lb-gold-hi)]"],
+:root[data-mode="light"] .text-\[\#f8d583\],
+:root[data-mode="light"] .text-\[\#eab34d\],
+:root[data-mode="light"] .text-\[\#eab34d\]\/85 {
+  color: color-mix(in oklch, var(--lb-accent) 72%, #111827);
+}
+
+:root[data-mode="light"] .border-white\/6,
+:root[data-mode="light"] .border-white\/8,
+:root[data-mode="light"] .border-white\/10,
+:root[data-mode="light"] .border-white\/12,
+:root[data-mode="light"] .border-white\/15,
+:root[data-mode="light"] .border-white\/\[0\.05\] {
+  border-color: var(--lb-border);
+}
+
+:root[data-mode="light"] .bg-\[\#141517\],
+:root[data-mode="light"] .bg-\[\#111215\],
+:root[data-mode="light"] .bg-\[\#121417\] {
+  background-color: var(--lb-bg);
+}
+
+:root[data-mode="light"] .bg-\[\#16181c\],
+:root[data-mode="light"] .bg-\[\#17191d\],
+:root[data-mode="light"] .bg-\[\#17191d\]\/75 {
+  background-color: var(--lb-surface);
+}
+
+:root[data-mode="light"] .bg-white\/\[0\.05\],
+:root[data-mode="light"] .bg-white\/\[0\.04\] {
+  background-color: rgba(15, 23, 42, 0.06);
+}
+
+:root[data-mode="light"] .bg-rose-950\/50 {
+  background-color: rgba(254, 226, 226, 0.92);
+}
+
+:root[data-mode="light"] .text-emerald-400,
+:root[data-mode="light"] .text-emerald-300,
+:root[data-mode="light"] .text-emerald-300\/90,
+:root[data-mode="light"] .text-emerald-300\/85,
+:root[data-mode="light"] .text-emerald-200 {
+  color: #047857;
+}
+
+:root[data-mode="light"] .text-amber-400,
+:root[data-mode="light"] .text-amber-300,
+:root[data-mode="light"] .text-amber-200,
+:root[data-mode="light"] .text-orange-300 {
+  color: #b45309;
+}
+
+:root[data-mode="light"] .text-sky-300 {
+  color: #0369a1;
+}
+
+:root[data-mode="light"] .text-rose-400,
+:root[data-mode="light"] .text-rose-300,
+:root[data-mode="light"] .text-rose-200 {
+  color: #be123c;
+}
+
+/* ============================================================================
+   NATIVE <dialog> TOP-LAYER CONTAINMENT (per modern-web-guidance `dialog`)
+   ============================================================================ */
+
+dialog.lb-dialog[open],
+dialog.lb-dialog-sheet[open] {
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  padding: 0;
+  color: var(--lb-text);
+}
+
+dialog.lb-dialog[open] {
+  border: none;
+  background: transparent;
+  max-width: min(92vw, 40rem);
+  max-height: min(86dvh, 44rem);
+  overflow: visible;
+}
+
+@keyframes lbTrackPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.65;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="eco"]) .lb-tracking-dot {
+    animation: lbTrackPulse 2.2s ease-in-out infinite;
+  }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(5, 7, 12, 0.56);
+  backdrop-filter: blur(6px);
+}
+
+/* ============================================================================
+   GPU-ONLY MOTION CHOREOGRAPHY (per modern-web-guidance `motion` + Law 7)
+   Persistent ambient motion opts IN under `prefers-reduced-motion: no-preference`
+   and disables cleanly in `data-motion="eco"`.
+   ============================================================================ */
+
+@keyframes lbRingBreathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.96;
+  }
+  50% {
+    transform: scale(1.035);
+    opacity: 1;
+  }
+}
+
+@keyframes lbRingOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lbRingAlert {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.065);
+  }
+}
+
+@keyframes lbRunePulse {
+  0%, 100% {
+    opacity: 0.58;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes lbRuneThink {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes lbReveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lb-ring-offline {
+  opacity: 0.48;
+  filter: grayscale(0.6);
+}
+.lb-ring-runes-offline {
+  opacity: 0.08;
+}
+.lb-ring-runes-idle {
+  opacity: 0.78;
+}
+.lb-ring-runes-approval {
+  opacity: 0.96;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion="cinematic"] .lb-ring-idle {
+    animation: lbRingBreathe 4.6s ease-in-out infinite;
+  }
+  :root:not([data-motion="eco"]) .lb-ring-runes-idle {
+    animation: lbRunePulse 4.6s ease-in-out infinite;
+  }
+  :root:not([data-motion="eco"]) .lb-ring-thinking {
+    animation: lbRingBreathe 1.7s ease-in-out infinite;
+  }
+  :root:not([data-motion="eco"]) .lb-ring-runes-thinking {
+    animation: lbRuneThink 1.35s ease-in-out infinite;
+  }
+  :root:not([data-motion="eco"]) .lb-ring-orbit {
+    transform-origin: 32px 32px;
+    animation: lbRingOrbit 5.5s linear infinite;
+  }
+  :root:not([data-motion="eco"]) .lb-ring-approval {
+    animation: lbRingAlert 1.5s ease-in-out infinite;
+  }
+  :root:not([data-motion="eco"]) .lb-ring-runes-approval {
+    animation: lbRuneThink 1.1s ease-in-out infinite;
+  }
+  :root:not([data-motion="eco"]) .lb-animate-in {
+    animation: lbReveal var(--lb-dur-med) var(--lb-ease-out) both;
+  }
+}
+
+/* Brand-consistent form fallback when `accent-color` is unsupported */
+@supports not (accent-color: auto) {
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(var(--lb-accent-rgb), 0.32);
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -5px;
+    border-radius: 999px;
+    background: var(--lb-accent);
+  }
+}
+
+/* Focus visibility */
+:focus-visible {
+  outline: 2px solid var(--lb-accent);
+  outline-offset: 2px;
+}
+/* Composer textareas sit inside a frame that already shows focus; a second
+   gold box inside it is noise. */
+.neu-composer textarea:focus-visible,
+.lb-watch-panel textarea:focus-visible {
+  outline: none;
+}
+
+/* Visually hidden utility (per modern-web-guidance `accessibility`) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Semantic high-contrast status pills & hero auras (Dark + Light outdoor legibility) */
+.lb-badge-ok {
+  border-color: rgba(16, 185, 129, 0.36);
+  background-color: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+.lb-badge-warn {
+  border-color: rgba(245, 158, 11, 0.42);
+  background-color: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+}
+.lb-badge-err {
+  border-color: rgba(244, 63, 94, 0.42);
+  background-color: rgba(244, 63, 94, 0.16);
+  color: #fda4af;
+}
+.lb-badge-accent {
+  border-color: rgba(var(--lb-accent-rgb), 0.45);
+  background-color: rgba(var(--lb-accent-rgb), 0.16);
+  color: var(--lb-gold-hi);
+}
+.lb-badge-neutral {
+  border-color: var(--lb-border);
+  background-color: rgba(255, 255, 255, 0.05);
+  color: var(--lb-text-muted);
+}
+
+.lb-status-icon-ok {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #34d399;
+}
+.lb-status-icon-warn {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #fbbf24;
+}
+.lb-status-icon-err {
+  background: rgba(244, 63, 94, 0.16);
+  border: 1px solid rgba(244, 63, 94, 0.4);
+  color: #fb7185;
+}
+
+.lb-hero-ok {
+  border-color: rgba(16, 185, 129, 0.28);
+}
+.lb-hero-warn {
+  border-color: rgba(245, 158, 11, 0.38);
+}
+.lb-hero-err {
+  border-color: rgba(244, 63, 94, 0.42);
+}
+
+:root[data-mode="light"] .lb-badge-ok {
+  border-color: rgba(5, 150, 105, 0.32);
+  background-color: rgba(16, 185, 129, 0.14);
+  color: #065f46;
+}
+:root[data-mode="light"] .lb-badge-warn {
+  border-color: rgba(217, 119, 6, 0.36);
+  background-color: rgba(245, 158, 11, 0.16);
+  color: #92400e;
+}
+:root[data-mode="light"] .lb-badge-err {
+  border-color: rgba(225, 29, 72, 0.34);
+  background-color: rgba(244, 63, 94, 0.12);
+  color: #9f1239;
+}
+:root[data-mode="light"] .lb-badge-accent {
+  border-color: rgba(var(--lb-accent-rgb), 0.45);
+  background-color: rgba(var(--lb-accent-rgb), 0.16);
+  color: color-mix(in oklch, var(--lb-accent) 65%, #111827);
+}
+:root[data-mode="light"] .lb-badge-neutral {
+  background-color: rgba(15, 23, 42, 0.06);
+  color: var(--lb-text-muted);
+}
+:root[data-mode="light"] .lb-status-icon-ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+}
+:root[data-mode="light"] .lb-status-icon-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+}
+:root[data-mode="light"] .lb-status-icon-err {
+  background: rgba(244, 63, 94, 0.14);
+  color: #be123c;
+}
+
+/* Small inline control: a finger gets 44px without moving the text around it. */
+.lb-hit {
+  position: relative;
+}
+@media (pointer: coarse) {
+  .lb-hit::after {
+    content: '';
+    position: absolute;
+    inset: -14px;
+  }
+}
+
+/* Native <details> progressive disclosure (per modern-web-guidance `accordion`) */
+.lb-details > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  min-height: 32px;
+  user-select: none;
+}
+.lb-details > summary::-webkit-details-marker {
+  display: none;
+}
+.lb-details > summary::before {
+  content: "";
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  transform: rotate(-45deg);
+  flex-shrink: 0;
+}
+.lb-details[open] > summary::before {
+  transform: rotate(45deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lb-details > summary::before {
+    transition: transform 0.18s ease;
+  }
+}
+.lb-details-body {
+  margin-top: 0.5rem;
+}
+
+/* Refined scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(var(--lb-accent-rgb), 0.24);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--lb-accent-rgb), 0.44);
+}
+
+/* ── Vigília: agent watch strip (components/AgentWatch.tsx) ───────────────
+   A slim strip docked on top of the composer: one line by default, steps on
+   demand. No glows or gradients; state shows as a 2px rail on the left. */
+.lb-watch-panel {
+  position: relative;
+  border-radius: var(--lb-radius-panel, 16px);
+  background: var(--lb-surface);
+  border: 1px solid var(--lb-border-strong);
+}
+.lb-watch {
+  position: relative;
+  border-bottom: 1px solid var(--lb-border);
+}
+.lb-watch::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: rgb(var(--st));
+  opacity: 0.85;
+  transition: background 300ms ease;
+}
+.lb-watch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--lb-text-muted);
+  border: 1px solid var(--lb-border);
+  transition: color 150ms ease, border-color 150ms ease;
+}
+.lb-watch-chip:hover:not(:disabled) {
+  color: var(--lb-text);
+  border-color: var(--lb-border-strong);
+}
+.lb-watch-stop:hover:not(:disabled) {
+  color: #f19a8a;
+}
+.lb-watch-chip:disabled {
+  opacity: 0.5;
+}
+.lb-watch-steps {
+  max-height: 12.5rem;
+  overflow-y: auto;
+}
+.lb-watch-steps::before {
+  content: '';
+  position: absolute;
+  left: 17.5px;
+  top: 10px;
+  bottom: 12px;
+  width: 1px;
+  background: var(--lb-border);
+}
+.lb-watch-steps svg {
+  position: relative;
+}
+.lb-watch-tail {
+  border-left: 2px solid rgba(var(--st), 0.5);
+  padding: 2px 0 2px 10px;
+}
+
+/* Live reply caret while the agent is still writing. */
+.lb-stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-top: 2px;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background: var(--lb-accent);
+  animation: lb-caret 1s steps(1) infinite;
+}
+@keyframes lb-caret {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-stream-caret {
+    animation: none;
+  }
+}
+.lb-watch-spin {
+  animation: lb-watch-spin 1.1s linear infinite;
+}
+@keyframes lb-watch-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-watch-spin {
+    animation: none;
+  }
+}
+:root[data-motion='eco'] .lb-watch-spin {
+  animation: none;
+}
+.lb-watch-cmd {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 11rem;
+  overflow: auto;
+  font: 13px/1.55 ui-monospace, 'SF Mono', Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: normal;
+  color: var(--lb-text);
+  background: color-mix(in srgb, var(--lb-surface) 90%, var(--lb-text) 10%);
+  border: 1px solid var(--lb-border-strong);
+  border-radius: 10px;
+}
+.lb-watch-risk {
+  margin: 6px 0 0;
+  font: 12px/1.45 ui-monospace, 'SF Mono', Menlo, monospace;
+  color: #f0b27a;
+}
+.lb-watch-yes,
+.lb-watch-btn {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-size: 14px;
+  transition: opacity 150ms ease, background 150ms ease;
+}
+.lb-watch-yes {
+  background: var(--lb-text);
+  color: var(--lb-surface);
+  font-weight: 600;
+}
+.lb-watch-btn {
+  border: 1px solid var(--lb-border-strong);
+}
+.lb-watch-yes:disabled,
+.lb-watch-btn:disabled {
+  opacity: 0.5;
+}
+
+/* ── Assistant replies ────────────────────────────────────────────────────
+   Outside neumorphism a reply reads as plain text on the canvas, not as a
+   boxed card: fewer borders on screen and a calmer, more legible thread.
+   Neumorphism keeps its extruded card, which is where it shines. */
+:root:not([data-surface="neumorphism"]) .lb-reply {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  padding-left: 0;
+  padding-right: 0;
+  padding-top: 0.125rem;
+}
+
+/* Neumorphism keeps its original gold key and composer focus glow unchanged. */
+:root[data-surface="neumorphism"] .neu-btn-gold {
+  background: linear-gradient(
+    145deg,
+    color-mix(in oklch, var(--lb-accent) 92%, #ffffff) 0%,
+    var(--lb-accent) 52%,
+    color-mix(in oklch, var(--lb-accent) 82%, #1a1004) 100%
+  );
+  border: 1px solid color-mix(in oklch, var(--lb-accent) 65%, #ffffff);
+  box-shadow:
+    0 8px 22px -6px rgba(var(--lb-accent-rgb), 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+:root[data-surface="neumorphism"] .neu-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    0 10px 28px -5px rgba(var(--lb-accent-rgb), 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.68);
+}
+:root[data-surface="neumorphism"] .neu-composer:focus-within {
+  border-color: rgba(var(--lb-accent-rgb), 0.56);
+  box-shadow:
+    0 16px 38px -10px var(--lb-shadow-dark),
+    0 0 24px -6px rgba(var(--lb-accent-rgb), 0.28),
+    inset 0 1px 0 var(--lb-specular-top);
+}
+
+/* Disabled primary key: neutral, not a muddy half-transparent gold. */
+.neu-btn-gold:disabled,
+.lb-btn-accent:disabled,
+:root[data-surface="neumorphism"] .neu-btn-gold:disabled {
+  opacity: 1;
+  background: var(--lb-surface-hi);
+  border-color: var(--lb-border);
+  color: var(--lb-text-dim);
+  box-shadow: none;
+  filter: none;
+  cursor: default;
+}
+
+/* Composer queue tray (ProjectsView): messages waiting for the current turn. */
+.lb-queue {
+  list-style: none;
+  margin-top: 0;
+  padding: 0;
+}
+.lb-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--lb-border-strong);
+  background: color-mix(in srgb, var(--lb-surface) 70%, transparent);
+}
+.lb-queue-item[data-paused='true'] {
+  border-style: solid;
+  border-color: rgba(240, 178, 122, 0.45);
+}
+
+/* ============================================================================
+   NEUMORPHISM COHESION — the remaining glass-only pieces (dock, companion pill,
+   disclosures, agent watch, composer queue) get the same matte extrusion as
+   panels and buttons, so no surface falls back to frosted glass.
+   ============================================================================ */
+:root[data-surface="neumorphism"] .lb-floating-dock {
+  background: var(--lb-sidebar);
+  backdrop-filter: none;
+  border-top: 1px solid var(--lb-border);
+  box-shadow: 0 calc(-6px * var(--lb-neu-depth)) calc(16px * var(--lb-neu-depth)) var(--lb-shadow-dark);
+}
+
+:root[data-surface="neumorphism"] .lb-mascot-pill,
+:root[data-surface="neumorphism"] .lb-mascot-label {
+  background: linear-gradient(155deg, var(--lb-surface-hi) 0%, var(--lb-surface) 100%);
+  backdrop-filter: none;
+  border-color: var(--lb-border);
+  box-shadow:
+    calc(5px * var(--lb-neu-depth)) calc(5px * var(--lb-neu-depth)) calc(12px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-3px * var(--lb-neu-depth)) calc(-3px * var(--lb-neu-depth)) calc(8px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+:root[data-surface="neumorphism"] .lb-disclosure {
+  background: linear-gradient(155deg, var(--lb-surface-hi) 0%, var(--lb-surface) 100%);
+  border-color: var(--lb-border);
+  box-shadow:
+    calc(6px * var(--lb-neu-depth)) calc(6px * var(--lb-neu-depth)) calc(14px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-3px * var(--lb-neu-depth)) calc(-3px * var(--lb-neu-depth)) calc(10px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+:root[data-surface="neumorphism"] .lb-disclosure > summary:hover {
+  background: var(--lb-surface-hi);
+}
+
+:root[data-surface="neumorphism"] .lb-watch-panel {
+  border-color: var(--lb-border);
+  box-shadow:
+    calc(6px * var(--lb-neu-depth)) calc(6px * var(--lb-neu-depth)) calc(14px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-3px * var(--lb-neu-depth)) calc(-3px * var(--lb-neu-depth)) calc(10px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+:root[data-surface="neumorphism"] .lb-watch-chip,
+:root[data-surface="neumorphism"] .lb-watch-btn {
+  background: linear-gradient(155deg, var(--lb-surface-hi) 0%, var(--lb-surface) 100%);
+  border-color: var(--lb-border);
+  box-shadow:
+    calc(3px * var(--lb-neu-depth)) calc(3px * var(--lb-neu-depth)) calc(8px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    calc(-2px * var(--lb-neu-depth)) calc(-2px * var(--lb-neu-depth)) calc(6px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+:root[data-surface="neumorphism"] .lb-watch-cmd,
+:root[data-surface="neumorphism"] .lb-queue-item {
+  background: var(--lb-well);
+  border-color: transparent;
+  box-shadow:
+    inset calc(4px * var(--lb-neu-depth)) calc(4px * var(--lb-neu-depth)) calc(9px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    inset calc(-2px * var(--lb-neu-depth)) calc(-2px * var(--lb-neu-depth)) calc(6px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+/* Plain icon buttons in the header read as pressed-in wells on hover instead of flat glass. */
+:root[data-surface="neumorphism"] .lb-header-surface button:not([class*="neu-"]):hover {
+  background: var(--lb-well);
+  box-shadow:
+    inset calc(3px * var(--lb-neu-depth)) calc(3px * var(--lb-neu-depth)) calc(7px * var(--lb-neu-depth)) var(--lb-shadow-dark),
+    inset calc(-2px * var(--lb-neu-depth)) calc(-2px * var(--lb-neu-depth)) calc(5px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}

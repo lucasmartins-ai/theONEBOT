@@ -1,0 +1,22 @@
+[tiers]
+tier0_auto = ["fs.read", "fs.search", "fs.list", "git.status", "git.diff", "pc.screenshot", "pc.sysinfo"]
+tier1_sandbox = ["fs.write_worktree", "cli.run_tests", "shell.exec_safe", "browser.navigate_isolated"]
+tier2_require_approval = [
+  "git.push", "git.merge_main", "shell.exec_outside_worktree",
+  "pc.input_control", "whatsapp.send_external", "fs.delete_recursive"
+]
+
+[dlp]
+enabled = true
+block_on_private_key = true
+redact_patterns = ["env_secrets", "bearer_jwt", "aws_keys", "credit_cards"]
+
+[network]
+bind_addr = "127.0.0.1:4747"
+# Optional: allow automatic dashboard login via private `tailscale serve`
+# (never enable on Tailscale Funnel / public endpoints).
+# Keep `policies.local.toml` at mode 0600 and mount the same secret ONLY in
+# `tailscale serve --bg --https=4747 --set-path=/api/v1/auth/tailscale http://127.0.0.1:4747/api/v1/auth/tailscale/<secret>`.
+# tailscale_allowed_users = ["you@example.com"]
+# tailscale_allowed_hosts = ["your-machine.tailnet.ts.net:4747"]
+# tailscale_proxy_secret = "<64-char-random-secret>"

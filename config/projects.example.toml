@@ -1,0 +1,4 @@
+[projects.example-app]
+repo_path = "/path/to/example-app"
+test_cmd = "cargo test --workspace"
+lint_cmd = "cargo clippy --workspace -- -D warnings"

@@ -1,0 +1,12 @@
+[package]
+name = "nexus-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nexus-protocol.workspace = true
+keyring.workspace = true
+regex.workspace = true
+thiserror.workspace = true

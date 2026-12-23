@@ -1,0 +1,11 @@
+# Optional stdio MCP servers exposed to theONEBOT's autonomous Tool Registry.
+# Copy to `config/mcp.local.toml` (gitignored) to enable your local MCP servers.
+# Every tool NOT listed in `tier0_tools` or `tier1_tools` fails closed to Tier 2
+# (requiring explicit `/approve` or scoped `/auto mcp.<server>.*`).
+
+# [servers.example-docs]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/your/notes"]
+# tier0_tools = ["read_file", "list_directory", "search_files"]
+# tier1_tools = []
+# enabled = true

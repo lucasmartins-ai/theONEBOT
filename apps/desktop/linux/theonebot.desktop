@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=theONEBOT
+Comment=Run Claude Code, Codex, Antigravity and Grok from one local dashboard
+Exec="@BINDIR@/theonebot" %u
+Icon=theonebot
+Terminal=false
+Categories=Development;
+MimeType=x-scheme-handler/theonebot;
+StartupWMClass=theonebot

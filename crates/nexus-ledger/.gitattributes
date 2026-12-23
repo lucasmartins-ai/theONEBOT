@@ -1,0 +1,2 @@
+# sqlx stores a checksum of these files in the database; CRLF would change it.
+migrations/*.sql text eol=lf
