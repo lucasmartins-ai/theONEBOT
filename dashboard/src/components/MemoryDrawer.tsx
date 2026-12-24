@@ -142,7 +142,7 @@ export function MemoryDrawer({ open, onClose, onInsertSnippet }: MemoryDrawerPro
             hits.map((h) => (
               <article key={h.doc_id} className="neu-card rounded-xl p-3.5">
                 <div className="flex items-center justify-between gap-2 font-mono text-2xs">
-                  <span className="rounded-md border border-[color:var(--lb-accent)]/25 bg-[color:var(--lb-accent)]/10 px-1.5 py-0.5 text-[color:var(--lb-gold-hi)]">
+                  <span className="text-[color:var(--lb-gold-hi)]">
                     {h.scope}
                   </span>
                   <span className="truncate text-[var(--lb-text-dim)]">{h.doc_id}</span>

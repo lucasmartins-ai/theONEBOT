@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Bot as BotIcon, CalendarClock, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
 import { api, ApiError, type RoleRoute } from '../api/client';
 import { botsApi, type Bot, type BotInput, type BotKind, type BotLook } from '../api/bots';
@@ -43,7 +43,7 @@ const blank = (role: string): BotInput => ({
   name: '',
   kind: 'assistant',
   look: 'sage',
-  hue: 32,
+  hue: ARCHETYPE_INFO.sage.hue,
   persona: personaOf(KINDS[0]),
   task_prompt: '',
   role,
@@ -258,7 +258,7 @@ export function BotsView() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[15px] font-semibold">{b.name}</p>
                     <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs lb-text-muted">
-                      <span className="lb-badge-neutral rounded-full border px-1.5 py-0.5 text-2xs">
+                      <span className="lb-tag lb-badge-neutral">
                         {t(KINDS.find((k) => k.id === b.kind)?.label ?? 'kindCustom')}
                       </span>
                       <span translate="no" className="font-mono text-2xs">
@@ -270,7 +270,7 @@ export function BotsView() {
                 {b.persona && <p className="line-clamp-2 text-sm lb-text-muted">{b.persona}</p>}
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${
+                    className={`lb-tag ${
                       b.schedule && b.schedule_enabled ? 'lb-badge-ok' : 'lb-badge-neutral'
                     }`}
                   >
@@ -279,7 +279,7 @@ export function BotsView() {
                     {b.schedule && !b.schedule_enabled ? t('scheduleOff') : ''}
                   </span>
                   {b.tools.slice(0, 3).map((t) => (
-                    <span key={t} translate="no" className="rounded-full border px-2 py-0.5 font-mono text-2xs lb-text-dim">
+                    <span key={t} translate="no" className="lb-tag lb-tag-bare font-mono lb-text-dim">
                       {t}
                     </span>
                   ))}
@@ -395,11 +395,17 @@ function BotEditor({
   const canSave = d.name.trim().length > 0 && !(scheduled && d.schedule_enabled && !d.task_prompt.trim());
   const looks = useMemo(
     () => [
-      ...ARCHETYPES.map((a) => ({ id: a as BotLook, label: `${ARCHETYPE_INFO[a].name} · ${archetypeKind(a)}` })),
-      { id: 'ring' as BotLook, label: t('lookRing') },
+      ...ARCHETYPES.map((a) => ({ id: a as BotLook, name: ARCHETYPE_INFO[a].name, kind: archetypeKind(a) })),
+      { id: 'ring' as BotLook, name: t('lookRing'), kind: '' },
     ],
     [t],
   );
+  const ownHue = (look: BotLook) => {
+    const a = archetypeOf(look, d.kind);
+    return a === 'ring' ? 40 : ARCHETYPE_INFO[a].hue;
+  };
+  // Each one shows its own colour until the owner picks another.
+  const ownColor = d.hue === ownHue(d.look);
   const chain = useMemo(() => chains[d.role] ?? [], [chains, d.role]);
 
   useEffect(() => {
@@ -480,9 +486,7 @@ function BotEditor({
                   type="button"
                   aria-pressed={d.kind === k.id}
                   onClick={() => pickKind(k.id)}
-                  className={`rounded-full border px-3 py-1.5 text-sm ${
-                    d.kind === k.id ? 'lb-badge-accent font-semibold' : 'lb-text-muted'
-                  }`}
+                  className="lb-pick"
                 >
                   {t(k.label)}
                 </button>
@@ -498,13 +502,19 @@ function BotEditor({
                   key={l.id}
                   type="button"
                   aria-pressed={d.look === l.id}
-                  onClick={() => set('look', l.id)}
-                  className={`flex flex-col items-center gap-1 rounded-2xl border p-2 text-xs ${
-                    d.look === l.id ? 'lb-badge-accent font-semibold' : 'lb-text-muted'
+                  onClick={() => {
+                    if (ownColor) set('hue', ownHue(l.id));
+                    set('look', l.id);
+                  }}
+                  className={`flex min-w-0 flex-col items-center gap-1 rounded-lg border px-1 py-2 text-center text-xs ${
+                    d.look === l.id
+                      ? 'lb-badge-accent font-semibold'
+                      : 'border-[var(--lb-border)] lb-text-muted hover:border-[var(--lb-border-strong)]'
                   }`}
                 >
-                  <BotAvatar look={l.id} hue={d.hue} size={48} />
-                  {l.label}
+                  <BotAvatar look={l.id} hue={ownColor ? ownHue(l.id) : d.hue} size={52} />
+                  <span className="block w-full truncate">{l.name}</span>
+                  {l.kind && <span className="-mt-1 block w-full truncate text-2xs font-normal lb-text-dim">{l.kind}</span>}
                 </button>
               ))}
             </div>
@@ -516,8 +526,8 @@ function BotEditor({
                 max={359}
                 value={d.hue}
                 onChange={(e) => set('hue', Number(e.target.value))}
-                className="w-full"
-                style={{ accentColor: `hsl(${d.hue} 70% 55%)` }}
+                className="lb-hue w-full"
+                style={{ '--hue': d.hue } as CSSProperties}
                 aria-label={t('botColor')}
               />
             </label>
@@ -563,9 +573,9 @@ function BotEditor({
 
           <div className="space-y-1.5">
             <span className="block text-sm font-medium">{t('toolsLabel')}</span>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5">
               {d.tools.map((tool) => (
-                <span key={tool} className="inline-flex items-center gap-1 rounded-full border px-2 py-1 font-mono text-xs">
+                <span key={tool} className="inline-flex items-center gap-1 font-mono text-xs">
                   <span translate="no">{tool}</span>
                   <button
                     type="button"
@@ -598,7 +608,7 @@ function BotEditor({
                   key={t}
                   type="button"
                   onClick={() => addTool(t)}
-                  className="rounded-full border border-dashed px-2 py-0.5 font-mono text-2xs lb-text-dim hover:lb-text"
+                  className="rounded-md border border-dashed px-2 py-1 font-mono text-2xs lb-text-dim hover:lb-text"
                 >
                   + {t}
                 </button>
@@ -644,9 +654,7 @@ function BotEditor({
                       type="button"
                       aria-pressed={d.schedule === p.expr}
                       onClick={() => set('schedule', p.expr)}
-                      className={`rounded-full border px-3 py-1 text-xs ${
-                        d.schedule === p.expr ? 'lb-badge-accent font-semibold' : 'lb-text-muted'
-                      }`}
+                      className="lb-pick"
                     >
                       {t(p.label)}
                     </button>

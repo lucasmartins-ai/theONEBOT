@@ -104,6 +104,9 @@ export function RingEye({
     // Draw once now so a new canvas is never blank for a frame.
     draw(performance.now() / 1000, 0);
     if (!animate) return;
+    // The still picture is small and stands in at once, also in a page that draws no frames yet.
+    let mounted = true;
+    if (live.current.style.mode === 'ink') void loadInk('stills').then(() => mounted && draw(performance.now() / 1000, 0));
 
     // Small eyes and terminal mode do not need 60 fps.
     const minGap = size < 64 || live.current.style.mode === 'terminal' || live.current.style.mode === 'ink' ? 1000 / 24 : 0;
@@ -144,6 +147,7 @@ export function RingEye({
     host.addEventListener('pointerleave', onLeave);
     host.addEventListener('pointerdown', onDown);
     return () => {
+      mounted = false;
       if (raf) cancelAnimationFrame(raf);
       io.disconnect();
       document.removeEventListener('visibilitychange', onVis);

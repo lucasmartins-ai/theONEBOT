@@ -134,7 +134,7 @@ Only for the WhatsApp sidecar: Go. To build an installer, see
 |---|---|
 | "No coding assistant is ready on this computer" | Open **Get started**, install or sign in to one CLI, tap **Check again** and send the message again. |
 | The browser asks for an access code | Open the link printed in the terminal, or paste the code saved in `runtime/.daemon-token`. The desktop app signs in by itself. |
-| Port 4747 is taken | Another theONEBOT is open: close it. From source, copy `config/policies.example.toml` to `config/policies.local.toml` and change `bind_addr`. |
+| Port 4747 is taken | The desktop app switches to the next free port by itself. From source, close the other program, or copy `config/policies.example.toml` to `config/policies.local.toml` and change `bind_addr`. |
 | "Task paused by quota" | Your CLI hit its usage limit. theONEBOT resumes the task by itself when the limit resets. |
 
 ### Configuration

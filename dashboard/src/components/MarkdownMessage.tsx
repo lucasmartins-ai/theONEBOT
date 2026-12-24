@@ -51,7 +51,7 @@ function renderInline(text: string): ReactNode[] {
       out.push(
         <code
           key={idx++}
-          className="neu-well break-all rounded-md px-1.5 py-0.5 font-mono text-[0.84em] lb-text-accent"
+          className="break-all font-mono text-[0.9em] lb-text-accent"
         >
           {token.slice(1, -1)}
         </code>,
@@ -124,6 +124,18 @@ function CodeBlock({ lang, content }: { lang?: string; content: string }) {
   );
 }
 
+const isTableRow = (line: string | undefined): line is string => /^\s*\|.*\|\s*$/.test(line ?? '');
+const isTableRule = (line: string | undefined) => isTableRow(line) && /^[\s|:-]+$/.test(line) && line.includes('-');
+
+/** Cells of a `| a | b |` line; `\\|` is a literal bar. */
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .slice(1, -1)
+    .split(/(?<!\\)\|/)
+    .map((c) => c.trim().replaceAll('\\|', '|'));
+}
+
 function TextBlock({ content }: { content: string }) {
   const lines = content.split('\n');
   const nodes: ReactNode[] = [];
@@ -180,6 +192,40 @@ function TextBlock({ content }: { content: string }) {
       continue;
     }
 
+    // Table: a header line followed by its |---| rule
+    if (isTableRow(line) && isTableRule(lines[i + 1])) {
+      const head = tableCells(line);
+      const rows: string[][] = [];
+      i += 2;
+      while (isTableRow(lines[i])) {
+        rows.push(tableCells(lines[i]));
+        i++;
+      }
+      nodes.push(
+        <div key={`t-${i}`} className="lb-table">
+          <table>
+            <thead>
+              <tr>
+                {head.map((c, ci) => (
+                  <th key={ci}>{renderInline(c)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={ri}>
+                  {head.map((_, ci) => (
+                    <td key={ci}>{renderInline(r[ci] ?? '')}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
     // Bullet list
     if (/^[-*•]\s+/.test(trimmed)) {
       const items: string[] = [];
@@ -229,7 +275,8 @@ function TextBlock({ content }: { content: string }) {
       !/^(#{1,3})\s+/.test(lines[i].trim()) &&
       !lines[i].trim().startsWith('> ') &&
       !/^[-*•]\s+/.test(lines[i].trim()) &&
-      !/^\d+\.\s+/.test(lines[i].trim())
+      !/^\d+\.\s+/.test(lines[i].trim()) &&
+      !(isTableRow(lines[i]) && isTableRule(lines[i + 1]))
     ) {
       para.push(lines[i]);
       i++;

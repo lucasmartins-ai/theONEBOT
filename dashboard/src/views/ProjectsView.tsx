@@ -32,12 +32,17 @@ import {
 } from '../api/client';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { Fellow } from '../components/Fellow';
-import { archetypeForSource } from '../mascot/crew';
+import { MascotHub, MascotLine } from '../components/MascotHub';
+import { archetypeForSource, type Mood } from '../mascot/crew';
 import { MicButton } from '../components/MicButton';
 import { common } from '../i18n/messages/common';
 import { projectsMsg } from '../i18n/messages/projects';
 import { getLocale, translate, useT } from '../i18n';
 import { AgentWatch, eyeStateFor, formatElapsed, headlineFor } from '../components/AgentWatch';
+import { LiveReply } from '../live/LiveReply';
+import { ToNewest } from '../live/ToNewest';
+import { useLiveTurns, type LiveTurn } from '../live/liveTurns';
+import { useStickToBottom } from '../live/useStickToBottom';
 import {
   type UiMode,
 } from '../utils/uiMode';
@@ -120,14 +125,24 @@ interface ProjectsViewProps {
 }
 
 const STATUS_STYLE: Record<string, string> = {
-  DONE: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300',
-  RUNNING: 'border-[color:var(--lb-accent)]/40 bg-[color:var(--lb-accent)]/15 text-[color:var(--lb-gold-hi)]',
-  WAITING_APPROVAL: 'border-amber-400/45 bg-amber-500/15 text-amber-200',
-  SUSPENDED_QUOTA: 'border-orange-500/35 bg-orange-500/15 text-orange-300',
-  FAILED: 'border-rose-500/35 bg-rose-500/15 text-rose-300',
-  CANCELLED: 'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]',
-  QUEUED: 'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text)]',
+  DONE: 'lb-badge-ok',
+  RUNNING: 'lb-badge-accent',
+  WAITING_APPROVAL: 'lb-badge-warn',
+  SUSPENDED_QUOTA: 'lb-badge-warn',
+  FAILED: 'lb-badge-err',
+  CANCELLED: 'lb-badge-neutral',
+  QUEUED: 'lb-badge-neutral',
 };
+
+interface TrackedRun {
+  taskId: string;
+  projectId: string;
+  source: ExternalSource;
+  originSessionId: string | null;
+  userText: string;
+}
+/** The turn sent from here, kept while another screen is open: a new conversation has no other link to it yet. */
+let runInProgress: TrackedRun | null = null;
 
 const SOURCE_META: Record<
   string,
@@ -145,21 +160,21 @@ const SOURCE_META: Record<
     short: 'Antigravity',
     badge: 'border-emerald-500/35 bg-emerald-500/14 text-emerald-300',
     dot: 'bg-emerald-400',
-    subtitle: 'Gemini 4 Neon High (--conversation)',
+    subtitle: 'Gemini 4 Neon High',
   },
   'codex-cli': {
     label: 'Codex CLI',
     short: 'Codex',
     badge: 'border-sky-500/35 bg-sky-500/14 text-sky-300',
     dot: 'bg-sky-400',
-    subtitle: 'OpenAI Codex (exec resume)',
+    subtitle: 'OpenAI',
   },
   'grok-build': {
     label: 'Grok Build',
     short: 'Grok',
     badge: 'border-violet-500/35 bg-violet-500/14 text-violet-300',
     dot: 'bg-violet-400',
-    subtitle: 'xAI Grok 4.7 (--resume)',
+    subtitle: 'xAI Grok 4.7',
   },
 };
 
@@ -250,13 +265,10 @@ export function ProjectsView({
   const [mobileShowChat, setMobileShowChat] = useState(false);
   const [activeTurns, setActiveTurns] = useState<ActiveExternalTurn[]>([]);
   const [recentTurns, setRecentTurns] = useState<CompletedExternalTurn[]>([]);
-  const [trackedRun, setTrackedRun] = useState<{
-    taskId: string;
-    projectId: string;
-    source: ExternalSource;
-    originSessionId: string | null;
-    userText: string;
-  } | null>(null);
+  const [trackedRun, setTrackedRun] = useState<TrackedRun | null>(runInProgress);
+  useEffect(() => {
+    runInProgress = trackedRun;
+  }, [trackedRun]);
   const [cancellingTaskId, setCancellingTaskId] = useState<string | null>(null);
   const [turnsSyncVersion, setTurnsSyncVersion] = useState(0);
   // Messages typed while a turn runs. They wait here and go out one by one, in
@@ -300,7 +312,10 @@ export function ProjectsView({
   const trackedLaunchedAtSyncRef = useRef(0);
   const prevActiveIdsRef = useRef<Set<string>>(new Set());
   const handledFinishedIdsRef = useRef<Set<string>>(new Set());
-  const chatBottomRef = useRef<HTMLDivElement | null>(null);
+  const turns = useLiveTurns();
+  const { scrollRef, contentRef, away, toBottom } = useStickToBottom(
+    selectedSession ? `${selectedSession.source}:${selectedSession.sessionId}` : activeProjectId,
+  );
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -710,11 +725,6 @@ export function ProjectsView({
     return () => window.clearTimeout(id);
   }, [finishFlash]);
 
-  // Auto-scroll chat pane
-  useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [transcript?.messages.length, pendingUserMsg, activeRunForPane?.partial_reply, sendingMsg, sendQueue.length]);
-
   // Auto-resize composer textarea
   useEffect(() => {
     const el = composerRef.current;
@@ -770,6 +780,11 @@ export function ProjectsView({
     };
   }, [subTab, selectedDiffId, projectWorktrees.length]);
 
+  const openNew = () => {
+    onSelectSession(null);
+    setTranscript(null);
+  };
+
   const paneTarget = (): { projectId: string; source: ExternalSource; sessionId: string | null } | null =>
     activeProject
       ? {
@@ -788,7 +803,42 @@ export function ProjectsView({
   // The final reply can reach the transcript a moment before the run leaves the
   // active list; hide the live preview then so the answer never shows twice.
   const lastMsg = transcript?.messages[transcript.messages.length - 1];
-  const liveTail = (activeRunForPane?.partial_reply ?? '').trim().slice(-80);
+  // The event stream carries the text as it is written; the polled copy covers for it.
+  const liveFrame = activeRunForPane ? turns[activeRunForPane.task_id] : undefined;
+  const polledText = activeRunForPane?.partial_reply ?? '';
+  const paneTurn: LiveTurn | null = activeRunForPane
+    ? (liveFrame ??
+      (polledText.trim()
+        ? {
+            taskId: activeRunForPane.task_id,
+            threadId: null,
+            source: activeRunForPane.source,
+            text: polledText,
+            notes: [],
+            clipped: false,
+            phase: 'writing',
+            textAt: activeRunForPane.updated_at * 1000,
+            endedAt: null,
+            expired: false,
+          }
+        : null))
+    : null;
+  // The transcript already has the message this run is answering.
+  const promptLanded = Boolean(
+    activeRunForPane &&
+      transcript?.messages.some(
+        (m) =>
+          m.role === 'user' &&
+          m.timestamp &&
+          // Whole seconds on one side, and the CLI writes it a moment after the launch.
+          Date.parse(m.timestamp) >= (activeRunForPane.started_at - 2) * 1000,
+      ),
+  );
+  const paneUserMsg = 
+    (showPendingInPane ? pendingUserMsg : null) ||
+    (trackedMatchesPane ? trackedRun?.userText : null) ||
+    activeRunForPane?.prompt_snippet;
+  const liveTail = (paneTurn?.text ?? '').trim().slice(-80);
   const finalReplyLanded = Boolean(
     activeRunForPane &&
       liveTail &&
@@ -832,6 +882,7 @@ export function ProjectsView({
       setSendError(null);
       setTranscriptError(null);
       setPendingUserMsg(text);
+      toBottom('smooth');
     }
     if (!queueId) setDraftMsg('');
 
@@ -1164,9 +1215,9 @@ export function ProjectsView({
             )}
           </div>
 
-          {/* Filter Pills (Dev mode only) */}
+          {/* Filters (Dev mode only) */}
           {!isSimple && (
-            <div className="flex flex-wrap gap-1.5 font-mono text-xs">
+            <div className="lb-tabs">
               {(
                 [
                   ['all', t('allCount', { n: projects.length })],
@@ -1180,12 +1231,9 @@ export function ProjectsView({
                 <button
                   key={key}
                   type="button"
+                  aria-pressed={overviewSource === key}
                   onClick={() => setOverviewSource(key)}
-                  className={`rounded-xl px-3 py-1.5 transition ${
-                    overviewSource === key
-                      ? 'neu-active lb-text-accent'
-                      : 'neu-btn lb-text-muted'
-                  }`}
+                  className="lb-tab"
                 >
                   {label}
                 </button>
@@ -1238,7 +1286,7 @@ export function ProjectsView({
                           {p.name || p.project_id}
                         </h2>
                         {!isSimple && p.is_git_repo && (
-                          <span className="shrink-0 rounded bg-[var(--lb-surface-hi)] px-1.5 py-0.5 font-mono text-2xs lb-text-dim">
+                          <span className="shrink-0 font-mono text-2xs lb-text-dim">
                             git
                           </span>
                         )}
@@ -1255,45 +1303,45 @@ export function ProjectsView({
                     </div>
 
                     {isSimple ? (
-                      <div className="mt-4 flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                        <span className="neu-well rounded-lg px-2.5 py-1 font-medium lb-text-accent">
+                      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+                        <span className="font-medium lb-text-accent">
                           {t('conversationCount', { n: totalSessions })}
                         </span>
                         {activeCount > 0 && (
-                          <span className="lb-badge-ok rounded-lg border px-2 py-1 text-xs font-medium">
+                          <span className="lb-tag lb-badge-ok">
                             {t('inProgress', { n: activeCount })}
                           </span>
                         )}
                       </div>
                     ) : (
-                      <div className="mt-4 flex flex-wrap items-center gap-1.5 font-mono text-2xs tabular-nums">
+                      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-2xs tabular-nums">
                         {claudeCnt > 0 && (
-                          <span className="rounded-lg border border-[color:var(--lb-accent)]/30 bg-[color:var(--lb-accent)]/12 px-2 py-0.5 text-[color:var(--lb-gold-hi)]">
+                          <span className="text-[color:var(--lb-gold-hi)]">
                             Claude · {claudeCnt}
                           </span>
                         )}
                         {agyCnt > 0 && (
-                          <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/12 px-2 py-0.5 text-emerald-300">
+                          <span className="text-emerald-300">
                             Agy · {agyCnt}
                           </span>
                         )}
                         {codexCnt > 0 && (
-                          <span className="rounded-lg border border-sky-500/30 bg-sky-500/12 px-2 py-0.5 text-sky-300">
+                          <span className="text-sky-300">
                             Codex · {codexCnt}
                           </span>
                         )}
                         {grokCnt > 0 && (
-                          <span className="rounded-lg border border-violet-500/30 bg-violet-500/12 px-2 py-0.5 text-violet-300">
+                          <span className="text-violet-300">
                             Grok · {grokCnt}
                           </span>
                         )}
                         {activeCount > 0 && (
-                          <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-emerald-200">
+                          <span className="text-emerald-200">
                             {t('activeCount', { n: activeCount })}
                           </span>
                         )}
                         {claudeCnt === 0 && agyCnt === 0 && codexCnt === 0 && grokCnt === 0 && (
-                          <span className="neu-well rounded-lg px-2 py-0.5 text-[var(--lb-text-dim)]">
+                          <span className="text-[var(--lb-text-dim)]">
                             {t('taskCount', { n: pTasks.length })}
                           </span>
                         )}
@@ -1328,6 +1376,9 @@ export function ProjectsView({
   const watchVisible = Boolean(watchRun || watchPending || watchFlash);
   // The composer always renders at the same tree position (only the wrapper class and the
   // head above it change), so typing, focus and an active mic recording survive a run start/end.
+  const worker = (mood: Mood, source: string = activeSourceId): ReactNode => (
+    <MascotHub size={60} side="above" face={<Fellow archetype={archetypeForSource(source)} mood={mood} size={60} />} />
+  );
   const renderWatch = (composer: ReactNode): ReactNode => (
     <div className={watchVisible ? 'lb-watch-panel' : undefined}>
       {watchHead()}
@@ -1343,10 +1394,14 @@ export function ProjectsView({
         watchRun.steps ??
         (watchRun.last_tool ? [{ tool: watchRun.last_tool, target: null, at_ms: watchRun.updated_at * 1000 }] : []);
       const srcShort = getSourceMeta(watchRun.source).short;
+      const writing =
+        paneTurn?.phase === 'writing' && !finalReplyLanded && paneTurn.textAt >= (steps.at(-1)?.at_ms ?? 0);
+      const stage = writing ? 'responding' : watchRun.stage;
       return panel(
         <AgentWatch
-          state={eyeStateFor(watchRun.stage, steps.length > 0)}
-          headline={headlineFor(watchRun.stage, steps[steps.length - 1])}
+          state={writing ? 'writing' : eyeStateFor(stage, steps.length > 0)}
+          face={worker(writing || steps.length > 0 ? 'working' : 'thinking', watchRun.source)}
+          headline={headlineFor(stage, steps.at(-1))}
           startedAtSec={watchRun.started_at}
           subline={`${srcShort} · ${friendlyProjectName}`}
           steps={steps}
@@ -1361,6 +1416,7 @@ export function ProjectsView({
       return panel(
         <AgentWatch
           state="thinking"
+          face={worker('thinking')}
           headline={t('starting')}
           subline={t('runsOnMac', { source: activeMeta.short, project: friendlyProjectName })}
           queuedCount={paneQueue.length}
@@ -1373,6 +1429,7 @@ export function ProjectsView({
     return panel(
       <AgentWatch
         state={f.ok ? 'done' : f.cancelled ? 'idle' : 'error'}
+        face={worker(f.ok ? 'done' : f.cancelled ? 'idle' : 'error', f.source)}
         headline={f.ok ? t('done') : f.cancelled ? t('stopped') : t('failed')}
         elapsedLabel={t('elapsedIn', { time: formatElapsed(f.seconds) })}
         subline={`${getSourceMeta(f.source).short} · ${t('stepCount', { n: f.steps })}`}
@@ -1409,7 +1466,7 @@ export function ProjectsView({
                 <div className="flex items-center gap-2">
                   <h1 className="truncate text-sm font-bold sm:text-base">{friendlyProjectName}</h1>
                   {!isSimple && activeProject.is_git_repo && (
-                    <span className="hidden rounded bg-[var(--lb-surface-hi)] px-1.5 py-0.5 font-mono text-2xs lb-text-muted sm:inline">
+                    <span className="hidden font-mono text-2xs lb-text-muted sm:inline">
                       git
                     </span>
                   )}
@@ -1428,7 +1485,7 @@ export function ProjectsView({
               <button
                 type="button"
                 onClick={() => {
-                  onSelectSession(null);
+                  openNew();
                   setSubTab('conversations');
                   setMobileShowChat(true);
                 }}
@@ -1480,7 +1537,7 @@ export function ProjectsView({
             <button
               type="button"
               onClick={() => {
-                onSelectSession(null);
+                openNew();
                 setSubTab('conversations');
                 setMobileShowChat(true);
               }}
@@ -1611,7 +1668,7 @@ export function ProjectsView({
                   <button
                     type="button"
                     onClick={() => {
-                      onSelectSession(null);
+                      openNew();
                       setMobileShowChat(true);
                     }}
                     className="neu-btn-gold mt-3 inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1 rounded-lg px-3.5 py-2 text-xs font-semibold"
@@ -1690,7 +1747,7 @@ export function ProjectsView({
                   {t('list')}
                 </button>
                 <span
-                  className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-2xs ${activeMeta.badge}`}
+                  className={`lb-tag shrink-0 ${activeMeta.badge}`}
                 >
                   {isSimple ? activeMeta.short : activeMeta.label}
                 </span>
@@ -1726,18 +1783,12 @@ export function ProjectsView({
             </div>
 
             {/* Message Stream or New Session Picker */}
-            <div className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
-              <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
-                {!selectedSession && !activeRunForPane && !showPendingInPane ? (
-                  <div className="my-auto py-6 text-center">
-                    <div className="neu-panel mx-auto flex h-16 w-16 items-center justify-center rounded-2xl">
-                      {isSimple ? (
-                        <Sparkles className="h-8 w-8 lb-text-accent" />
-                      ) : (
-                        <FolderGit2 className="h-8 w-8 lb-text-accent" />
-                      )}
-                    </div>
-                    <h2 className="mt-4 text-lg font-bold">{friendlyProjectName}</h2>
+            <div ref={scrollRef} className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
+              <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
+                {!selectedSession && !sendingMsg && !transcript?.messages.length ? (
+                  <div data-welcome className="my-auto py-6 text-center">
+                    {isSimple && <Fellow archetype={archetypeForSource('claude-code')} size={96} className="mx-auto" />}
+                    <h2 className="text-lg font-bold">{friendlyProjectName}</h2>
                     <p className="mt-1 text-xs lb-text-muted">
                       {isSimple
                         ? t('pickSimple')
@@ -1746,7 +1797,7 @@ export function ProjectsView({
 
                     {/* Engine Selector (Dev mode only; Simple mode defaults to Claude) */}
                     {!isSimple && (
-                      <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div className="mt-5 grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr))]">
                         {(['claude-code', 'antigravity', 'codex-cli', 'grok-build'] as const).map(
                           (src) => {
                             const meta = SOURCE_META[src];
@@ -1756,26 +1807,20 @@ export function ProjectsView({
                                 key={src}
                                 type="button"
                                 onClick={() => onChangeDraftSource(src)}
-                                className={`rounded-2xl p-3.5 text-left transition ${
+                                aria-pressed={chosen}
+                                className={`flex items-center gap-3 rounded-xl px-3 py-2 text-left transition ${
                                   chosen
                                     ? 'neu-active border-[color:var(--lb-accent)]/50'
                                     : 'neu-card hover:border-[var(--lb-border)]'
                                 }`}
                               >
-                                <div className="flex items-center justify-between">
-                                  <span className="inline-flex items-center gap-2 text-xs font-semibold">
-                                    <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
-                                    {meta.label}
+                                <Fellow archetype={archetypeForSource(src)} size={36} className="shrink-0" />
+                                <span className="min-w-0">
+                                  <span className="block text-sm font-semibold">{meta.label}</span>
+                                  <span className="block truncate text-xs lb-text-muted">
+                                    {typeof meta.subtitle === 'string' ? meta.subtitle : t(meta.subtitle.key)}
                                   </span>
-                                  {src === 'claude-code' && (
-                                    <span className="font-mono text-2xs lb-text-accent">
-                                      {t('main')}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="mt-1.5 font-mono text-2xs lb-text-muted">
-                                  {typeof meta.subtitle === 'string' ? meta.subtitle : t(meta.subtitle.key)}
-                                </p>
+                                </span>
                               </button>
                             );
                           },
@@ -1784,7 +1829,7 @@ export function ProjectsView({
                     )}
 
                     {/* Quick Prompts */}
-                    <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="mt-4 grid gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr))]">
                       {(isSimple
                         ? [
                             t('promptSimple1'),
@@ -1827,8 +1872,7 @@ export function ProjectsView({
                     )}
 
                     {(transcript?.messages ?? []).length === 0 &&
-                    !showPendingInPane &&
-                    !activeRunForPane ? (
+                    !sendingMsg ? (
                       <p className="py-10 text-center text-xs lb-text-dim">
                         {t('noTextMessages')}
                       </p>
@@ -1858,7 +1902,7 @@ export function ProjectsView({
                                     {isSimple ? activeMeta.short : activeMeta.label}
                                   </span>
                                   {!isSimple && m.model && (
-                                    <span className="inline-flex items-center gap-1 rounded bg-[var(--lb-surface-hi)] px-1.5 py-0.2 lb-text-muted">
+                                    <span className="inline-flex items-center gap-1 lb-text-muted">
                                       <Sparkles className="h-2.5 w-2.5 lb-text-accent" />
                                       {m.model}
                                     </span>
@@ -1906,46 +1950,41 @@ export function ProjectsView({
                       })
                     )}
 
-                    {(showPendingInPane || activeRunForPane) && (
-                      <>
-                        {((showPendingInPane ? pendingUserMsg : null) ||
-                          activeRunForPane?.prompt_snippet) && (
-                          <article className="flex justify-end">
-                            <div className="neu-card max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
-                              <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">
-                                {(showPendingInPane ? pendingUserMsg : null) ||
-                                  activeRunForPane?.prompt_snippet}
-                              </p>
-                            </div>
-                          </article>
-                        )}
-                        {activeRunForPane?.partial_reply?.trim() && !finalReplyLanded && (
-                          <article className="flex gap-3" aria-live="polite" aria-busy="true">
-                            <div className="neu-well mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl">
-                              <span className={`h-2.5 w-2.5 animate-pulse rounded-full ${activeMeta.dot}`} />
-                            </div>
-                            <div className="min-w-0 flex-1 overflow-hidden">
-                              <div className="mb-1 flex items-center gap-1.5 font-mono text-2xs">
-                                <span className="font-semibold lb-text-accent">
-                                  {isSimple ? activeMeta.short : activeMeta.label}
-                                </span>
-                                <span className="lb-text-dim">{t('writing')}</span>
-                              </div>
-                              <div className="lb-reply neu-well rounded-2xl px-4 py-3">
-                                <MarkdownMessage content={activeRunForPane.partial_reply} />
-                                <span aria-hidden="true" className="lb-stream-caret" />
-                              </div>
-                            </div>
-                          </article>
-                        )}
-                      </>
+                    {paneUserMsg && !promptLanded && (
+                      <article className="flex justify-end">
+                        <div className="neu-card max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
+                          <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14px] leading-relaxed">
+                            {paneUserMsg}
+                          </p>
+                        </div>
+                      </article>
                     )}
-
-                    <div ref={chatBottomRef} />
+                    {paneTurn && !finalReplyLanded && (
+                      <LiveReply
+                        key={paneTurn.taskId}
+                        turn={paneTurn}
+                        avatar={
+                          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
+                            <Fellow archetype={activeFellow} mood="working" size={32} />
+                          </div>
+                        }
+                        header={
+                          <div className="mb-1 flex items-center gap-1.5 font-mono text-2xs">
+                            <span className="font-semibold lb-text-accent">
+                              {isSimple ? activeMeta.short : activeMeta.label}
+                            </span>
+                            <span className="lb-text-dim">{t('writing')}</span>
+                          </div>
+                        }
+                        bodyClassName="lb-reply neu-well rounded-2xl px-4 py-3"
+                      />
+                    )}
                   </div>
                 )}
               </div>
             </div>
+
+            <ToNewest show={away} onClick={() => toBottom('smooth')} />
 
             {/* Native Resume / New Session Composer */}
             <div className="lb-header-surface w-full shrink-0 border-t px-3 pt-2.5 pb-2.5 sm:px-6 sm:pb-3">
@@ -2031,6 +2070,11 @@ export function ProjectsView({
                   }}
                   className={watchVisible ? 'px-2 pb-2 pt-2.5' : 'neu-composer rounded-2xl p-2'}
                 >
+                  {!watchVisible && <MascotLine here={activeProject.project_id} />}
+                  <div className="flex items-start gap-1">
+                  {!watchVisible && (
+                    <MascotHub size={44} side="above" face={<Fellow archetype={activeFellow} size={44} />} />
+                  )}
                   <textarea
                     ref={composerRef}
                     rows={1}
@@ -2048,6 +2092,7 @@ export function ProjectsView({
                     }
                     className="max-h-36 w-full resize-none bg-transparent px-2.5 py-1.5 text-[16px] leading-relaxed focus:outline-none sm:text-sm"
                   />
+                  </div>
                   <div className="mt-1 flex items-center justify-between gap-2 px-1.5 pt-1">
                     <div className="flex min-w-0 items-center gap-1.5 text-xs lb-text-dim">
                       <span className={`h-2 w-2 shrink-0 rounded-full ${activeMeta.dot}`} />
@@ -2067,9 +2112,9 @@ export function ProjectsView({
                               {t('desktopResume')}
                             </span>
                           ) : (
-                            <span className="hidden font-mono text-2xs sm:inline">
-                              · {selectedSession ? t('nativeResume') : t('newPersisted')}
-                            </span>
+                            selectedSession && (
+                              <span className="hidden truncate font-mono text-2xs sm:inline">· {t('nativeResume')}</span>
+                            )
                           )}
                         </>
                       )}
@@ -2112,13 +2157,13 @@ export function ProjectsView({
               {(activeProject.test_cmd || activeProject.lint_cmd) && (
                 <div className="mb-3 flex flex-wrap gap-2 font-mono text-2xs">
                   {activeProject.test_cmd && (
-                    <span className="neu-well inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[var(--lb-text-muted)]">
+                    <span className="inline-flex items-center gap-1.5 text-[var(--lb-text-muted)]">
                       <Wrench className="h-3 w-3 text-[color:var(--lb-accent)]" />
                       test: {activeProject.test_cmd}
                     </span>
                   )}
                   {activeProject.lint_cmd && (
-                    <span className="neu-well inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[var(--lb-text-muted)]">
+                    <span className="inline-flex items-center gap-1.5 text-[var(--lb-text-muted)]">
                       lint: {activeProject.lint_cmd}
                     </span>
                   )}
@@ -2203,8 +2248,8 @@ export function ProjectsView({
                               {t.task_id}
                             </span>
                             <span
-                              className={`rounded-md border px-1.5 py-0.5 font-mono text-2xs ${
-                                STATUS_STYLE[t.status] ?? 'border-[var(--lb-border-strong)] text-[var(--lb-text)]'
+                              className={`lb-tag shrink-0 font-mono !text-2xs ${
+                                STATUS_STYLE[t.status] ?? 'lb-badge-neutral'
                               }`}
                             >
                               {t.status}

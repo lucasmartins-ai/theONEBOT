@@ -10,6 +10,7 @@ pub mod external_resume;
 pub mod handoff;
 pub mod http;
 pub mod ipc;
+pub mod live;
 pub mod mcp;
 pub mod onboarding;
 pub mod preferences;
@@ -2597,6 +2598,7 @@ chain = ["mock-d"]
         let children_b = ledger.list_child_tasks(&parent_b.task_id).await.unwrap();
         assert_eq!(children_b.len(), 1);
 
+        let mut screen = state.code_runners.subscribe_live();
         let (ok_r, msg_r) = crate::agent::decide_and_execute_approval(
             &state,
             &apr_b,
@@ -2606,6 +2608,11 @@ chain = ["mock-d"]
         .await
         .unwrap();
         assert!(ok_r, "{msg_r}");
+        // The paused text on screen must not keep waiting for a decision that was made.
+        let closed = std::iter::from_fn(|| screen.try_recv().ok())
+            .filter_map(|f| serde_json::from_str::<serde_json::Value>(&f).ok())
+            .any(|f| f["task_id"] == children_b[0].task_id.as_str() && f["phase"] == "failed");
+        assert!(closed, "a refused turn must close on screen");
         assert_eq!(
             ledger.get_task(&children_b[0].task_id).await.unwrap().unwrap().status,
             TaskStatus::Cancelled
@@ -4093,6 +4100,194 @@ chain = ["claude-live"]
         }
         let last = frames.last().unwrap();
         assert_eq!(last["done"], true, "loop must close the live bubble");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_message_is_saved_once_when_left_over_or_sent_again() {
+        use nexus_protocol::ThreadRole;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mock_bin = tmp.path().join("fake-claude-once.sh");
+        let script = r#"#!/bin/sh
+cat >/dev/null
+printf '{"type":"result","subtype":"success","is_error":false,"result":"Feito.","usage":{"input_tokens":6,"output_tokens":4}}\n'
+"#;
+        std::fs::write(&mock_bin, script).unwrap();
+        let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_bin, perms).unwrap();
+
+        let cfg_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            format!(
+                r#"
+[slots.claude-live]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "default"
+binary = "{}"
+"#,
+                mock_bin.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 3
+default_task_budget_usd = 0.0
+[roles.chat]
+strategy = "subscription_first"
+chain = ["claude-live"]
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+        let router = Arc::new(router);
+        let policies = PoliciesConfig::default();
+        let dlp = DlpRedactor::new(policies.dlp.clone());
+        let policy = PolicyEngine::new(policies.clone());
+        let token = generate_ipc_token();
+        let (outbound_tx, _outbound_rx) = broadcast::channel(8);
+        let (_tx_shut, rx_shut) = watch::channel(false);
+        let browser = nexus_pc::BrowserRouter::new(
+            None,
+            None,
+            &tmp.path().join("sidecars/browser-ts/server.ts"),
+            &tmp.path().join("sockets/browser.sock"),
+            policy.clone(),
+            dlp.clone(),
+        )
+        .unwrap();
+
+        let state = DaemonState {
+            memory: MemoryEngine::new(
+                ledger.clone(),
+                tmp.path().join("mem"),
+                MemoryConfig::default(),
+            ),
+            policy,
+            watchdog: CronWatchdog::new(ledger.clone(), Arc::clone(&router), dlp.clone()),
+            orchestrator: DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ),
+            pty_hub: crate::pty_hub::PtyHub::new(),
+            code_runners: crate::state::CodeRunnerHub::new(),
+            browser,
+            mcp: crate::mcp::McpBridge::default(),
+            artifacts_dir: tmp.path().join("artifacts"),
+            self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
+            stream_tickets: crate::state::TicketStore::new(),
+            tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            remote: crate::remote::RemoteAccess::in_memory(),
+            projects: ProjectsConfig::default(),
+            ledger: ledger.clone(),
+            router,
+            dlp,
+            policies,
+            ipc_token: token.clone(),
+            dashboard_token: token,
+            outbound_tx,
+            shutdown: rx_shut,
+        };
+
+        let thread = state.active_whatsapp_thread().await.unwrap();
+        let user_rows = async |text: &str| {
+            let rows = ledger.thread_messages_since(&thread, 0).await.unwrap();
+            rows.into_iter()
+                .filter(|m| m.role == ThreadRole::User && m.content == text)
+                .collect::<Vec<_>>()
+        };
+        let replies = async || {
+            let rows = ledger.thread_messages_since(&thread, 0).await.unwrap();
+            rows.iter()
+                .filter(|m| m.role == ThreadRole::Assistant)
+                .count()
+        };
+
+        // Accepted for a turn that ended before reading it: it runs as its own turn.
+        crate::agent::accept_steer(&state, &thread, "e confere o prazo").await;
+        for _ in 0..200 {
+            if replies().await == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(replies().await, 1, "the message left over must be answered");
+        let rows = user_rows("e confere o prazo").await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(
+            rows[0].task_id.is_some(),
+            "the saved copy belongs to its turn"
+        );
+
+        // Same text as the last message, whose turn failed: a retry of it.
+        ledger
+            .insert_task(&nexus_ledger::NewTask {
+                task_id: "tsk_failed",
+                root_task_id: "tsk_failed",
+                parent_task_id: None,
+                role: "chat",
+                objective: "resume a semana",
+                status: nexus_protocol::TaskStatus::Failed,
+                sensitivity: nexus_protocol::Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+        ledger
+            .append_thread_message(&nexus_ledger::NewThreadMessage {
+                thread_id: &thread,
+                role: ThreadRole::User,
+                content: "resume a semana",
+                slot_id: None,
+                task_id: Some("tsk_failed"),
+                tokens_in: 0,
+                tokens_out: 0,
+            })
+            .await
+            .unwrap();
+        let ask = || crate::agent::AgentRunRequest {
+            existing_task_id: None,
+            root_task_id: None,
+            depth: 0,
+            thread_id: Some(thread.clone()),
+            role: "chat".to_owned(),
+            explicit_slots: Vec::new(),
+            objective: "resume a semana".to_owned(),
+            autonomy: nexus_protocol::AutonomyMode::Balanced,
+            max_steps: 2,
+            goal_id: None,
+            notify_whatsapp: false,
+            persist_to_thread: true,
+        };
+        let retry = crate::agent::run_autonomous_task(&state, ask())
+            .await
+            .unwrap();
+        let rows = user_rows("resume a semana").await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].task_id.as_deref(), Some(retry.task_id.as_str()));
+
+        // Asked again after an answer: a new message.
+        crate::agent::run_autonomous_task(&state, ask())
+            .await
+            .unwrap();
+        assert_eq!(user_rows("resume a semana").await.len(), 2);
     }
 
     #[cfg(unix)]

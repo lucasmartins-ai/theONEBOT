@@ -340,11 +340,21 @@ export interface AssistantPartialFrame {
   source: string;
   /** Speech so far in the current model step, DLP-redacted, tail-clipped. */
   text: string;
-  /** The turn ended: drop the live bubble, the persisted reply takes over. */
+  /** The turn stopped writing; `phase` says how. */
   done: boolean;
+  phase?: 'writing' | 'paused' | 'done' | 'failed';
+  step?: number;
+  /** What earlier steps of the turn said, oldest first. */
+  notes?: string[];
+  /** The beginning of `text` was cut. */
+  clipped?: boolean;
 }
 
-export const ASSISTANT_PARTIAL_EVENT = 'nexus:assistant-partial';
+/** Sent on connecting: every turn being written right now, with its text so far. */
+export interface LiveSyncFrame {
+  event_type: 'LIVE_SYNC';
+  turns: AssistantPartialFrame[];
+}
 
 export interface TaskDiff {
   task_id: string;
@@ -527,6 +537,8 @@ export interface TurnStep {
   /** Short DLP-redacted target: file name, command head or quoted pattern. */
   target?: string | null;
   at_ms: number;
+  /** Set here for a call that did not run: held for the owner's decision, or refused. */
+  held?: 'waiting' | 'denied';
 }
 
 export interface CompletedExternalTurn {
@@ -1313,7 +1325,7 @@ export const api = {
 export function openLedgerStream(
   onEvent: (ev: LedgerEvent) => void,
   onStatus: (connected: boolean) => void,
-  onLive?: (frame: AssistantPartialFrame) => void,
+  onLive?: (frame: AssistantPartialFrame | LiveSyncFrame) => void,
   /** The stream opened too late to vouch for data loaded at the start: load it again. */
   onLateStart?: () => void,
 ): () => void {
@@ -1366,13 +1378,15 @@ export function openLedgerStream(
       source.addEventListener('live', (e) => {
         if (!onLive) return;
         try {
-          const frame = JSON.parse((e as MessageEvent<string>).data) as AssistantPartialFrame;
-          if (
-            frame?.event_type === 'ASSISTANT_PARTIAL' &&
-            typeof frame.task_id === 'string' &&
-            typeof frame.text === 'string'
-          ) {
+          const frame = JSON.parse((e as MessageEvent<string>).data) as
+            | AssistantPartialFrame
+            | LiveSyncFrame;
+          const isPartial = (f: AssistantPartialFrame) =>
+            typeof f?.task_id === 'string' && typeof f.text === 'string';
+          if (frame?.event_type === 'ASSISTANT_PARTIAL' && isPartial(frame)) {
             onLive(frame);
+          } else if (frame?.event_type === 'LIVE_SYNC' && Array.isArray(frame.turns)) {
+            onLive({ ...frame, turns: frame.turns.filter(isPartial) });
           }
         } catch {
           // ignore malformed frames

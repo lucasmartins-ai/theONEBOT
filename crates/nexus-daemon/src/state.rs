@@ -225,7 +225,7 @@ pub(crate) fn strip_ansi(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn head_chars(s: &str, max_chars: usize) -> (String, bool) {
+pub(crate) fn head_chars(s: &str, max_chars: usize) -> (String, bool) {
     let mut iter = s.chars();
     let out: String = iter.by_ref().take(max_chars).collect();
     let truncated = iter.next().is_some();
@@ -241,7 +241,7 @@ pub(crate) fn hold_back_partial_token(s: &str) -> &str {
     }
 }
 
-fn tail_chars(s: &str, max_chars: usize) -> (String, bool) {
+pub(crate) fn tail_chars(s: &str, max_chars: usize) -> (String, bool) {
     let total = s.chars().count();
     if total <= max_chars {
         return (s.to_owned(), false);
@@ -287,12 +287,15 @@ pub struct CodeRunnerHub {
     /// Ephemeral live feed (partial assistant text). Never persisted: the ledger
     /// SSE polls SQLite, and a write every 200 ms per running turn would bloat it.
     live_tx: broadcast::Sender<String>,
+    /// The turns being written now, for clients that connect or fall behind.
+    live_turns: Arc<Mutex<crate::live::LiveTurns>>,
 }
 
 /// Minimum interval between two live partial-text frames for the same turn.
 pub const LIVE_PARTIAL_INTERVAL: Duration = Duration::from_millis(200);
-/// Live partial text keeps only this many trailing chars per frame.
-pub const LIVE_PARTIAL_MAX_CHARS: usize = 8_000;
+/// Live partial text keeps only this many trailing chars per frame. Long enough
+/// that a reply never loses its beginning while it is being written.
+pub const LIVE_PARTIAL_MAX_CHARS: usize = 32_000;
 
 impl Default for CodeRunnerHub {
     fn default() -> Self {
@@ -306,6 +309,7 @@ impl CodeRunnerHub {
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CODE_TASKS)),
             registry: Arc::new(Mutex::new(RunnerRegistry::default())),
             live_tx: broadcast::channel(256).0,
+            live_turns: Arc::default(),
         }
     }
 
@@ -315,29 +319,45 @@ impl CodeRunnerHub {
     }
 
     /// Publishes one `ASSISTANT_PARTIAL` frame. `text` must already be DLP-redacted;
-    /// it is clipped to its last [`LIVE_PARTIAL_MAX_CHARS`] chars. `done` tells
-    /// clients to drop the live bubble (the persisted reply takes over).
+    /// it is clipped to its last [`LIVE_PARTIAL_MAX_CHARS`] chars. A new `step`
+    /// moves what the previous one said to the frame's `notes`.
     pub fn publish_partial(
         &self,
         task_id: &str,
         thread_id: Option<&str>,
         source: &str,
+        step: usize,
         text: &str,
-        done: bool,
     ) {
-        if self.live_tx.receiver_count() == 0 {
-            return;
+        let mut turns = self.live_turns.lock().unwrap_or_else(|e| e.into_inner());
+        let frame = turns.write(task_id, thread_id, source, step, text);
+        self.send_live(&frame);
+    }
+
+    /// Tells clients the turn stopped writing: the persisted reply takes over, or
+    /// (paused) the text stays until the turn goes on.
+    pub fn finish_live(
+        &self,
+        task_id: &str,
+        thread_id: Option<&str>,
+        source: &str,
+        phase: crate::live::LivePhase,
+    ) {
+        let mut turns = self.live_turns.lock().unwrap_or_else(|e| e.into_inner());
+        let frame = turns.finish(task_id, thread_id, source, phase);
+        self.send_live(&frame);
+    }
+
+    /// One `LIVE_SYNC` frame with every open turn. Subscribe before calling it.
+    pub fn live_snapshot(&self) -> String {
+        let turns = self.live_turns.lock().unwrap_or_else(|e| e.into_inner());
+        turns.snapshot().to_string()
+    }
+
+    fn send_live(&self, frame: &serde_json::Value) {
+        if self.live_tx.receiver_count() > 0 {
+            let _ = self.live_tx.send(frame.to_string());
         }
-        let (clipped, _) = tail_chars(text, LIVE_PARTIAL_MAX_CHARS);
-        let frame = json!({
-            "event_type": "ASSISTANT_PARTIAL",
-            "task_id": task_id,
-            "thread_id": thread_id,
-            "source": source,
-            "text": clipped,
-            "done": done,
-        });
-        let _ = self.live_tx.send(frame.to_string());
     }
 
     pub fn try_acquire(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
@@ -2998,13 +3018,13 @@ pub(crate) async fn run_external_turn_worker(
                         "target": target,
                     }))
                 }
-                crate::sessions::ExternalTurnProgress::TextSnippet(raw_text) => {
+                crate::sessions::ExternalTurnProgress::TextSnippet { text, complete } => {
                     // Always run DLP on the FULL un-truncated text BEFORE slicing
                     // so secrets straddling the preview boundary are never exposed.
-                    // DLP on the whole text first (multi-word secrets), then hold
-                    // back the unfinished trailing word (prefixes DLP can't classify).
-                    let redacted = redact_for_whatsapp(&progress_state.dlp, &raw_text);
-                    let safe = if raw_text.ends_with(char::is_whitespace) {
+                    // Mid-sentence, hold back the unfinished trailing word too
+                    // (prefixes DLP can't classify).
+                    let redacted = redact_for_whatsapp(&progress_state.dlp, &text);
+                    let safe = if complete || text.ends_with(char::is_whitespace) {
                         redacted.as_str()
                     } else {
                         hold_back_partial_token(&redacted).trim_end()
@@ -3015,8 +3035,8 @@ pub(crate) async fn run_external_turn_worker(
                         &progress_tid,
                         None,
                         &progress_source,
+                        0,
                         &preview,
-                        false,
                     );
                     progress_state
                         .code_runners
@@ -3061,9 +3081,16 @@ pub(crate) async fn run_external_turn_worker(
         },
     )
     .await;
-    state
-        .code_runners
-        .publish_partial(&tid_c, None, &source_c, "", true);
+    state.code_runners.finish_live(
+        &tid_c,
+        None,
+        &source_c,
+        if res.is_ok() {
+            crate::live::LivePhase::Done
+        } else {
+            crate::live::LivePhase::Failed
+        },
+    );
 
     // Atomically claim finalization before touching ledger/WhatsApp so a
     // concurrent `/cancel` cannot diverge ledger vs recent-turns state.

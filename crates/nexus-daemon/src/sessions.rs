@@ -54,7 +54,11 @@ pub enum ExternalTurnProgress {
     /// Callers must run DLP on the full target first and only then clip it for display
     /// (clipping first could cut a secret below the DLP pattern and leak its prefix).
     ToolUse(String, Option<String>),
-    TextSnippet(String),
+    /// Everything said so far. `complete` when the last word is known to be whole.
+    TextSnippet {
+        text: String,
+        complete: bool,
+    },
 }
 
 /// Display length for a tool target, applied AFTER DLP redaction.
@@ -503,6 +507,25 @@ fn mtime_nanos_nofollow(path: &Path) -> Option<(i64, u128, u64, bool, bool)> {
 
 /// Minimum gap between two live text snippets of one external turn.
 const LIVE_TEXT_INTERVAL: Duration = Duration::from_millis(200);
+
+/// A live snippet that ends mid-word is shown without that word.
+fn delta_ends_mid_word(delta: &str) -> bool {
+    !delta.ends_with(char::is_whitespace)
+}
+
+/// The model stopped talking to use a tool: shows the text still kept back.
+fn flush_live_text(
+    parts: &[String],
+    unsent: &mut bool,
+    on_progress: &mut impl FnMut(ExternalTurnProgress),
+) {
+    if std::mem::take(unsent) {
+        on_progress(ExternalTurnProgress::TextSnippet {
+            text: parts.concat(),
+            complete: true,
+        });
+    }
+}
 
 /// Text of a Claude Code `stream_event` line when it is a `text_delta`.
 fn claude_text_delta(v: &Value) -> Option<&str> {
@@ -3537,6 +3560,8 @@ where
     let read_fut = async {
         let mut notified_sid: Option<String> = None;
         let mut last_stream_emit = Instant::now() - Duration::from_secs(1);
+        // Text the throttle kept back, or a last word not shown yet.
+        let mut unsent_text = false;
         // Claude text deltas of the block being streamed; the final `assistant`
         // line for that block replaces it (it carries the full block text).
         let mut claude_live_buf = String::new();
@@ -3590,7 +3615,10 @@ where
                                     }
                                     live.push_str(claude_live_buf.trim());
                                     // Full accumulated speech: callers run DLP BEFORE truncating.
-                                    on_progress(ExternalTurnProgress::TextSnippet(live));
+                                    on_progress(ExternalTurnProgress::TextSnippet {
+                                        text: live,
+                                        complete: false,
+                                    });
                                 }
                             }
                         }
@@ -3605,9 +3633,10 @@ where
                                     push_bounded(&mut reply_parts, &mut reply_bytes, txt.trim());
                                     last_stream_emit = Instant::now();
                                     // Full accumulated speech: callers run DLP BEFORE truncating.
-                                    on_progress(ExternalTurnProgress::TextSnippet(
-                                        reply_parts.join("\n\n"),
-                                    ));
+                                    on_progress(ExternalTurnProgress::TextSnippet {
+                                        text: reply_parts.join("\n\n"),
+                                        complete: true,
+                                    });
                                 }
                             }
                             if let Some(u) = v.get("message").and_then(|m| m.get("usage")) {
@@ -3704,14 +3733,17 @@ where
                                         su.get("text_delta").and_then(Value::as_str)
                                     {
                                         push_bounded(&mut reply_parts, &mut reply_bytes, delta);
+                                        unsent_text = true;
                                         if !delta.trim().is_empty()
                                             && last_stream_emit.elapsed() >= LIVE_TEXT_INTERVAL
                                         {
                                             last_stream_emit = Instant::now();
+                                            unsent_text = delta_ends_mid_word(delta);
                                             // Emit full accumulated reply so callers run DLP BEFORE truncating.
-                                            on_progress(ExternalTurnProgress::TextSnippet(
-                                                reply_parts.concat(),
-                                            ));
+                                            on_progress(ExternalTurnProgress::TextSnippet {
+                                                text: reply_parts.concat(),
+                                                complete: false,
+                                            });
                                         }
                                     }
                                 } else if let Some(tool) = su
@@ -3719,15 +3751,28 @@ where
                                     .and_then(Value::as_str)
                                     .filter(|s| !s.is_empty())
                                 {
+                                    flush_live_text(
+                                        &reply_parts,
+                                        &mut unsent_text,
+                                        &mut on_progress,
+                                    );
                                     let target = su
                                         .get("parameters")
                                         .or_else(|| su.get("args"))
                                         .or_else(|| su.get("input"))
                                         .and_then(tool_target);
-                                    on_progress(ExternalTurnProgress::ToolUse(tool.to_owned(), target));
+                                    on_progress(ExternalTurnProgress::ToolUse(
+                                        tool.to_owned(),
+                                        target,
+                                    ));
                                 } else if let Some(st) = step_type
                                     && !st.is_empty()
                                 {
+                                    flush_live_text(
+                                        &reply_parts,
+                                        &mut unsent_text,
+                                        &mut on_progress,
+                                    );
                                     on_progress(ExternalTurnProgress::ToolUse(st.to_owned(), None));
                                 }
                                 if let Some(u) = su.get("usage") {
@@ -3841,9 +3886,10 @@ where
                             {
                                 push_bounded(&mut reply_parts, &mut reply_bytes, txt.trim());
                                 // Full accumulated speech: callers run DLP BEFORE truncating.
-                                on_progress(ExternalTurnProgress::TextSnippet(
-                                    reply_parts.join("\n\n"),
-                                ));
+                                on_progress(ExternalTurnProgress::TextSnippet {
+                                    text: reply_parts.join("\n\n"),
+                                    complete: true,
+                                });
                             }
                         }
                         Some("turn.completed") => {
@@ -3891,14 +3937,17 @@ where
                                 && !delta.is_empty()
                             {
                                 push_bounded(&mut reply_parts, &mut reply_bytes, delta);
+                                unsent_text = true;
                                 if !delta.trim().is_empty()
                                     && last_stream_emit.elapsed() >= LIVE_TEXT_INTERVAL
                                 {
                                     last_stream_emit = Instant::now();
+                                    unsent_text = delta_ends_mid_word(delta);
                                     // Emit full accumulated reply so callers run DLP BEFORE truncating.
-                                    on_progress(ExternalTurnProgress::TextSnippet(
-                                        reply_parts.concat(),
-                                    ));
+                                    on_progress(ExternalTurnProgress::TextSnippet {
+                                        text: reply_parts.concat(),
+                                        complete: false,
+                                    });
                                 }
                             }
                         }
@@ -3910,6 +3959,7 @@ where
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                             {
+                                flush_live_text(&reply_parts, &mut unsent_text, &mut on_progress);
                                 let target = v
                                     .get("args")
                                     .or_else(|| v.get("arguments"))

@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { ApprovalItem } from '../api/client';
 import { Fellow } from './Fellow';
-import { fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
+import { approvalLine, approvalReason, fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
 import { useApprovalDecision } from '../utils/useApprovalDecision';
 import { useT } from '../i18n';
 import { common } from '../i18n/messages/common';
@@ -145,7 +145,7 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
               return (
                 <li key={a.approval_id} className="neu-card p-3.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="lb-badge-warn inline-flex min-w-0 items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium">
+                    <span className="lb-tag lb-badge-warn min-w-0">
                       <span className="truncate">{friendlyToolLabel(a.tool_name)}</span>
                     </span>
                     <span className="shrink-0 text-2xs lb-text-dim tabular-nums">
@@ -159,11 +159,11 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
                       isOpen ? '' : 'line-clamp-3'
                     }`}
                   >
-                    {a.action_summary}
+                    {approvalLine(a.action_summary)}
                   </p>
-                  {a.risk_reason && (
+                  {approvalReason(a.risk_reason) && (
                     <p className={`mt-1 text-xs leading-relaxed lb-text-muted ${isOpen ? '' : 'line-clamp-2'}`}>
-                      {a.risk_reason}
+                      {approvalReason(a.risk_reason)}
                     </p>
                   )}
 

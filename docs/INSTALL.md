@@ -63,11 +63,11 @@ The script installs for your user only, under `~/.local` (no root). Both add the
 | Windows | `%LOCALAPPDATA%\theONEBOT` |
 | Linux | `$XDG_DATA_HOME/theONEBOT` (default `~/.local/share/theONEBOT`) |
 
-On first launch the app writes `config/accounts.toml`, `config/routing.toml` and `config/policies.toml`. Edit them freely: the app never overwrites an existing file. To use another folder, set `THEONEBOT_HOME`; keep it private to your user, because it holds the dashboard's sign-in code. The daemon log is `runtime/logs/desktop-daemon.log`.
+On first launch the app writes `config/accounts.toml`, `config/routing.toml` and `config/policies.toml`. Edit them freely: the app never overwrites an existing file, except for the port line described below. To use another folder, set `THEONEBOT_HOME`; keep it private to your user, because it holds the dashboard's sign-in code. The daemon log is `runtime/logs/desktop-daemon.log`.
 
 ## Port
 
-The dashboard opens at `http://127.0.0.1:4747`, an address that exists only on your computer. If port 4747 is taken (for example by another theONEBOT daemon), the app shows the error and does not start a second daemon. To change the port, edit `config/policies.toml`:
+The dashboard opens at `http://127.0.0.1:4747`, an address that exists only on your computer. If another program already uses port 4747, the app switches to the next free port, saves it in `config/policies.toml` and keeps using it. It does not switch, and shows the error instead, when phone access through Tailscale is on (it points to the current port) or when you use your own `config/policies.local.toml`. To choose the port yourself, edit `config/policies.toml`:
 
 ```toml
 [network]
@@ -159,11 +159,11 @@ O script instala só para o seu usuário, em `~/.local` (sem root). Os dois cria
 | Windows | `%LOCALAPPDATA%\theONEBOT` |
 | Linux | `$XDG_DATA_HOME/theONEBOT` (padrão `~/.local/share/theONEBOT`) |
 
-Na primeira abertura o app cria `config/accounts.toml`, `config/routing.toml` e `config/policies.toml`. Edite à vontade: o app nunca sobrescreve um arquivo que já existe. Para usar outra pasta, defina a variável `THEONEBOT_HOME`; ela precisa ser só do seu usuário, porque guarda o código de acesso do painel. O log do daemon fica em `runtime/logs/desktop-daemon.log`.
+Na primeira abertura o app cria `config/accounts.toml`, `config/routing.toml` e `config/policies.toml`. Edite à vontade: o app nunca sobrescreve um arquivo que já existe, a não ser a linha da porta, explicada abaixo. Para usar outra pasta, defina a variável `THEONEBOT_HOME`; ela precisa ser só do seu usuário, porque guarda o código de acesso do painel. O log do daemon fica em `runtime/logs/desktop-daemon.log`.
 
 ## Porta
 
-O painel abre em `http://127.0.0.1:4747`. Esse endereço só existe no seu computador. Se a porta 4747 já estiver em uso (por exemplo, por outro daemon do theONEBOT), o app mostra o erro e não inicia um segundo daemon. Para trocar a porta, edite `config/policies.toml`:
+O painel abre em `http://127.0.0.1:4747`. Esse endereço só existe no seu computador. Se outro programa já usa a porta 4747, o app passa para a próxima porta livre, salva em `config/policies.toml` e continua nela. Ele não troca, e mostra o erro, quando o acesso pelo celular via Tailscale está ligado (ele aponta para a porta atual) ou quando você usa o seu próprio `config/policies.local.toml`. Para escolher a porta, edite `config/policies.toml`:
 
 ```toml
 [network]

@@ -98,7 +98,7 @@ function CliRow({ cli }: { cli: OnboardingCli }) {
             </p>
           </div>
         </div>
-        <span className={`rounded-full border px-2.5 py-0.5 text-2xs font-medium ${status.cls}`}>
+        <span className={`lb-tag ${status.cls}`}>
           {status.text}
         </span>
       </div>

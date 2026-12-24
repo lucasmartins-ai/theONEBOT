@@ -184,7 +184,7 @@ export function TerminalView({ initialSessionId, onConsumeInitialSession }: Term
 
         <div className="flex items-center gap-2">
           <span
-            className={`neu-well inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-mono text-2xs ${
+            className={`inline-flex items-center gap-1.5 px-1 font-mono text-2xs ${
               connected ? 'text-emerald-300' : 'text-[var(--lb-text-dim)]'
             }`}
           >

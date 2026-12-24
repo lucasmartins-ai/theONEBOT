@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { ApprovalItem } from '../api/client';
 import { useApprovalDecision } from '../utils/useApprovalDecision';
-import { fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
+import { approvalLine, approvalReason, fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
 import { useT } from '../i18n';
 import { common } from '../i18n/messages/common';
 import { approvalsMsg } from '../i18n/messages/approvals';
@@ -93,7 +93,7 @@ export function ApprovalsSimpleView({
                   className="neu-panel lb-animate-in border-amber-400/35 p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="lb-badge-warn inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium">
+                    <span className="lb-tag lb-badge-warn">
                       <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
                       <span>{friendlyToolLabel(a.tool_name)}</span>
                     </span>
@@ -104,11 +104,11 @@ export function ApprovalsSimpleView({
                   </div>
 
                   <p className="mt-3 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[15px] font-medium leading-relaxed">
-                    {a.action_summary}
+                    {approvalLine(a.action_summary)}
                   </p>
 
-                  {a.risk_reason && (
-                    <p className="mt-1.5 text-xs leading-relaxed lb-text-muted">{a.risk_reason}</p>
+                  {approvalReason(a.risk_reason) && (
+                    <p className="mt-1.5 text-xs leading-relaxed lb-text-muted">{approvalReason(a.risk_reason)}</p>
                   )}
 
                   <div className="mt-4 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">

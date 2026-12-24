@@ -1,9 +1,9 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { TurnStep } from '../api/client';
-import { RingEye, type RingEyeState } from './RingEye';
+import type { RingEyeState } from './RingEye';
 import { getLang, translate, useT } from '../i18n';
-import { agentWatchMsg } from '../i18n/messages/agentWatch';
+import { agentWatchMsg, type AgentWatchKey } from '../i18n/messages/agentWatch';
 
 /**
  * "Vigília": what the agent is doing right now, docked as a slim strip just above
@@ -26,10 +26,36 @@ const STATE_RGB: Record<RingEyeState, string> = {
 
 type Verb = { past: string; now: string };
 
-type VerbKind = 'Read' | 'Edit' | 'Run' | 'Search' | 'Web' | 'Delegate' | 'Plan' | 'Use';
+type VerbKind = 'Look' | 'Read' | 'Edit' | 'Run' | 'Search' | 'Web' | 'Delegate' | 'Plan' | 'Use';
+
+/** The bots' own tools are named `area.action`. */
+const AREA_KIND: Record<string, VerbKind> = {
+  'fs.read': 'Read',
+  'fs.list': 'Look',
+  'fs.search': 'Search',
+  fs: 'Edit',
+  shell: 'Run',
+  cli: 'Run',
+  web: 'Web',
+  browser: 'Web',
+  agent: 'Delegate',
+};
+const AREA_NAME: Record<string, AgentWatchKey> = {
+  memory: 'areaMemory',
+  cron: 'areaCron',
+  goal: 'areaGoal',
+  idea: 'areaIdea',
+  feed: 'areaFeed',
+  library: 'areaLibrary',
+  whatsapp: 'areaWhatsapp',
+  session: 'areaSession',
+  git: 'areaGit',
+  pc: 'areaPc',
+};
 
 function verbKind(tool: string): VerbKind {
   const t = tool.toLowerCase();
+  if (t.includes('.')) return AREA_KIND[t] ?? AREA_KIND[t.split('.')[0]] ?? 'Use';
   if (t === 'read' || t === 'read_file' || t === 'view') return 'Read';
   if (['edit', 'multiedit', 'write', 'file_change', 'apply_patch', 'notebookedit', 'str_replace'].includes(t))
     return 'Edit';
@@ -44,7 +70,10 @@ function verbKind(tool: string): VerbKind {
 /** Resolved at call time; a component showing the result must also call `useT`/`useLang`. */
 export function verbFor(tool: string): Verb {
   const kind = verbKind(tool);
-  const vars = { tool };
+  const area = AREA_NAME[tool.toLowerCase().split('.')[0]];
+  // An MCP tool arrives as `mcp__server__action`.
+  const name = tool.includes('.') && area ? translate(agentWatchMsg, area) : (tool.split('__').at(-1) ?? tool);
+  const vars = { tool: name };
   return {
     past: translate(agentWatchMsg, `past${kind}`, vars),
     now: translate(agentWatchMsg, `now${kind}`, vars),
@@ -67,11 +96,12 @@ export function headlineFor(stage: string, last: TurnStep | undefined): string {
   }
   if (kind === 'Read') return translate(agentWatchMsg, 'readingCode');
   if (kind === 'Edit') return translate(agentWatchMsg, 'editingFiles');
+  if (kind === 'Look') return translate(agentWatchMsg, 'lookingAround');
   if (kind === 'Search') return translate(agentWatchMsg, 'searchingCode');
   if (kind === 'Web') return translate(agentWatchMsg, 'searchingWeb');
   if (kind === 'Delegate') return translate(agentWatchMsg, 'delegating');
   if (kind === 'Plan') return translate(agentWatchMsg, 'planningSteps');
-  return verbFor(t).now;
+  return verbFor(last.tool).now;
 }
 
 export function eyeStateFor(stage: string, hasSteps: boolean): RingEyeState {
@@ -109,11 +139,15 @@ const runGlyph = (
 
 interface AgentWatchProps {
   state: RingEyeState;
+  /** Who is working, perched on the strip's top edge. */
+  face: ReactNode;
   headline: string;
   /** Unix seconds when the turn started; drives the live timer. */
   startedAtSec?: number;
   /** Fixed label instead of the live timer (e.g. "em 1m 12s" after it finished). */
   elapsedLabel?: string;
+  /** Unix seconds when a paused turn goes on by itself; counts down in place of the timer. */
+  resumeAtSec?: number;
   subline: string;
   steps?: TurnStep[];
   stepsDropped?: number;
@@ -131,9 +165,11 @@ const MAX_LISTED_STEPS = 12;
 
 export function AgentWatch({
   state,
+  face,
   headline,
   startedAtSec,
   elapsedLabel,
+  resumeAtSec,
   subline,
   steps = [],
   stepsDropped = 0,
@@ -146,13 +182,23 @@ export function AgentWatch({
   const t = useT(agentWatchMsg);
   const [open, setOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const ticking = startedAtSec !== undefined && !elapsedLabel;
+  const ticking = (startedAtSec !== undefined || resumeAtSec !== undefined) && !elapsedLabel;
   useEffect(() => {
     if (!ticking) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [ticking]);
   const elapsedSec = startedAtSec !== undefined ? nowMs / 1000 - startedAtSec : undefined;
+  const leftSec = resumeAtSec !== undefined ? resumeAtSec - nowMs / 1000 : undefined;
+  const timeLabel =
+    elapsedLabel ??
+    (leftSec !== undefined
+      ? leftSec >= 1
+        ? t('backIn', { time: formatElapsed(leftSec) })
+        : t('backNow')
+      : elapsedSec !== undefined
+        ? formatElapsed(elapsedSec)
+        : null);
   const listed = steps.slice(-MAX_LISTED_STEPS);
   const older = stepsDropped + Math.max(0, steps.length - listed.length);
   const totalSteps = steps.length + stepsDropped;
@@ -167,21 +213,21 @@ export function AgentWatch({
 
   return (
     <div className="lb-watch" style={style} data-state={state}>
-      <section aria-label={t('ariaLabel')} className="flex min-w-0 items-center gap-2.5 px-2.5 py-1.5">
-        <RingEye state={state} size={40} className="-my-1" />
+      <section aria-label={t('ariaLabel')} className="@container flex min-w-0 items-center gap-2.5 px-2.5 py-1.5">
+        <div className="lb-perch">{face}</div>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline gap-2">
             <h2 aria-live="polite" className="lb-text m-0 truncate text-[13.5px] font-semibold leading-5">
               {headline}
             </h2>
-            {(elapsedLabel || elapsedSec !== undefined) && (
+            {timeLabel && (
               <span
                 role="timer"
                 aria-live="off"
                 className="shrink-0 font-mono text-[11.5px] tabular-nums"
                 style={{ color: state === 'approval' ? undefined : 'rgb(var(--st))' }}
               >
-                {elapsedLabel ?? formatElapsed(elapsedSec ?? 0)}
+                {timeLabel}
               </span>
             )}
             {queuedCount > 0 && (
@@ -203,7 +249,7 @@ export function AgentWatch({
             title={open ? t('hideSteps') : t('showSteps')}
           >
             <span className="tabular-nums">{totalSteps}</span>
-            <span className="hidden sm:inline">{totalSteps === 1 ? t('step') : t('steps')}</span>
+            <span className="hidden @lg:inline">{totalSteps === 1 ? t('step') : t('steps')}</span>
             <ChevronDown className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`} />
           </button>
         )}
@@ -238,7 +284,7 @@ export function AgentWatch({
               >
                 {active ? runGlyph : doneGlyph}
                 <span className="min-w-0 truncate">
-                  <span className={active ? 'font-medium' : ''}>{active ? verb.now : verb.past}</span>
+                  <span className={active ? 'font-medium' : ''}>{st.held ? t(st.held) : active ? verb.now : verb.past}</span>
                   {st.target && <span className="font-mono text-[12px]"> {st.target}</span>}
                 </span>
                 <span

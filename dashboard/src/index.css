@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
+/* dist/ is committed: without this line Tailwind reads the last build as source
+   and no two builds come out the same. */
+@source not "../dist";
+
 @theme {
   /* Smallest text in the panel (`text-2xs`). Phones get a larger step below. */
   --text-2xs: 0.6875rem;
@@ -39,8 +43,8 @@
   --lb-accent-rgb: 230, 168, 62;
   --lb-accent-ink: #120e0c;
   --lb-gold: var(--lb-accent);
-  --lb-gold-hi: color-mix(in oklch, var(--lb-accent) 78%, #ffffff);
-  --lb-gold-dim: color-mix(in oklch, var(--lb-accent) 72%, #221404);
+  --lb-gold-hi: color-mix(in oklab, var(--lb-accent) 78%, #ffffff);
+  --lb-gold-dim: color-mix(in oklab, var(--lb-accent) 72%, #221404);
   --lb-phosphor: #5ba87d;
   --lb-danger: #e06c4a;
 
@@ -54,9 +58,8 @@
   /* Radius scale tokens */
   --lb-radius-panel: 1rem;
   --lb-radius-card: 0.875rem;
-  --lb-radius-well: 0.75rem;
-  --lb-radius-btn: 0.75rem;
-  --lb-radius-pill: 999px;
+  --lb-radius-well: 0.6rem;
+  --lb-radius-btn: 0.5rem;
 
   /* Motion tokens (custom strong ease-out + subtle spring overshoot) */
   --lb-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -75,7 +78,7 @@
   --lb-border-strong: rgba(255, 224, 188, 0.16);
   --lb-text: #f5efe8;
   --lb-text-muted: #a69b92;
-  --lb-text-dim: #70655e;
+  --lb-text-dim: #92867d;
   --lb-shadow-dark: rgba(4, 2, 1, 0.76);
   --lb-shadow-light: rgba(255, 240, 218, 0.06);
   --lb-specular-top: rgba(255, 240, 218, 0.14);
@@ -95,7 +98,7 @@
   --lb-border-strong: rgba(15, 23, 42, 0.20);
   --lb-text: #111827;
   --lb-text-muted: #4b5563;
-  --lb-text-dim: #6b7280;
+  --lb-text-dim: #5f6673;
   --lb-shadow-dark: rgba(15, 23, 42, 0.14);
   --lb-shadow-light: rgba(255, 255, 255, 0.92);
   --lb-specular-top: rgba(255, 255, 255, 0.88);
@@ -139,7 +142,7 @@
   --lb-border-strong: rgba(var(--lb-accent-rgb), 0.32);
   --lb-text: #eef2e8;
   --lb-text-muted: #9fa99b;
-  --lb-text-dim: #6f7a6d;
+  --lb-text-dim: #869283;
 }
 
 :root[data-surface="retro"][data-mode="light"] {
@@ -152,7 +155,7 @@
   --lb-border-strong: rgba(45, 36, 22, 0.42);
   --lb-text: #1f1b15;
   --lb-text-muted: #5a5042;
-  --lb-text-dim: #7b6f5e;
+  --lb-text-dim: #6e6252;
 }
 
 /* Radius scale presets */
@@ -165,20 +168,20 @@
 :root[data-radius="balanced"] {
   --lb-radius-panel: 0.95rem;
   --lb-radius-card: 0.75rem;
-  --lb-radius-well: 0.65rem;
-  --lb-radius-btn: 0.625rem;
+  --lb-radius-well: 0.5rem;
+  --lb-radius-btn: 0.5rem;
 }
 :root[data-radius="rounded"] {
   --lb-radius-panel: 1.35rem;
   --lb-radius-card: 1.05rem;
-  --lb-radius-well: 0.9rem;
-  --lb-radius-btn: 0.85rem;
+  --lb-radius-well: 0.6rem;
+  --lb-radius-btn: 0.5rem;
 }
 :root[data-radius="pill"] {
   --lb-radius-panel: 1.65rem;
   --lb-radius-card: 1.25rem;
-  --lb-radius-well: 1.05rem;
-  --lb-radius-btn: 999px;
+  --lb-radius-well: 0.6rem;
+  --lb-radius-btn: 0.5rem;
 }
 
 /* Font families */
@@ -398,7 +401,7 @@ body.is-macos-native .lb-macos-header-drag a {
 .neu-well,
 .lb-well {
   border-radius: var(--lb-radius-well);
-  background: color-mix(in oklch, var(--lb-well) 74%, transparent);
+  background: color-mix(in oklab, var(--lb-well) 74%, transparent);
   border: 1px solid var(--lb-border);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.18);
 }
@@ -438,10 +441,10 @@ body.is-macos-native .lb-macos-header-drag a {
   border-radius: var(--lb-radius-btn);
   background: linear-gradient(
     180deg,
-    color-mix(in oklch, var(--lb-accent) 94%, #ffffff) 0%,
+    color-mix(in oklab, var(--lb-accent) 94%, #ffffff) 0%,
     var(--lb-accent) 100%
   );
-  border: 1px solid color-mix(in oklch, var(--lb-accent) 80%, #ffffff);
+  border: 1px solid color-mix(in oklab, var(--lb-accent) 80%, #ffffff);
   color: var(--lb-accent-ink);
   box-shadow:
     0 4px 14px -6px rgba(var(--lb-accent-rgb), 0.35),
@@ -702,8 +705,8 @@ body.is-macos-native .lb-macos-header-drag a {
 .lb-gold-glow {
   letter-spacing: -0.025em;
 }
-h1,
-h2 {
+h1:not(.truncate),
+h2:not(.truncate) {
   text-wrap: balance;
 }
 .lb-engraved {
@@ -713,88 +716,111 @@ h2 {
   font-variant-numeric: tabular-nums;
 }
 
-/* High-contrast rewarding Ivory Primary CTA (adapted from @buildwithomar Kestrel) */
-.lb-cta-ivory {
-  border-radius: var(--lb-radius-btn);
-  background: #f5efe8;
-  color: #120e0c;
-  border: 1px solid rgba(255, 244, 224, 0.75);
-  box-shadow:
-    0 6px 18px -6px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  transition:
-    transform var(--lb-dur-fast) var(--lb-ease-out),
-    box-shadow var(--lb-dur-fast) var(--lb-ease-out),
-    background-color var(--lb-dur-fast) var(--lb-ease-out);
-}
-.lb-cta-ivory:hover:not(:disabled) {
-  background: #fff9f0;
-  transform: translateY(-1px);
-  box-shadow:
-    0 10px 24px -6px rgba(var(--lb-accent-rgb), 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 1);
-}
-.lb-cta-ivory:active:not(:disabled) {
-  transform: translateY(0) scale(0.98);
-}
-.lb-cta-ivory .lb-cta-icon {
-  transition: transform var(--lb-dur-fast) var(--lb-ease-out);
-}
-.lb-cta-ivory:hover:not(:disabled) .lb-cta-icon {
-  transform: translateX(2px);
-}
-:root[data-mode="light"] .lb-cta-ivory {
-  background: #161210;
-  color: #f7f3ec;
-  border-color: rgba(255, 255, 255, 0.16);
-  box-shadow: 0 8px 20px -6px rgba(15, 12, 10, 0.36);
-}
-:root[data-mode="light"] .lb-cta-ivory:hover:not(:disabled) {
-  background: #231d19;
+/* A primary button that cannot be used yet: same shape, no metal. */
+:root .neu-btn-gold:disabled,
+:root .lb-btn-accent:disabled {
+  border: 1px solid var(--lb-border-strong);
+  background: color-mix(in oklab, var(--lb-accent) 10%, var(--lb-surface));
+  box-shadow: none;
+  color: var(--lb-text-muted);
+  filter: none;
+  opacity: 1;
+  cursor: not-allowed;
 }
 
-/* Mascot medallion and floating companion pill */
-.lb-mascot-medallion {
-  background: radial-gradient(circle at 50% 42%, rgba(42, 30, 24, 0.92), rgba(16, 13, 12, 0.96));
-  border: 1px solid rgba(var(--lb-accent-rgb), 0.34);
-  box-shadow:
-    0 12px 28px -10px rgba(0, 0, 0, 0.78),
-    0 0 26px -10px rgba(var(--lb-accent-rgb), 0.34),
-    inset 0 1px 0 rgba(255, 240, 218, 0.14);
+/* The ring as a control (components/MascotHub.tsx): the drawing is the button. */
+.lb-hub {
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border-radius: 12px;
+  transition: transform 160ms cubic-bezier(0.3, 1.4, 0.5, 1);
 }
-.lb-mascot-medallion-thinking {
-  border-color: rgba(var(--lb-accent-rgb), 0.62);
-  box-shadow:
-    0 14px 30px -8px rgba(0, 0, 0, 0.8),
-    0 0 32px -6px rgba(var(--lb-accent-rgb), 0.48),
-    inset 0 1px 0 rgba(255, 240, 218, 0.22);
+.lb-hub:hover { transform: scale(1.06); }
+.lb-hub:active { transform: scale(0.96); }
+.lb-hub:focus-visible { outline: 2px solid var(--lb-accent); outline-offset: 3px; }
+
+/* On the watch strip it stands on the edge of the message box, taller than the line. */
+.lb-perch {
+  flex: none;
+  align-self: flex-end;
+  margin: -26px 0 -4px -2px;
+  animation: lb-perch-in 320ms cubic-bezier(0.3, 1.5, 0.5, 1) both;
 }
-.lb-mascot-label {
-  background: rgba(24, 20, 18, 0.94);
-  backdrop-filter: blur(14px);
-  border-color: rgba(255, 238, 220, 0.16);
+@keyframes lb-perch-in { from { transform: translateY(16px) scale(0.8); opacity: 0; } to { transform: none; opacity: 1; } }
+
+.lb-hub-panel {
+  position: fixed;
+  z-index: 60;
+  width: min(23rem, calc(100vw - 24px));
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 14px;
   color: var(--lb-text);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  animation: lb-hub-in 160ms ease-out both;
 }
-.lb-mascot-pill {
-  background: rgba(22, 18, 16, 0.82);
-  backdrop-filter: blur(18px);
-  border-color: rgba(255, 238, 220, 0.14);
-  box-shadow:
-    0 8px 22px -6px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 240, 218, 0.12);
+.lb-hub-panel:focus { outline: none; }
+@keyframes lb-hub-in { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+.lb-hub-quiet { margin: 0; padding: 6px 8px 10px; font-size: 14px; color: var(--lb-text-muted); }
+.lb-hub-panel section + section { margin-top: 10px; }
+.lb-hub-panel h3 { margin: 0; padding: 0 8px 4px; font-size: 12px; font-weight: 600; color: var(--lb-text-muted); }
+.lb-hub-panel ul { margin: 0; padding: 0; list-style: none; }
+.lb-hub-panel li > * {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.4;
 }
-.lb-mascot-pill:hover {
-  border-color: rgba(var(--lb-accent-rgb), 0.42);
+.lb-hub-panel li > button:hover,
+.lb-hub-panel li > button:focus-visible { background: var(--lb-surface-hi); outline: none; }
+.lb-hub-panel time { flex: none; font-size: 12px; line-height: 1.65; color: var(--lb-text-muted); font-variant-numeric: tabular-nums; }
+.lb-hub-panel i,
+.lb-hub-line i {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--lb-text-muted);
 }
-:root[data-mode="light"] .lb-mascot-medallion {
-  background: radial-gradient(circle at 50% 42%, #29221d, #181310);
+.lb-hub-panel i { margin-top: 6px; }
+.lb-hub-panel i[data-tone='ask'], .lb-hub-line i[data-tone='ask'] { background: #79a6dc; }
+.lb-hub-panel i[data-tone='busy'], .lb-hub-line i[data-tone='busy'] { background: var(--lb-accent); animation: lb-mascot-blip 1s ease-in-out infinite; }
+.lb-hub-panel i[data-tone='ok'] { background: #34d399; }
+.lb-hub-panel i[data-tone='bad'] { background: #ef6a4c; }
+.lb-hub-panel i[data-tone='warn'] { background: #e0a34e; }
+.lb-hub-panel footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 10px;
+  padding: 10px 8px 0;
+  border-top: 1px solid var(--lb-border);
 }
-:root[data-mode="light"] .lb-mascot-label,
-:root[data-mode="light"] .lb-mascot-pill {
-  background: rgba(250, 246, 240, 0.92);
-  border-color: rgba(15, 23, 42, 0.14);
+.lb-hub-panel footer button { min-height: 28px; font-size: 13px; color: var(--lb-text-muted); }
+.lb-hub-panel footer button:hover,
+.lb-hub-panel footer button:focus-visible { color: var(--lb-text); text-decoration: underline; text-underline-offset: 3px; outline: none; }
+
+.lb-hub-line {
+  display: flex;
+  max-width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 2px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--lb-text-muted);
 }
+.lb-hub-line:hover { color: var(--lb-text); }
 
 /* Live mascot body motion (driven by mascot/mascotStore). Each state moves differently,
    so it reads even when the eye is tiny. All motion stops under reduced motion. */
@@ -843,78 +869,59 @@ h2 {
 @keyframes lb-mascot-dot { 0%, 100% { transform: translateY(0); opacity: 0.35; } 40% { transform: translateY(-6px); opacity: 1; } }
 
 /* Status caption beside the mascot; its dot takes the state's colour. */
-.lb-mascot-caption {
-  background: rgba(var(--lb-accent-rgb), 0.1);
-  border: 1px solid rgba(var(--lb-accent-rgb), 0.22);
-  color: var(--lb-text);
-}
+.lb-mascot-caption { color: var(--lb-text); }
 .lb-mascot-caption-dot { width: 6px; height: 6px; flex: none; border-radius: 9999px; background: var(--lb-accent); }
 .lb-mascot-caption[data-state="thinking"] .lb-mascot-caption-dot,
 .lb-mascot-caption[data-state="writing"] .lb-mascot-caption-dot,
 .lb-mascot-caption[data-state="acting"] .lb-mascot-caption-dot { animation: lb-mascot-blip 1s ease-in-out infinite; }
-.lb-mascot-caption[data-state="approval"] { background: rgba(121, 166, 220, 0.12); border-color: rgba(121, 166, 220, 0.4); }
 .lb-mascot-caption[data-state="approval"] .lb-mascot-caption-dot { background: #79a6dc; }
 .lb-mascot-caption[data-state="done"] .lb-mascot-caption-dot { background: #34d399; }
-.lb-mascot-caption[data-state="error"] { background: rgba(207, 42, 42, 0.12); border-color: rgba(239, 106, 76, 0.45); }
 .lb-mascot-caption[data-state="error"] .lb-mascot-caption-dot { background: #ef6a4c; }
-.lb-mascot-caption[data-state="quota"] { background: rgba(201, 140, 72, 0.12); border-color: rgba(201, 140, 72, 0.45); }
 .lb-mascot-caption[data-state="quota"] .lb-mascot-caption-dot { background: #c98c48; }
 .lb-mascot-caption[data-state="offline"] { opacity: 0.7; }
 .lb-mascot-caption[data-state="offline"] .lb-mascot-caption-dot { background: #8a847b; }
 @keyframes lb-mascot-blip { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 
-/* Bot avatars (views/BotsView): a slow float and a blink. */
-.lb-bot-avatar { flex: none; animation: lb-mascot-breathe 4.6s ease-in-out infinite; }
-.lb-bot-avatar .lb-bot-eyes { transform-box: fill-box; transform-origin: center; animation: lb-bot-blink 5.2s infinite; }
-@keyframes lb-bot-blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.1); } }
-/* Crew mascots are pixel art: no blur filters, and motion moves by whole sprite
-   pixels (--lb-px, set by components/Fellow.tsx) in steps, never by fractions. */
-.lb-fellow { overflow: visible; image-rendering: pixelated; }
-.lb-bot-avatar.lb-fellow { animation: lb-px-bob 2.4s steps(1, end) infinite; }
-@keyframes lb-px-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(calc(var(--lb-px, 1px) * -1)); } }
-.lb-fellow .lb-px-blink { visibility: hidden; animation: lb-px-blink 5.2s steps(1, end) infinite; }
-@keyframes lb-px-blink { 0%, 95%, 100% { visibility: hidden; } 96%, 98% { visibility: visible; } }
-.lb-fellow .lb-px-mark { animation: lb-px-mark 1.2s steps(1, end) infinite; }
-@keyframes lb-px-mark { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1px); } }
-/* The live mascot body (CompanionMascot) around the pixel ring: no rotation or scale,
-   which would smear the pixels; whole-pixel steps instead. The ring draws its own dots. */
-.lb-mascot-body:has(.lb-fellow) { will-change: auto; }
-.lb-mascot-body:has(.lb-fellow) .lb-mascot-dots { display: none; }
-.lb-mascot-body[data-state="idle"]:has(.lb-fellow),
-.lb-mascot-body[data-state="quota"]:has(.lb-fellow) { animation: lb-px-step-y 3.2s steps(1, end) infinite; }
-.lb-mascot-body[data-state="thinking"]:has(.lb-fellow) { animation: lb-px-step-x 2.6s steps(1, end) infinite; }
-.lb-mascot-body[data-state="writing"]:has(.lb-fellow) { animation: lb-px-step-y 0.42s steps(1, end) infinite; }
-.lb-mascot-body[data-state="acting"]:has(.lb-fellow) { animation: lb-px-step-x 0.6s steps(1, end) infinite; }
-.lb-mascot-body[data-state="approval"]:has(.lb-fellow) { animation: lb-px-step-y 1.6s steps(1, end) infinite; }
-.lb-mascot-body[data-state="done"]:has(.lb-fellow) { animation: lb-px-hop 0.7s steps(1, end) 2; }
-.lb-mascot-body[data-state="error"]:has(.lb-fellow) { animation: lb-px-step-x 0.25s steps(1, end) 4; }
-.lb-mascot-body[data-state="offline"]:has(.lb-fellow) { transform: translateY(2px); }
-@keyframes lb-px-step-y { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
-@keyframes lb-px-step-x { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(2px); } }
-@keyframes lb-px-hop { 0%, 100% { transform: translateY(0); } 33% { transform: translateY(-4px); } 66% { transform: translateY(-2px); } }
+/* The crew (components/Fellow.tsx): feet stay on the floor, the body breathes; what each
+   one is doing shows in its pose. Portraits sit on a plate in the bot's hue. */
+.lb-fellow { display: block; flex: none; transform-origin: 50% 88%; }
+.lb-fellow:not(.lb-fellow-portrait) { animation: lb-fellow-breathe 3.6s ease-in-out infinite; }
+.lb-fellow[data-mood="working"]:not(.lb-fellow-portrait) { animation: lb-fellow-work 0.7s ease-in-out infinite; }
+.lb-fellow[data-mood="done"]:not(.lb-fellow-portrait) { animation: lb-mascot-hop 0.7s cubic-bezier(0.3, 1.6, 0.5, 1) 2; }
+.lb-fellow[data-mood="error"]:not(.lb-fellow-portrait) { animation: lb-mascot-shake 0.5s ease-in-out 2; }
+.lb-fellow-portrait {
+  border-radius: 28%;
+  background: linear-gradient(180deg, hsl(var(--h) 34% 30%), hsl(var(--h) 38% 17%));
+}
+:root[data-mode="light"] .lb-fellow-portrait { background: linear-gradient(180deg, hsl(var(--h) 46% 84%), hsl(var(--h) 40% 70%)); }
+@keyframes lb-fellow-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.012, 0.982); } }
+@keyframes lb-fellow-work { 0%, 100% { transform: rotate(-1.2deg); } 50% { transform: rotate(1.2deg) translateY(-1px); } }
 
 @media (prefers-reduced-motion: reduce) {
+  .lb-perch,
+  .lb-hub,
+  .lb-hub-panel,
+  .lb-hub-panel i,
+  .lb-hub-line i { animation: none !important; transition: none; }
   .lb-mascot-body,
   .lb-mascot-body::after,
   .lb-mascot-dots i,
   .lb-mascot-caption-dot,
-  .lb-bot-avatar,
-  .lb-bot-avatar .lb-bot-eyes,
-  .lb-fellow .lb-px-blink,
-  .lb-fellow .lb-px-mark { animation: none !important; }
+  .lb-fellow { animation: none !important; }
 }
+:root[data-motion="eco"] .lb-perch,
+:root[data-motion="eco"] .lb-hub-panel,
+:root[data-motion="eco"] .lb-hub-panel i,
+:root[data-motion="eco"] .lb-hub-line i,
 :root[data-motion="eco"] .lb-mascot-body,
 :root[data-motion="eco"] .lb-mascot-body::after,
 :root[data-motion="eco"] .lb-mascot-dots i,
 :root[data-motion="eco"] .lb-mascot-caption-dot,
-:root[data-motion="eco"] .lb-bot-avatar,
-:root[data-motion="eco"] .lb-bot-avatar .lb-bot-eyes,
-:root[data-motion="eco"] .lb-fellow .lb-px-blink,
-:root[data-motion="eco"] .lb-fellow .lb-px-mark { animation: none !important; }
+:root[data-motion="eco"] .lb-fellow { animation: none !important; }
 
 /* Kestrel-style compact folded disclosure bars */
 .lb-disclosure {
-  border-radius: var(--lb-radius-card);
+  border-radius: var(--lb-radius-btn);
   background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.64));
   border: 1px solid var(--lb-border);
   overflow: hidden;
@@ -976,12 +983,14 @@ h2 {
 }
 
 :root[data-mode="light"] .lb-text-accent,
-:root[data-mode="light"] [class*="text-[color:var(--lb-accent)]"],
-:root[data-mode="light"] [class*="text-[color:var(--lb-gold-hi)]"],
+:root[data-mode="light"] [class^="text-[color:var(--lb-accent)]"],
+:root[data-mode="light"] [class*=" text-[color:var(--lb-accent)]"],
+:root[data-mode="light"] [class^="text-[color:var(--lb-gold-hi)]"],
+:root[data-mode="light"] [class*=" text-[color:var(--lb-gold-hi)]"],
 :root[data-mode="light"] .text-\[\#f8d583\],
 :root[data-mode="light"] .text-\[\#eab34d\],
 :root[data-mode="light"] .text-\[\#eab34d\]\/85 {
-  color: color-mix(in oklch, var(--lb-accent) 72%, #111827);
+  color: color-mix(in oklab, var(--lb-accent) 62%, #000);
 }
 
 :root[data-mode="light"] .border-white\/6,
@@ -1242,7 +1251,7 @@ dialog::backdrop {
   white-space: nowrap !important;
 }
 
-/* Semantic high-contrast status pills & hero auras (Dark + Light outdoor legibility) */
+/* Semantic high-contrast status colours & hero auras (Dark + Light outdoor legibility) */
 .lb-badge-ok {
   border-color: rgba(16, 185, 129, 0.36);
   background-color: rgba(16, 185, 129, 0.14);
@@ -1267,6 +1276,126 @@ dialog::backdrop {
   border-color: var(--lb-border);
   background-color: rgba(255, 255, 255, 0.05);
   color: var(--lb-text-muted);
+}
+
+/* Status as a dot and words. The lb-badge-* colour goes on the same element; an icon
+   takes the place of the dot. */
+.lb-tag {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.lb-tag,
+.lb-plain {
+  border: 0 !important;
+  background: none !important;
+}
+.lb-tag::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.lb-tag-bare::before,
+.lb-tag:has(> svg)::before { display: none; }
+
+/* Filters: words with a line under the chosen one. */
+.lb-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+  border-bottom: 1px solid var(--lb-border);
+}
+.lb-tab {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: -1px;
+  padding: 0 1px;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lb-text-muted);
+  transition: color 150ms ease, border-color 150ms ease;
+}
+.lb-tab:hover { color: var(--lb-text); }
+.lb-tab[aria-pressed='true'] { color: var(--lb-text); border-bottom-color: var(--lb-accent); }
+.lb-tabs-tight { gap: 0 14px; }
+/* What opens over the page has a solid back: through glass the page, or the dark veil
+   over it, muddies the text. */
+:root .neu-panel[role='dialog'],
+:root [role='dialog'] > .neu-panel {
+  background: color-mix(in srgb, var(--lb-surface) 97%, transparent);
+}
+/* Colour choice of a bot: the track shows what each place gives. */
+.lb-hue {
+  height: 24px;
+  cursor: pointer;
+  appearance: none;
+  background: transparent;
+}
+.lb-hue::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 3px;
+  background: linear-gradient(to right in hsl longer hue, hsl(0 60% 52%), hsl(359 60% 52%));
+}
+.lb-hue::-moz-range-track {
+  height: 10px;
+  border-radius: 3px;
+  background: linear-gradient(to right in hsl longer hue, hsl(0 60% 52%), hsl(359 60% 52%));
+}
+.lb-hue::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -5px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: hsl(var(--hue) 70% 50%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+.lb-hue::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: hsl(var(--hue) 70% 50%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+/* Low controls: the panel radius would close their ends into capsules. */
+select.neu-well,
+span.neu-well:not([class*='h-']) { border-radius: 6px; }
+/* The chosen option of a segmented control follows the corner of its track. */
+.neu-well > .neu-active { border-radius: 5px; }
+.lb-tabs-tight .lb-tab { min-height: 32px; font-size: 12px; }
+
+/* One choice among a few, inside a form. */
+.lb-pick {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--lb-border-strong);
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--lb-text-muted);
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+.lb-pick:hover { color: var(--lb-text); }
+.lb-pick[aria-pressed='true'] {
+  color: var(--lb-text);
+  border-color: var(--lb-accent);
+  background: rgba(var(--lb-accent-rgb), 0.14);
+}
+@media (pointer: coarse) {
+  .lb-tab,
+  .lb-pick { min-height: 44px; }
 }
 
 .lb-status-icon-ok {
@@ -1313,7 +1442,7 @@ dialog::backdrop {
 :root[data-mode="light"] .lb-badge-accent {
   border-color: rgba(var(--lb-accent-rgb), 0.45);
   background-color: rgba(var(--lb-accent-rgb), 0.16);
-  color: color-mix(in oklch, var(--lb-accent) 65%, #111827);
+  color: color-mix(in oklab, var(--lb-accent) 60%, #000);
 }
 :root[data-mode="light"] .lb-badge-neutral {
   background-color: rgba(15, 23, 42, 0.06);
@@ -1412,8 +1541,8 @@ dialog::backdrop {
   content: '';
   position: absolute;
   left: 0;
-  top: 10px;
-  bottom: 10px;
+  top: 22px;
+  bottom: 8px;
   width: 2px;
   border-radius: 2px;
   background: rgb(var(--st));
@@ -1463,12 +1592,112 @@ dialog::backdrop {
   padding: 2px 0 2px 10px;
 }
 
-/* Live reply caret while the agent is still writing. */
-.lb-stream-caret {
+/* Chat while a reply is being written (live/). */
+.lb-live-notes {
+  margin: 2px 0 10px;
+  padding: 0 0 0 12px;
+  list-style: none;
+  border-left: 2px solid var(--lb-border-strong);
+  color: var(--lb-text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.lb-live-notes li {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lb-live-notes li + li {
+  margin-top: 6px;
+}
+.lb-live-foot {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--lb-text-muted);
+}
+.lb-trail {
+  margin: 0 0 8px;
+  color: var(--lb-text-muted);
+  font-size: 12.5px;
+}
+.lb-trail > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  cursor: pointer;
+  list-style: none;
+}
+.lb-trail > summary::-webkit-details-marker {
+  display: none;
+}
+.lb-trail > summary:hover {
+  color: var(--lb-text);
+}
+.lb-trail > summary svg {
+  transition: transform 150ms ease;
+}
+.lb-trail[open] > summary svg {
+  transform: rotate(90deg);
+}
+.lb-trail > ol {
+  margin-top: 6px;
+}
+.lb-table {
+  margin: 10px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.lb-table table {
+  border-collapse: collapse;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.lb-table :is(th, td) {
+  padding: 6px 18px 6px 0;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--lb-border);
+}
+.lb-table th {
+  font-weight: 600;
+  color: var(--lb-text-muted);
+  border-bottom-color: var(--lb-border-strong);
+}
+.lb-to-newest {
+  position: relative;
+  z-index: 5;
+  height: 0;
+  display: flex;
+  justify-content: center;
+}
+.lb-to-newest button {
+  position: absolute;
+  bottom: 10px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  color: var(--lb-text);
+  background: var(--lb-surface-hi);
+  border: 1px solid var(--lb-border-strong);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.28);
+}
+.lb-to-newest button:hover {
+  border-color: var(--lb-accent);
+}
+
+/* Caret at the end of the text being written, inside its last line. */
+.lb-writing > div > :is(p, div):last-child:not(:has(> pre))::after,
+.lb-writing > div > :is(ul, ol):last-child > li:last-child::after,
+.lb-writing > div > div:last-child > pre > code::after,
+.lb-writing > div > div:last-child tr:last-child > td:last-child::after {
+  content: '';
   display: inline-block;
   width: 7px;
   height: 1em;
-  margin-top: 2px;
+  margin-left: 3px;
   vertical-align: -0.15em;
   border-radius: 1px;
   background: var(--lb-accent);
@@ -1480,7 +1709,7 @@ dialog::backdrop {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lb-stream-caret {
+  .lb-writing ::after {
     animation: none;
   }
 }
@@ -1558,11 +1787,11 @@ dialog::backdrop {
 :root[data-surface="neumorphism"] .neu-btn-gold {
   background: linear-gradient(
     145deg,
-    color-mix(in oklch, var(--lb-accent) 92%, #ffffff) 0%,
+    color-mix(in oklab, var(--lb-accent) 92%, #ffffff) 0%,
     var(--lb-accent) 52%,
-    color-mix(in oklch, var(--lb-accent) 82%, #1a1004) 100%
+    color-mix(in oklab, var(--lb-accent) 82%, #1a1004) 100%
   );
-  border: 1px solid color-mix(in oklch, var(--lb-accent) 65%, #ffffff);
+  border: 1px solid color-mix(in oklab, var(--lb-accent) 65%, #ffffff);
   box-shadow:
     0 8px 22px -6px rgba(var(--lb-accent-rgb), 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.55);

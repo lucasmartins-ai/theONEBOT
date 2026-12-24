@@ -589,8 +589,16 @@ async fn event_stream(
     let mut shutdown = st.shutdown.clone();
     // Ephemeral frames (live partial replies) ride the same stream as `live`
     // events without an `id`, so they never move the ledger replay cursor.
-    let mut live_rx = st.code_runners.subscribe_live();
+    let live_hub = st.code_runners.clone();
+    let mut live_rx = live_hub.subscribe_live();
     tokio::spawn(async move {
+        let live_sync = |hub: &crate::state::CodeRunnerHub| {
+            Ok(SseEvent::default().event("live").data(hub.live_snapshot()))
+        };
+        // Turns already being written when this client connected.
+        if tx.send(live_sync(&live_hub)).await.is_err() {
+            return;
+        }
         let mut interval = tokio::time::interval(Duration::from_millis(500));
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -608,8 +616,14 @@ async fn event_stream(
                                 return;
                             }
                         }
-                        // A slow client just misses stale frames; the next one is complete.
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        // A slow client skips the stale frames. What it missed may be
+                        // the end of a turn, so it gets the current state instead.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            live_rx = live_rx.resubscribe();
+                            if tx.send(live_sync(&live_hub)).await.is_err() {
+                                return;
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     }
                     continue;

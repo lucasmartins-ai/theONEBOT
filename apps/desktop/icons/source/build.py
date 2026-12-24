@@ -1,8 +1,9 @@
-"""Builds every theONEBOT picture from the Blender model in mascot.py.
+"""Builds every theONEBOT picture from the Blender models beside this file.
 
     python3 apps/desktop/icons/source/build.py            icons and splash
     python3 apps/desktop/icons/source/build.py sheets     dashboard animations
-    python3 apps/desktop/icons/source/build.py media             README picture, from the sheets
+    python3 apps/desktop/icons/source/build.py crew       the six bot characters
+    python3 apps/desktop/icons/source/build.py media      README picture, from the sheets
 
 Needs Blender on PATH (or $BLENDER), Pillow and NumPy. Icons need macOS
 (`iconutil` packs the .icns).
@@ -117,9 +118,9 @@ def tile(art: Image.Image, size: float, k: float, n: int = 1024) -> Image.Image:
     return out
 
 
-def blender(*args: str) -> None:
+def blender(*args: str, script: str = "mascot.py") -> None:
     cmd = [os.environ.get("BLENDER", "blender"), "-b", "--factory-startup", "--python-exit-code", "3", "--python"]
-    subprocess.run([*cmd, HERE / "mascot.py", "--", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([*cmd, HERE / script, "--", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def icons() -> None:
@@ -169,7 +170,7 @@ def icons() -> None:
 # The dashboard draws on twos: every second frame of the 24 fps loops.
 STATES = ["idle", "thinking", "writing", "working", "waiting", "done", "error", "quota", "offline"]
 # The moment that stands for each state when nothing moves, 0..1 of its loop.
-STILL = [0.0, 0.2, 0.06, 0.03, 0.1, 0.78, 0.4, 0.42, 0.2]
+STILL = [0.0, 0.2, 0.06, 0.03, 0.1, 0.88, 0.4, 0.42, 0.2]
 CELL, COLS, RENDER = 240, 8, 400
 
 
@@ -207,6 +208,37 @@ def sheets(frames: Path) -> None:
         print(name, len(files), "frames")
 
 
+CREW_DIR = ROOT / "dashboard" / "src" / "mascot" / "fellows"
+CREW = ["sage", "wren", "rook", "grak", "pip", "nib"]
+MOODS = ["idle", "blink", "thinking", "working", "waiting", "done", "tired", "error", "asleep"]
+CREW_CELL = 256
+
+
+def crew(frames: Path) -> None:
+    """One sheet each: moods across; the figure on top, its cloth below.
+
+    The cloth row is grey: brightness is the tone, opacity is how much of the pixel is
+    cloth. The app dyes it (dashboard/src/mascot/fellows/sprites.ts).
+    """
+    CREW_DIR.mkdir(parents=True, exist_ok=True)
+    for who in CREW:
+        if not (frames / who / "idle.png").exists():
+            blender(str(frames / who), who, script="crew.py")
+        sheet = Image.new("RGBA", (CREW_CELL * len(MOODS), CREW_CELL * 2))
+        for i, mood in enumerate(MOODS):
+            cell = Image.open(frames / who / f"{mood}.png").convert("RGBA")
+            sheet.paste(cell.resize((CREW_CELL, CREW_CELL), Image.LANCZOS), (CREW_CELL * i, 0))
+            tint = np.asarray(Image.open(frames / who / f"{mood}-tint.png").convert("RGBA"), float)
+            much, tone = tint[..., 0], tint[..., 1]
+            cloth = np.zeros_like(tint)
+            cloth[..., :3] = np.where(much > 0, tone / np.maximum(much, 1) * 255, 0)[..., None]
+            cloth[..., 3] = much * tint[..., 3] / 255
+            grey = Image.fromarray(np.uint8(np.clip(cloth, 0, 255))).resize((CREW_CELL, CREW_CELL), Image.LANCZOS)
+            sheet.paste(grey, (CREW_CELL * i, CREW_CELL))
+        sheet.save(CREW_DIR / f"{who}.webp", quality=84, alpha_quality=92, method=6)
+        print(who, "ready")
+
+
 def media() -> None:
     """docs/media/mascot.gif for the README, from the sheets: six seconds that loop."""
     shown = [("thinking", 36), ("working", 24), ("waiting", 36), ("done", 30)]
@@ -241,12 +273,13 @@ def media() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["sheets"]:
+    if sys.argv[1:2] in (["sheets"], ["crew"]):
+        job = sheets if sys.argv[1] == "sheets" else crew
         if len(sys.argv) > 2:
-            sheets(Path(sys.argv[2]))
+            job(Path(sys.argv[2]))
         else:
             with tempfile.TemporaryDirectory() as tmp:
-                sheets(Path(tmp))
+                job(Path(tmp))
     elif sys.argv[1:2] == ["media"]:
         media()
     else:

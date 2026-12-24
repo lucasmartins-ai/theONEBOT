@@ -17,10 +17,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, type ApprovalItem, type FeedItem } from '../api/client';
-import { CompanionMascot } from '../components/CompanionMascot';
+import { MascotBody } from '../components/CompanionMascot';
 import { MarkdownMessage } from '../components/MarkdownMessage';
-import type { RingState } from '../components/RingEmblem';
-import { fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
+import { approvalLine, fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
 import { useT } from '../i18n';
 import { pulseMsg, type PulseProblem } from '../i18n/messages/pulse';
 import { common } from '../i18n/messages/common';
@@ -31,7 +30,6 @@ interface FeedViewProps {
   approvals: ApprovalItem[];
   lastPulseAt?: number | null;
   pulsing: boolean;
-  ringState?: RingState;
   onPulseNow: () => Promise<void>;
   signalsConfigured: boolean;
   pulseProblem: PulseProblem | null;
@@ -39,7 +37,6 @@ interface FeedViewProps {
   onOpenIdea: (ideaId: string) => void;
   onOpenLibrary: (libraryId: string) => void;
   onOpenGoal: () => void;
-  onOpenLearnings?: () => void;
 }
 
 type FeedFilter = 'all' | 'recaps' | 'alerts' | 'learnings';
@@ -66,7 +63,6 @@ export function FeedView({
   approvals,
   lastPulseAt,
   pulsing,
-  ringState = 'idle',
   onPulseNow,
   signalsConfigured,
   pulseProblem,
@@ -74,7 +70,6 @@ export function FeedView({
   onOpenIdea,
   onOpenLibrary,
   onOpenGoal,
-  onOpenLearnings,
 }: FeedViewProps) {
   const t = useT(feedMsg);
   const c = useT(common);
@@ -149,7 +144,7 @@ export function FeedView({
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`${meta.tone} inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium`}
+              className={`lb-tag ${meta.tone}`}
             >
               <Icon className="h-3 w-3" />
               <span>{t(meta.label)}</span>
@@ -233,8 +228,6 @@ export function FeedView({
   return (
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-4">
-        <CompanionMascot variant="medallion" state={ringState} onClick={onOpenLearnings} />
-
         <div className="flex items-start justify-between gap-3 px-0.5">
           <div>
             <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navFeed')}</h2>
@@ -248,9 +241,9 @@ export function FeedView({
             type="button"
             disabled={pulsing}
             onClick={() => void onPulseNow()}
-            className="lb-cta-ivory inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-60"
+            className="neu-btn-gold inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-60"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${pulsing ? 'animate-spin' : 'lb-cta-icon'}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${pulsing ? 'animate-spin' : ''}`} />
             <span>{pulsing ? t('refreshing') : t('refresh')}</span>
           </button>
         </div>
@@ -261,8 +254,8 @@ export function FeedView({
           </p>
         )}
 
-        {/* Filter pills */}
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('filterLabel')}>
+        {/* Filters */}
+        <div className="lb-tabs" role="group" aria-label={t('filterLabel')}>
           {(
             [
               { id: 'all', label: t('filterAll') },
@@ -275,9 +268,8 @@ export function FeedView({
               key={f.id}
               type="button"
               onClick={() => setFilter(f.id)}
-              className={`min-h-[38px] pointer-coarse:min-h-[44px] rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                filter === f.id ? 'neu-active lb-text-accent' : 'neu-btn lb-text-muted'
-              }`}
+              aria-pressed={filter === f.id}
+                className="lb-tab"
             >
               {f.label}
             </button>
@@ -295,7 +287,7 @@ export function FeedView({
                   className="neu-panel lb-animate-in border-amber-400/40 p-4"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="lb-badge-warn inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium">
+                    <span className="lb-tag lb-badge-warn">
                       <ShieldAlert className="h-3.5 w-3.5" />
                       <span>{t('approvalLabel', { tool: friendlyToolLabel(a.tool_name) })}</span>
                     </span>
@@ -304,7 +296,7 @@ export function FeedView({
                     </span>
                   </div>
                   <p className="mt-2.5 break-words text-sm font-medium leading-relaxed">
-                    {a.action_summary}
+                    {approvalLine(a.action_summary)}
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
@@ -334,9 +326,7 @@ export function FeedView({
 
         {visibleFeed.length === 0 ? (
           <section className="neu-panel lb-animate-in flex flex-col items-center px-5 py-12 text-center">
-            <div className="neu-well flex h-12 w-12 items-center justify-center rounded-2xl">
-              <Sparkles className="h-6 w-6 lb-text-accent" />
-            </div>
+            <MascotBody state={pulsing ? 'thinking' : 'idle'} size={96} />
             <h3 className="mt-4 text-base font-semibold">{t('emptyTitle')}</h3>
             <p className="mt-1.5 max-w-sm text-sm leading-relaxed lb-text-muted">
               {t(signalsConfigured ? 'emptyBody' : 'emptyBodyNoSignals')}
@@ -346,9 +336,9 @@ export function FeedView({
               type="button"
               disabled={pulsing}
               onClick={() => void onPulseNow()}
-              className="lb-cta-ivory mt-5 inline-flex min-h-[46px] items-center gap-2 px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
+              className="neu-btn-gold mt-5 inline-flex min-h-[46px] items-center gap-2 px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
             >
-              <RefreshCw className={`h-4 w-4 ${pulsing ? 'animate-spin' : 'lb-cta-icon'}`} />
+              <RefreshCw className={`h-4 w-4 ${pulsing ? 'animate-spin' : ''}`} />
               <span>{pulsing ? t('readingSignals') : t('generateFirst')}</span>
             </button>
             )}

@@ -22,6 +22,7 @@ import {
   type HealthDetailsResponse,
 } from '../api/client';
 import {
+  approvalLine,
   categorizeCron,
   fmtRelativePast,
   fmtUpcoming,
@@ -423,7 +424,7 @@ export function HealthHubView({
                       {t('approvalsWaiting', { n: approvals.length })}
                     </p>
                     <p className="mt-0.5 truncate text-xs lb-text-muted">
-                      {approvals[0].action_summary}
+                      {approvalLine(approvals[0].action_summary)}
                     </p>
                   </div>
                 </div>
@@ -442,7 +443,7 @@ export function HealthHubView({
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold">{friendlyCronName(issue.name)}</h3>
                         <span
-                          className={`rounded-full border px-2.5 py-0.5 text-2xs font-medium ${
+                          className={`lb-tag ${
                             issue.failure_kind === 'auth_manual'
                               ? 'lb-badge-err'
                               : issue.auto_retry_pending
@@ -541,8 +542,8 @@ export function HealthHubView({
             </div>
           </div>
 
-          {/* Human Filter Pills */}
-          <div className="mt-3.5 flex flex-wrap gap-1.5" role="group" aria-label={t('filterRoutines')}>
+          {/* Filters */}
+          <div className="lb-tabs mt-3.5" role="group" aria-label={t('filterRoutines')}>
             {filterChips.map((chip) => {
               const active = filter === chip.id;
               return (
@@ -551,9 +552,7 @@ export function HealthHubView({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setFilter(chip.id)}
-                  className={`inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                    active ? 'neu-active lb-text-accent' : 'neu-btn lb-text-muted'
-                  }`}
+                  className="lb-tab"
                 >
                   <span>{chip.label}</span>
                   <span className="font-mono text-2xs opacity-80 tabular-nums">{chip.count}</span>
@@ -585,13 +584,13 @@ export function HealthHubView({
                         <p className="truncate text-sm font-semibold">{friendlyCronName(c.name)}</p>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                           <span
-                            className={`rounded-full border px-2 py-0.5 text-2xs font-medium ${statusBadgeClass(st.tone)}`}
+                            className={`lb-tag ${statusBadgeClass(st.tone)}`}
                           >
                             {st.label}
                           </span>
                           <span className="lb-text-dim">{friendlyCategoryLabel(cat)}</span>
                           {!c.enabled && (
-                            <span className="rounded-full border border-[var(--lb-border)] px-2 py-0.5 text-2xs lb-text-dim">
+                            <span className="lb-tag lb-text-dim">
                               {t('disabled')}
                             </span>
                           )}

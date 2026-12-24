@@ -518,13 +518,13 @@ def pose(t):
         p["up"] -= 62 * blink(t, 0.62)
         p["spin"] = 7 * math.sin(TAU * t - 0.8)
     elif STATE == "working":
-        # Narrow level slit, eye reads along; the ring ratchets round it, a quarter at a time.
-        k = t * 4
-        n, part = math.floor(k), k - math.floor(k)
-        nod = bump(part, 0.42, 0.22)
-        g = 21 * math.sin(TAU * t)
-        p.update(gx=g, gy=-1, up=15 - 3 * nod, low=16 - 2 * nod, yaw=0.3 * g, pitch=13 + 2 * nod, pupil=0.13, iris=0.31, sq=-0.03 - 0.035 * nod, y=-0.03 * nod)
-        p["spin"] = -90 * (n + spring(part / 0.42)) if part < 0.95 else -90 * (n + 1)
+        # Wide awake and busy: the eye follows the stone, which the ring cranks from side to side.
+        turns = [(0, 25), (0.02, -25), (0.27, 25), (0.52, -25), (0.77, 25)]
+        crank = track(t, turns, 0.075)
+        push = max(bump(t, q, 0.045) for q in (0.04, 0.29, 0.54, 0.79))
+        p.update(gx=-0.8 * crank, gy=7, up=40 - 5 * push, low=36 - 5 * push, ut=-4, yaw=-0.25 * crank, pitch=5 + 3 * push, roll=0.22 * crank,
+                 pupil=0.165, iris=0.35, sq=-0.055 * push, y=-0.03 * push)
+        p["spin"] = crank
     elif STATE == "waiting":
         # Tall and wide-eyed, looking at you; a hop to be noticed.
         hop = max(0.0, math.sin(math.pi * ease((t - 0.58) / 0.16))) if 0.58 < t < 0.74 else 0.0
@@ -556,7 +556,7 @@ def pose(t):
         k = [(0, -22), (0.10, -8), (0.20, 7), (0.30, 22), (0.50, -22), (0.60, -8), (0.70, 7), (0.80, 22), (0.97, -22)]
         g = track(t, k, 0.035, 0)
         nod = max(bump(t, q, 0.05) for q in (0.12, 0.22, 0.32, 0.62, 0.72, 0.82))
-        p.update(gx=g, gy=-20, up=27 - 4 * nod, low=46, yaw=0.45 * g, pitch=14 + 3 * nod, roll=-0.14 * g, pupil=0.16, sq=-0.045 * nod, y=-0.035 * nod)
+        p.update(gx=g, gy=-15, up=38 - 5 * nod, low=44, yaw=0.45 * g, pitch=10 + 3 * nod, roll=-0.14 * g, pupil=0.18, sq=-0.045 * nod, y=-0.035 * nod)
     elif STATE == "quota":
         # Nodding off: the lid sinks, the head follows, then it catches itself.
         doze = ease(t / 0.62) * (1 - ease((t - 0.70) / 0.045))

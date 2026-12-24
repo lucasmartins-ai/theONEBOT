@@ -1815,6 +1815,43 @@ impl Ledger {
         Ok(msg_id)
     }
 
+    /// The last message of the thread, when it is this same user text and its task
+    /// failed: sending it again is a retry, not a new message.
+    pub async fn failed_copy_of_message(
+        &self,
+        thread_id: &str,
+        content: &str,
+    ) -> Result<Option<i64>> {
+        sqlx::query_scalar(
+            "SELECT m.msg_id FROM thread_messages m
+             JOIN tasks t ON t.task_id = m.task_id
+             WHERE m.msg_id = (SELECT MAX(msg_id) FROM thread_messages WHERE thread_id = ?)
+               AND m.role = 'user' AND m.content = ? AND t.status = 'FAILED'",
+        )
+        .bind(thread_id)
+        .bind(content)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Links messages saved before their task existed (sent while another turn ran).
+    pub async fn assign_thread_messages_to_task(
+        &self,
+        msg_ids: &[i64],
+        task_id: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for id in msg_ids {
+            sqlx::query("UPDATE thread_messages SET task_id = ? WHERE msg_id = ?")
+                .bind(task_id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Atomically persists the user message, assistant message, and marks the
     /// backing `task_id` as `DONE` in one SQLite transaction.
     pub async fn complete_thread_turn(

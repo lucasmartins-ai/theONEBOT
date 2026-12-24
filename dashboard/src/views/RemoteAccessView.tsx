@@ -284,7 +284,7 @@ export function RemoteAccessView() {
                 {t('tailscaleRecommended')}
               </h3>
               <span
-                className={`rounded-full border px-2.5 py-0.5 text-2xs font-medium ${
+                className={`lb-tag ${
                   ready ? 'lb-badge-ok' : 'lb-badge-neutral'
                 }`}
               >

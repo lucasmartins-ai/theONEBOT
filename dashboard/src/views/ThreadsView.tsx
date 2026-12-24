@@ -16,9 +16,7 @@ import {
   Undo2,
   Zap,
 } from 'lucide-react';
-import { type TurnStep,
-  ASSISTANT_PARTIAL_EVENT,
-  type AssistantPartialFrame,
+import {
   api,
   ApiError,
   type ApprovalItem,
@@ -28,13 +26,20 @@ import { type TurnStep,
   type ThreadMessage,
   type ThreadSummary,
 } from '../api/client';
-import { CompanionMascot } from '../components/CompanionMascot';
-import { RingEmblem, type RingState } from '../components/RingEmblem';
-import { AgentWatch, headlineFor } from '../components/AgentWatch';
-import { RingEye } from '../components/RingEye';
+import { MascotBody } from '../components/CompanionMascot';
+import { MascotHub, MascotLine } from '../components/MascotHub';
+import { RingEmblem } from '../components/RingEmblem';
+import { AgentWatch, eyeStateFor, headlineFor } from '../components/AgentWatch';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { MicButton } from '../components/MicButton';
 import { useTheme } from '../theme/ThemeProvider';
+import { LiveReply } from '../live/LiveReply';
+import { TurnTrail } from '../live/TurnTrail';
+import { ToNewest } from '../live/ToNewest';
+import { liveTurnFor, useLiveTurns, useTurnSteps } from '../live/liveTurns';
+import { useStickToBottom } from '../live/useStickToBottom';
+import { approvalOutcome, approvalParts, approvalReason, friendlyToolLabel } from '../utils/humanize';
+import { newPending, unsavedMessages, wasSaved, type PendingMessage } from '../utils/pendingMessages';
 import type { UiMode } from '../utils/uiMode';
 import { getLocale, useT } from '../i18n';
 import { common } from '../i18n/messages/common';
@@ -49,7 +54,6 @@ interface ThreadsViewProps {
   liveEventVersion: number;
   injectedSnippet: { id: number; text: string } | null;
   uiMode: UiMode;
-  ringState?: RingState;
   healthIssuesCount?: number;
   onConsumeSnippet: () => void;
   onThreadChanged: () => void;
@@ -59,15 +63,7 @@ interface ThreadsViewProps {
   onOpenHealth?: () => void;
   onOpenApprovals?: () => void;
   onOpenProjects?: () => void;
-  onOpenLearnings?: () => void;
   onOpenSetup?: () => void;
-}
-
-interface PendingMessage {
-  tempId: string;
-  threadId: string | null;
-  content: string;
-  createdAt: number;
 }
 
 function fmtTime(epochSecs: number): string {
@@ -94,7 +90,6 @@ export function ThreadsView({
   liveEventVersion,
   injectedSnippet,
   uiMode,
-  ringState = 'idle',
   healthIssuesCount = 0,
   onConsumeSnippet,
   onThreadChanged,
@@ -104,7 +99,6 @@ export function ThreadsView({
   onOpenHealth,
   onOpenApprovals,
   onOpenProjects,
-  onOpenLearnings,
   onOpenSetup,
 }: ThreadsViewProps) {
   const t = useT(threadsMsg);
@@ -120,74 +114,22 @@ export function ThreadsView({
   const [role, setRole] = useState<'chat' | 'architect' | 'small_task'>('chat');
   const [mirrorWhatsapp, setMirrorWhatsapp] = useState(true);
   const [lastCacheTokens, setLastCacheTokens] = useState<number | null>(null);
-  // Count of in-flight sends. The composer stays usable while a turn runs: a
-  // second message is steered into the running turn by the daemon.
-  const [inflight, setInflight] = useState(0);
-  const sending = inflight > 0;
-  // Live tool steps from the SSE ledger stream (App.tsx re-dispatches TOOL_CALL /
-  // THOUGHT_SUMMARY as `nexus:tool-activity`), grouped by task for the watch panel.
-  // Steps are kept per task (the event stream is global: other threads and WhatsApp
-  // turns run at the same time), newest tasks last, at most 12 tasks x 40 steps.
-  const [stepsByTask, setStepsByTask] = useState<Record<string, TurnStep[]>>({});
-  useEffect(() => {
-    const onTool = (e: Event) => {
-      const d = (
-        e as CustomEvent<{ taskId?: string; tool: string; step: number | null; target?: string | null; at: number }>
-      ).detail;
-      if (!d?.tool || !d.taskId) return;
-      const taskId = d.taskId;
-      setStepsByTask((prev) => {
-        const steps = [...(prev[taskId] ?? []), { tool: d.tool, target: d.target ?? null, at_ms: d.at }].slice(-40);
-        const rest = Object.entries(prev).filter(([k]) => k !== taskId).slice(-11);
-        return { ...Object.fromEntries(rest), [taskId]: steps };
-      });
-    };
-    window.addEventListener('nexus:tool-activity', onTool);
-    return () => window.removeEventListener('nexus:tool-activity', onTool);
-  }, []);
-  // Live reply of the internal agent loop (`live` SSE frames, ~200 ms), per thread.
-  // A `done` frame keeps the bubble until the persisted reply lands (or 8 s pass),
-  // so the text never blinks out between the end of the turn and the refresh.
-  const [liveByThread, setLiveByThread] = useState<
-    Record<string, { taskId: string; text: string; doneAt: number | null }>
-  >({});
-  useEffect(() => {
-    const onPartial = (e: Event) => {
-      const f = (e as CustomEvent<AssistantPartialFrame>).detail;
-      if (!f?.thread_id) return;
-      const threadId = f.thread_id;
-      setLiveByThread((prev) => {
-        const cur = prev[threadId];
-        if (f.done) {
-          if (!cur || cur.taskId !== f.task_id) return prev;
-          const doneAt = Date.now();
-          // Fallback cleanup for every thread, active or not.
-          window.setTimeout(() => {
-            setLiveByThread((p) => {
-              if (p[threadId]?.doneAt !== doneAt) return p;
-              const { [threadId]: _drop, ...rest } = p;
-              return rest;
-            });
-          }, 8000);
-          return { ...prev, [threadId]: { ...cur, doneAt } };
-        }
-        if (!f.text.trim()) return prev;
-        return { ...prev, [threadId]: { taskId: f.task_id, text: f.text, doneAt: null } };
-      });
-    };
-    window.addEventListener(ASSISTANT_PARTIAL_EVENT, onPartial);
-    return () => window.removeEventListener(ASSISTANT_PARTIAL_EVENT, onPartial);
-  }, []);
-  const [pendingMsg, setPendingMsg] = useState<PendingMessage | null>(null);
+  // Messages on their way. The composer stays usable while a turn runs: a second
+  // message is steered into the running turn by the daemon.
+  const [pending, setPending] = useState<PendingMessage[]>([]);
+  const sending = pending.length > 0;
+  const stepsByTask = useTurnSteps();
+  const turns = useLiveTurns();
   const [error, setError] = useState<string | null>(null);
   const [decidingApprovalId, setDecidingApprovalId] = useState<string | null>(null);
   const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
   // Why the last message got no answer. Kept apart from `error`, which every
   // live refresh clears.
   const [turnNotice, setTurnNotice] = useState<{
-    kind: 'error' | 'setup' | 'parked';
+    kind: 'error' | 'setup';
     text: string;
   } | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [showControls, setShowControls] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
@@ -201,7 +143,9 @@ export function ThreadsView({
     return () => window.clearInterval(id);
   }, []);
 
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const { scrollRef, contentRef, away, toBottom } = useStickToBottom(activeId);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeIdRef = useRef<string | null>(activeId);
   activeIdRef.current = activeId;
@@ -246,10 +190,6 @@ export function ThreadsView({
         setActiveThread(r.thread);
         setMessages(r.messages);
         setError(null);
-        // The parked turn resumed and answered: its notice is over.
-        if (r.messages.at(-1)?.role === 'assistant') {
-          setTurnNotice((n) => (n?.kind === 'parked' ? null : n));
-        }
       })
       .catch((err) => {
         if (!alive || activeIdRef.current !== requestedId) return;
@@ -292,13 +232,16 @@ export function ThreadsView({
     }
   };
 
+  // Set while a long message is being shortened or its conversation created: a second
+  // Enter must not send it twice, nor open a second conversation.
+  const preparingRef = useRef(false);
   const sendText = async (rawText: string) => {
     let text = rawText.trim();
-    if (!text) return;
+    if (!text || preparingRef.current) return;
+    preparingRef.current = true;
     const originatingId = activeId;
     const matchedThread =
       activeThread && activeThread.thread_id === originatingId ? activeThread : null;
-    setInflight((n) => n + 1);
     setError(null);
     setTurnNotice(null);
     setUndoDraft(null);
@@ -317,38 +260,60 @@ export function ThreadsView({
         // Fail-open to original text only if optimizer itself is unavailable; DLP blocks surface clearly.
       }
     }
+    if (originatingId) preparingRef.current = false;
 
     // Anything typed while the message was being optimized stays.
     setDraft((typed) => (typed.trim() === rawText.trim() ? '' : typed));
-    setPendingMsg({
-      tempId: `tmp-${Date.now()}`,
-      threadId: originatingId,
-      content: text,
-      createdAt: Math.floor(Date.now() / 1000),
-    });
+    let entry = newPending(
+      originatingId,
+      text,
+      activeIdRef.current === originatingId ? messagesRef.current : [],
+      watchMode === null,
+    );
+    setPending((list) => [...list, entry]);
+    toBottom('smooth');
 
     let targetThreadId = originatingId;
+    let delivered = false;
+    let onScreen = true;
     try {
       if (!targetThreadId) {
         const title = text.length > 42 ? `${text.slice(0, 42)}…` : text;
-        targetThreadId = await onCreateThread(title);
-        setPendingMsg((prev) => (prev ? { ...prev, threadId: targetThreadId } : null));
+        targetThreadId = await onCreateThread(title).finally(() => {
+          preparingRef.current = false;
+        });
+        entry = { ...entry, threadId: targetThreadId };
+        setPending((list) => list.map((p) => (p.tempId === entry.tempId ? entry : p)));
       }
       const shouldMirror = matchedThread?.channel === 'whatsapp' && mirrorWhatsapp;
       const res = await api.sendMessage(targetThreadId, text, role, shouldMirror);
+      delivered = true;
       if (activeIdRef.current === targetThreadId) {
         setLastCacheTokens(res.usage?.cache_read_tokens ?? null);
         const r = await api.threadMessages(targetThreadId);
         if (activeIdRef.current === targetThreadId) {
           setActiveThread(r.thread);
           setMessages(r.messages);
-          if (res.suspended_resume_at) setTurnNotice({ kind: 'parked', text: res.reply });
         }
       }
       onThreadChanged();
     } catch (err) {
+      // The connection can drop while the turn goes on (sleep, network change). When
+      // the message is already saved there is nothing to send again.
+      const lostConnection = !delivered && !(err instanceof ApiError) && targetThreadId !== null;
+      const latest =
+        lostConnection && targetThreadId ? await api.threadMessages(targetThreadId).catch(() => null) : null;
+      const running = delivered || (latest !== null && wasSaved(entry, latest.messages));
       // A first message creates its thread, so the open one is the target by now.
-      if (activeIdRef.current === targetThreadId || activeIdRef.current === originatingId) {
+      if (running) {
+        if (latest && activeIdRef.current === targetThreadId) {
+          setActiveThread(latest.thread);
+          setMessages(latest.messages);
+        }
+        // Not read back yet: the bubble stays until the saved copy arrives.
+        onScreen = latest !== null;
+        onThreadChanged();
+      } else if (activeIdRef.current === targetThreadId || activeIdRef.current === originatingId) {
         setTurnNotice({
           kind: err instanceof ApiError && err.status === 424 ? 'setup' : 'error',
           text: err instanceof Error ? err.message : String(err),
@@ -357,8 +322,7 @@ export function ThreadsView({
         setDraft((typed) => (typed.trim() ? `${text}\n\n${typed}` : text));
       }
     } finally {
-      setPendingMsg(null);
-      setInflight((n) => Math.max(0, n - 1));
+      if (onScreen) setPending((list) => list.filter((p) => p.tempId !== entry.tempId));
     }
   };
 
@@ -415,20 +379,15 @@ export function ThreadsView({
 
   const visibleThread =
     activeThread && activeThread.thread_id === activeId ? activeThread : null;
-  const visiblePending =
-    pendingMsg && pendingMsg.threadId === activeId ? pendingMsg : null;
+  const unsaved = unsavedMessages(pending, messages, activeId);
+  /** Oldest message of this conversation still waiting for its answer. */
+  const waiting = pending.find((p) => p.threadId === activeId) ?? null;
   const isWhatsApp = visibleThread?.channel === 'whatsapp';
 
   const messageTaskIds = new Set(
     messages.map((m) => m.task_id).filter((id): id is string => Boolean(id)),
   );
-  // A finished live bubble gives way to the persisted reply of the same task.
-  const liveEntry = activeId ? liveByThread[activeId] ?? null : null;
-  // Even if the `done` frame was lost (SSE lag), the persisted reply wins.
-  const liveReplied =
-    liveEntry !== null &&
-    messages.some((m) => m.task_id === liveEntry.taskId && m.role === 'assistant');
-  const liveReply = liveEntry && !liveReplied ? liveEntry : null;
+  const liveTurn = liveTurnFor(turns, activeId, messages);
   const threadApprovals = activeId
     ? approvals.filter((a) => a.thread_id === activeId || messageTaskIds.has(a.task_id))
     : [];
@@ -438,44 +397,65 @@ export function ThreadsView({
 
   // Vigília panel: approvals first, then the running turn (optimistic send or a resumed task).
   const watchTask = runningThreadTasks[0] ?? null;
-  const watchStartSec = visiblePending?.createdAt ?? watchTask?.created_at ?? null;
-  // A known running task of this thread wins. During an optimistic send the task id is not
-  // known yet: adopt the one new task whose first step came after the send; if two tasks
+  const watchStartSec = waiting?.createdAt ?? watchTask?.created_at ?? null;
+  // A known running task of this thread wins. Until its message is saved the task id is
+  // unknown: adopt the one new task whose first step came after the send; if two tasks
   // started meanwhile (another thread, WhatsApp), show none rather than the wrong one.
   const watchSteps = (() => {
     if (watchTask) return stepsByTask[watchTask.task_id] ?? [];
-    if (!visiblePending) return [];
-    const sentMs = visiblePending.createdAt * 1000 - 1000;
+    if (!waiting) return [];
+    const ownTask = messages.filter((m) => m.role === 'user').at(-1)?.task_id;
+    if (unsaved.length === 0 && ownTask) return stepsByTask[ownTask] ?? [];
+    const sentMs = waiting.createdAt * 1000 - 1000;
     const candidates = Object.entries(stepsByTask).filter(
       ([id, steps]) => !messageTaskIds.has(id) && (steps[0]?.at_ms ?? 0) >= sentMs,
     );
     return candidates.length === 1 ? candidates[0][1] : [];
   })();
-  const watchMode: 'approval' | 'running' | null =
-    threadApprovals.length > 0 ? 'approval' : visiblePending || watchTask ? 'running' : null;
+  /** Turn held until an assistant is free again. */
+  const parkedTask = tasks.find((t) => t.status === 'SUSPENDED_QUOTA' && messageTaskIds.has(t.task_id)) ?? null;
+  const watchMode: 'approval' | 'running' | 'parked' | null =
+    threadApprovals.length > 0 ? 'approval' : waiting || watchTask ? 'running' : parkedTask ? 'parked' : null;
+  const lastStep = watchSteps.at(-1);
+  const isWriting =
+    liveTurn?.phase === 'writing' && Boolean(liveTurn.text) && liveTurn.textAt >= (lastStep?.at_ms ?? 0);
+  const watchStage = isWriting ? 'responding' : lastStep ? 'tool' : 'thinking';
+  const watchState =
+    watchMode === 'approval'
+      ? 'approval'
+      : watchMode === 'parked'
+        ? 'quota'
+        : isWriting
+          ? 'writing'
+          : eyeStateFor(watchStage, watchSteps.length > 0);
+  const showWelcome =
+    messages.length === 0 && !waiting && !liveTurn && threadApprovals.length === 0 && !loadingMsgs;
 
   const approvalCards =
     threadApprovals.length > 0 ? (
       <div className="mt-1 space-y-4">
         {threadApprovals.map((a) => {
           const busy = decidingApprovalId === a.approval_id;
+          const { what, where } = approvalParts(a.action_summary);
+          const reason = approvalReason(a.risk_reason);
           return (
             <div key={a.approval_id}>
               <div className="flex flex-wrap items-center gap-2 text-[14px] lb-text">
-                <span>
-                  {t('wantsToUse')} <code className="font-mono text-[13px]">{a.tool_name}</code>
+                <span className="font-medium" title={a.tool_name}>
+                  {friendlyToolLabel(a.tool_name)}
+                  {where && <span className="font-normal lb-text-muted"> {where}</span>}
                 </span>
                 {a.short_code && (
                   <span className="ml-auto font-mono text-2xs lb-text-dim">#{a.short_code}</span>
                 )}
               </div>
-              <pre className="lb-watch-cmd">{a.action_summary}</pre>
-              {a.risk_reason && <p className="lb-watch-risk">{a.risk_reason}</p>}
+              <pre className="lb-watch-cmd">{what}</pre>
+              {reason && <p className="lb-watch-risk">{reason}</p>}
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleApprovalDecision(a.approval_id, 'APPROVED', false)}
+                  onClick={() => void handleApprovalDecision(a.approval_id, a.tool_name, 'APPROVED', false)}
                   className="lb-watch-yes"
                 >
                   {tc('approve')}
@@ -484,7 +464,7 @@ export function ThreadsView({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleApprovalDecision(a.approval_id, 'APPROVED', true)}
+                    onClick={() => void handleApprovalDecision(a.approval_id, a.tool_name, 'APPROVED', true)}
                     className="lb-watch-btn"
                     title={t('approvePlus30Title')}
                   >
@@ -494,7 +474,7 @@ export function ThreadsView({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleApprovalDecision(a.approval_id, 'REJECTED', false)}
+                  onClick={() => void handleApprovalDecision(a.approval_id, a.tool_name, 'REJECTED', false)}
                   className="lb-watch-btn"
                 >
                   {tc('reject')}
@@ -511,13 +491,21 @@ export function ThreadsView({
       </div>
     ) : null;
 
-  // Auto-scroll to latest message, approval card, or live status indicator
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, pendingMsg, sending, threadApprovals.length, runningThreadTasks.length, liveReply?.text.length]);
+  const cancelParked = async (taskId: string) => {
+    setCancellingId(taskId);
+    try {
+      await api.cancelTask(taskId);
+      onThreadChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancellingId(null);
+    }
+  };
 
   const handleApprovalDecision = async (
     approvalId: string,
+    toolName: string,
     decision: 'APPROVED' | 'REJECTED',
     grantSession = false,
   ) => {
@@ -526,17 +514,12 @@ export function ThreadsView({
     setError(null);
     try {
       const res = await api.decideApproval(approvalId, decision, grantSession);
-      if (res.message) {
-        setApprovalNotice(res.message);
-      } else {
-        setApprovalNotice(
-          decision === 'APPROVED'
-            ? grantSession
-              ? t('approvedGranted')
-              : t('approvedResuming')
-            : t('approvalRejected'),
-        );
-      }
+      setApprovalNotice(
+        decision === 'REJECTED'
+          ? t('approvalRejected')
+          : (approvalOutcome(res.message, toolName) ??
+              (grantSession ? t('approvedGranted') : t('approvedResuming'))),
+      );
       onThreadChanged();
       if (activeId) {
         const r = await api.threadMessages(activeId);
@@ -574,7 +557,7 @@ export function ThreadsView({
               <button
                 type="button"
                 onClick={onOpenApprovals}
-                className="lb-badge-warn inline-flex min-h-[34px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-full border px-3 py-1"
+                className="lb-badge-warn lb-plain inline-flex min-h-[34px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-1 underline-offset-4 hover:underline"
               >
                 <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
                 <span>
@@ -586,7 +569,7 @@ export function ThreadsView({
               <button
                 type="button"
                 onClick={onOpenHealth}
-                className="lb-badge-err inline-flex min-h-[34px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-full border px-3 py-1"
+                className="lb-badge-err lb-plain inline-flex min-h-[34px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-1 underline-offset-4 hover:underline"
               >
                 <HeartPulse aria-hidden="true" className="h-3.5 w-3.5" />
                 <span>
@@ -609,7 +592,7 @@ export function ThreadsView({
               </span>
             )}
             {visibleThread.summary && (
-              <span className="hidden rounded-md bg-[var(--lb-surface-hi)] px-1.5 py-0.5 font-mono text-2xs text-[var(--lb-text-dim)] sm:inline">
+              <span className="hidden font-mono text-2xs text-[var(--lb-text-dim)] sm:inline">
                 {t('summaryActive')}
               </span>
             )}
@@ -748,21 +731,17 @@ export function ThreadsView({
       )}
 
       {/* Main Message Stream */}
-      <div className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
-        <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
-          {loadingMsgs && messages.length === 0 ? (
+      <div ref={scrollRef} className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
+        <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
+          {loadingMsgs && messages.length === 0 && !waiting && !liveTurn ? (
             <div className="space-y-4 py-8">
               <div className="neu-card ml-auto h-14 w-2/3 animate-pulse rounded-2xl" />
               <div className="neu-well h-28 w-5/6 animate-pulse rounded-2xl" />
             </div>
-          ) : messages.length === 0 && !visiblePending && threadApprovals.length === 0 ? (
+          ) : showWelcome ? (
             /* Hero Empty State — theONEBOT Voxel Mascot in Companion, 3D ring in Dev */
-            <div className="my-auto flex flex-col items-center justify-center py-8 text-center sm:py-14">
-              {isSimple ? (
-                <CompanionMascot variant="hero" state={ringState} onClick={onOpenLearnings} />
-              ) : (
-                <RingEye state={ringState} size={132} />
-              )}
+            <div data-welcome className="my-auto flex flex-col items-center justify-center py-8 text-center sm:py-14">
+              <MascotHub size={132} side="below" />
 
               <h2 translate="no" className="lb-gold-glow mt-5 text-2xl font-bold tracking-tight sm:text-3xl">
                 {isSimple ? 'theONEBOT' : 'theONEBOT'}
@@ -851,7 +830,8 @@ export function ThreadsView({
                         />
                         <div className="min-w-0 flex-1">
                           <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
-                            {m.content}
+                            {/* The icon beside it already says it is a warning. */}
+                            {m.content.replace(/^(?:❌|⚠️?)\s*/u, '')}
                           </p>
                           <div className="mt-1 font-mono text-2xs lb-text-dim tabular-nums">
                             {fmtTime(m.created_at)}
@@ -887,7 +867,7 @@ export function ThreadsView({
                               {isSimple ? 'theONEBOT' : 'theONEBOT'}
                             </span>
                             {!isSimple && m.slot_id && (
-                              <span className="neu-well inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-2xs">
+                              <span className="inline-flex items-center gap-1 font-mono text-2xs">
                                 <Sparkles className="h-2.5 w-2.5 lb-text-accent" />
                                 {m.slot_id}
                               </span>
@@ -930,6 +910,13 @@ export function ThreadsView({
                         </>
                       ) : (
                         <div className="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-3.5 py-3 sm:px-4">
+                          {m.task_id && (
+                            <TurnTrail
+                              steps={stepsByTask[m.task_id] ?? []}
+                              notes={turns[m.task_id]?.notes ?? []}
+                              open={Boolean(turns[m.task_id])}
+                            />
+                          )}
                           {m.content.trim() ? (
                             <MarkdownMessage content={m.content} />
                           ) : (
@@ -944,39 +931,36 @@ export function ThreadsView({
                 );
               })}
 
-              {/* Optimistic User Message + pulsing ring Thinking State */}
-              {visiblePending && (
-                <>
-                  <article className="flex justify-end">
-                    <div className="neu-card max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
-                      <p className="whitespace-pre-wrap text-[14.5px] leading-relaxed text-[var(--lb-text)] break-words">
-                        {visiblePending.content}
-                      </p>
-                    </div>
-                  </article>
-
-                </>
-              )}
-
-              {/* Live reply of the running turn (internal agent loop) */}
-              {liveReply?.text.trim() && (
-                <article className="flex w-full min-w-0 justify-start gap-2.5 sm:gap-3" aria-live="polite" aria-busy={liveReply.doneAt === null}>
-                  <div className="neu-well mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl">
-                    <RingEmblem className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    <div className="neu-card min-w-0 max-w-full overflow-hidden px-3.5 py-3 sm:px-4">
-                      <MarkdownMessage content={liveReply.text} />
-                    </div>
+              {/* On its way: gone as soon as the saved copy is in the list above */}
+              {unsaved.map((p) => (
+                <article key={p.tempId} className="flex justify-end">
+                  <div className="neu-card max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
+                    <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14.5px] leading-relaxed">
+                      {p.content}
+                    </p>
                   </div>
                 </article>
+              ))}
+
+              {liveTurn && (
+                <LiveReply
+                  key={liveTurn.taskId}
+                  turn={liveTurn}
+                  steps={stepsByTask[liveTurn.taskId]}
+                  avatar={
+                    <div className="neu-well mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl">
+                      <RingEmblem className="h-5 w-5" />
+                    </div>
+                  }
+                  bodyClassName="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-3.5 py-3 sm:px-4"
+                />
               )}
 
               {/* Inline Approval Feedback */}
               {approvalNotice && (
                 <div
                   role="status"
-                  className="neu-panel flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 px-3.5 py-2.5 font-mono text-xs text-emerald-200"
+                  className="flex items-center justify-between gap-2 border-l-2 border-emerald-500/60 py-1 pl-3 text-[13px] lb-text-muted"
                 >
                   <span className="min-w-0 break-words">{approvalNotice}</span>
                   <button
@@ -989,13 +973,11 @@ export function ThreadsView({
                   </button>
                 </div>
               )}
-
-
-              <div ref={bottomRef} />
             </div>
           )}
         </div>
       </div>
+      <ToNewest show={away} onClick={() => toBottom('smooth')} />
 
       {/* Floating Theme-Adaptive Composer with Token Saver (LCC 0-token) & KV-Cache Indicator */}
       <div className="w-full shrink-0 px-3 pt-2 pb-2.5 sm:px-6 sm:pb-3">
@@ -1015,7 +997,12 @@ export function ThreadsView({
                   : 'border-amber-500/35 bg-amber-950/50 text-amber-100'
               }`}
             >
-              <span className="min-w-0 flex-1 basis-56 break-words">{turnNotice.text}</span>
+              <span className="min-w-0 flex-1 basis-56 break-words">
+                {turnNotice.kind === 'error' && <span className="block text-[13px]">{t('turnFailed')}</span>}
+                <span className={turnNotice.kind === 'error' ? 'mt-0.5 block opacity-70' : undefined}>
+                  {turnNotice.text}
+                </span>
+              </span>
               {turnNotice.kind === 'setup' && onOpenSetup && (
                 <button
                   type="button"
@@ -1066,19 +1053,27 @@ export function ThreadsView({
           <div className={watchMode ? 'lb-watch-panel' : undefined}>
             {watchMode && (
                 <AgentWatch
-                  state={watchMode === 'approval' ? 'approval' : watchSteps.length > 0 ? 'acting' : 'thinking'}
+                  state={watchState}
+                  face={<MascotHub size={60} side="above" face={<MascotBody state={watchState} size={60} />} />}
                   headline={
                     watchMode === 'approval'
                       ? t('needYourOk')
-                      : headlineFor(watchSteps.length > 0 ? 'tool' : 'thinking', watchSteps[watchSteps.length - 1])
+                      : watchMode === 'parked'
+                        ? t('parkedTitle')
+                        : headlineFor(watchStage, lastStep)
                   }
                   startedAtSec={watchMode === 'running' ? watchStartSec ?? undefined : undefined}
+                  resumeAtSec={watchMode === 'parked' ? parkedTask?.resume_at ?? undefined : undefined}
+                  onStop={watchMode === 'parked' && parkedTask ? () => void cancelParked(parkedTask.task_id) : undefined}
+                  stopping={cancellingId !== null && cancellingId === parkedTask?.task_id}
                   subline={
                     watchMode === 'approval'
                       ? threadApprovals.length === 1
                         ? t('oneCommandWaiting')
                         : t('manyRequestsWaiting', { n: threadApprovals.length })
-                      : `theONEBOT${watchSteps.length > 0 ? ` · ${t('stepCount', { n: watchSteps.length })}` : ''}`
+                      : watchMode === 'parked'
+                        ? t('parkedLine')
+                        : `theONEBOT${watchSteps.length > 0 ? ` · ${t('stepCount', { n: watchSteps.length })}` : ''}`
                   }
                   steps={watchMode === 'running' ? watchSteps : []}
                 >
@@ -1086,6 +1081,9 @@ export function ThreadsView({
                 </AgentWatch>
             )}
           <form onSubmit={handleSubmit} className={watchMode ? 'px-2 pb-2 pt-2.5 sm:px-2.5' : 'neu-composer p-2 sm:p-2.5'}>
+            {!watchMode && !showWelcome && <MascotLine here={activeId} />}
+            <div className="flex items-start gap-1">
+            {!watchMode && !showWelcome && <MascotHub size={44} side="above" />}
             <textarea
               ref={textareaRef}
               rows={1}
@@ -1104,6 +1102,7 @@ export function ThreadsView({
               }
               className="max-h-40 w-full resize-none overflow-y-hidden bg-transparent px-2.5 py-2 text-[16px] leading-relaxed focus:outline-none sm:text-[14.5px]"
             />
+            </div>
 
             <div className="mt-1 flex items-center justify-between gap-2 px-1.5 pt-1">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1135,7 +1134,7 @@ export function ThreadsView({
                 {!isSimple && draft.trim().length > 0 && (
                   <span
                     title={t('tokenEstimateTitle')}
-                    className="neu-well px-2 py-1 font-mono text-2xs lb-text-muted tabular-nums"
+                    className="font-mono text-2xs lb-text-muted tabular-nums"
                   >
                     ~{Math.ceil(draft.length / 4)} tok
                   </span>
@@ -1149,7 +1148,7 @@ export function ThreadsView({
                     return (
                       <span
                         title={t('kvWarmTitle', { slot: lastAsst.slot_id, sec: rem })}
-                        className="neu-well hidden items-center gap-1 px-2 py-1 font-mono text-2xs text-emerald-400 tabular-nums sm:inline-flex"
+                        className="hidden items-center gap-1 font-mono text-2xs text-emerald-400 tabular-nums sm:inline-flex"
                       >
                         <Zap className="h-3 w-3" />
                         KV {Math.ceil(rem / 60)}m · {lastAsst.slot_id}

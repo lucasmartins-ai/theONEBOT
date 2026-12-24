@@ -1,5 +1,5 @@
-# Created by the theONEBOT desktop app on first run. Edit freely: the app never overwrites it.
-# The app opens the dashboard on this port; change it if 4747 is taken.
+# Created by the theONEBOT desktop app on first run. Edit freely: the app only ever changes
+# the port below, to the next free one, when another program already uses it.
 
 [network]
 bind_addr = "127.0.0.1:4747"

@@ -8,7 +8,6 @@ import {
   FileText,
   Film,
   Heart,
-  Lightbulb,
   Loader2,
   MessageSquare,
   RefreshCw,
@@ -16,8 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, type CompanionIdea } from '../api/client';
-import { CompanionMascot } from '../components/CompanionMascot';
-import type { RingState } from '../components/RingEmblem';
+import { MascotBody } from '../components/CompanionMascot';
 import { useT } from '../i18n';
 import { pulseMsg, type PulseProblem } from '../i18n/messages/pulse';
 import { common } from '../i18n/messages/common';
@@ -26,14 +24,12 @@ import { ideasMsg, type IdeasKey } from '../i18n/messages/ideas';
 interface IdeasViewProps {
   ideas: CompanionIdea[];
   pulsing: boolean;
-  ringState?: RingState;
   onPulseNow: () => Promise<void>;
   signalsConfigured: boolean;
   pulseProblem: PulseProblem | null;
   onRefresh: () => void;
   onOpenThread: (threadId: string) => void;
   onOpenLibrary: (libraryId: string) => void;
-  onOpenLearnings?: () => void;
 }
 
 const CATEGORY_META: Record<
@@ -75,14 +71,12 @@ const CATEGORY_META: Record<
 export function IdeasView({
   ideas,
   pulsing,
-  ringState = 'idle',
   onPulseNow,
   signalsConfigured,
   pulseProblem,
   onRefresh,
   onOpenThread,
   onOpenLibrary,
-  onOpenLearnings,
 }: IdeasViewProps) {
   const t = useT(ideasMsg);
   const c = useT(common);
@@ -139,8 +133,6 @@ export function IdeasView({
   return (
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-5">
-        <CompanionMascot variant="medallion" state={ringState} onClick={onOpenLearnings} />
-
         <div className="flex items-start justify-between gap-3 px-0.5">
           <div>
             <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navIdeas')}</h2>
@@ -177,9 +169,7 @@ export function IdeasView({
 
         {grouped.length === 0 ? (
           <section className="neu-panel lb-animate-in flex flex-col items-center px-5 py-12 text-center">
-            <div className="neu-well flex h-12 w-12 items-center justify-center rounded-2xl">
-              <Lightbulb className="h-6 w-6 lb-text-accent" />
-            </div>
+            <MascotBody state={pulsing ? 'thinking' : 'idle'} size={96} />
             <h3 className="mt-4 text-base font-semibold">{t('emptyTitle')}</h3>
             <p className="mt-1.5 max-w-sm text-sm leading-relaxed lb-text-muted">
               {t(signalsConfigured ? 'emptyBody' : 'emptyBodyNoSignals')}
@@ -189,9 +179,9 @@ export function IdeasView({
               type="button"
               disabled={pulsing}
               onClick={() => void onPulseNow()}
-              className="lb-cta-ivory mt-5 inline-flex min-h-[46px] items-center gap-2 px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
+              className="neu-btn-gold mt-5 inline-flex min-h-[46px] items-center gap-2 px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
             >
-              <Sparkles className="lb-cta-icon h-4 w-4" />
+              <Sparkles className="h-4 w-4" />
               <span>{pulsing ? t('searchingSignals') : t('findIdeas')}</span>
             </button>
             )}
@@ -228,13 +218,13 @@ export function IdeasView({
                                   {idea.title}
                                 </h4>
                                 {isPreparing && (
-                                  <span className="lb-badge-warn inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium">
+                                  <span className="lb-tag lb-badge-warn">
                                     <Loader2 className="h-3 w-3 animate-spin" />
                                     <span>{t('preparing')}</span>
                                   </span>
                                 )}
                                 {isReady && (
-                                  <span className="lb-badge-ok inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium">
+                                  <span className="lb-tag lb-badge-ok">
                                     <CheckCircle2 className="h-3 w-3" />
                                     <span>{t('readyInLibrary')}</span>
                                   </span>
@@ -254,9 +244,9 @@ export function IdeasView({
                                   <button
                                     type="button"
                                     onClick={() => onOpenLibrary(idea.library_item_id!)}
-                                    className="lb-cta-ivory inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold"
+                                    className="neu-btn-gold inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold"
                                   >
-                                    <FileText className="lb-cta-icon h-3.5 w-3.5" />
+                                    <FileText className="h-3.5 w-3.5" />
                                     <span>{t('viewInLibrary')}</span>
                                   </button>
                                 ) : (
@@ -264,12 +254,12 @@ export function IdeasView({
                                     type="button"
                                     disabled={busy || isPreparing}
                                     onClick={() => void act(idea, 'prepare')}
-                                    className="lb-cta-ivory inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold disabled:opacity-55"
+                                    className="neu-btn-gold inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold disabled:opacity-55"
                                   >
                                     {isPreparing ? (
                                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                                     ) : (
-                                      <Sparkles className="lb-cta-icon h-3.5 w-3.5" />
+                                      <Sparkles className="h-3.5 w-3.5" />
                                     )}
                                     <span>{isPreparing ? t('preparing') : t('prepare')}</span>
                                   </button>

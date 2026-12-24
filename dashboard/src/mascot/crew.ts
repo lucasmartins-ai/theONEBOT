@@ -1,13 +1,10 @@
 /**
  * The crew: the signet ring mascot and six original fantasy archetypes
- * (halfling, wizard, orc, elf, ranger, cave creature), drawn as pixel art by
- * ./pixel.ts. Every input is a typed enum or a clamped number, so the markup never
- * carries user text.
+ * (halfling, wizard, orc, elf, ranger, goblin). Their pictures live in ./fellows.
  */
 import { translate } from '../i18n';
 import { mascotMsg, type MascotKey } from '../i18n/messages/mascot';
 import type { ForgeState } from './forge/model';
-import { pixelGrid, pxSprite, pxSvg } from './pixel';
 
 export type Mood = 'idle' | 'thinking' | 'working' | 'waiting' | 'done' | 'tired' | 'error' | 'asleep';
 export type Archetype = 'pip' | 'sage' | 'grak' | 'wren' | 'rook' | 'nib';
@@ -20,7 +17,7 @@ export const ARCHETYPE_INFO: Record<Archetype, { name: string; hue: number }> = 
   sage: { name: 'Sage', hue: 228 },
   grak: { name: 'Grak', hue: 8 },
   wren: { name: 'Wren', hue: 160 },
-  rook: { name: 'Rook', hue: 30 },
+  rook: { name: 'Rook', hue: 95 },
   nib: { name: 'Nib', hue: 270 },
 };
 
@@ -89,24 +86,4 @@ export const cleanHue = (h: unknown): number => {
 };
 
 /** Below this size the figure is cropped to a head portrait. */
-export const PORTRAIT_MAX = 40;
-
-export interface PixelArt {
-  /** SVG body for `viewBox`. */
-  html: string;
-  viewBox: string;
-  /** CSS px per sprite pixel (whole number), for motion that moves by one sprite pixel. */
-  scale: number;
-  /** Whole CSS px the SVG is drawn at; use it for width and height so the viewBox maps 1:1. */
-  size: number;
-}
-
-function frame(size: number, body: (n: number) => string): PixelArt {
-  const { s, n, k, pad } = pixelGrid(size);
-  return { html: body(n), viewBox: `${-pad / k} ${-pad / k} ${s / k} ${s / k}`, scale: k, size: s };
-}
-
-/** An archetype drawn for a box of `size` CSS px, at a whole-number pixel scale. */
-export function archetypeArt(a: Archetype, hue: number, mood: Mood, size: number): PixelArt {
-  return frame(size, (n) => pxSvg(pxSprite(a, cleanHue(hue), mood, n, size <= PORTRAIT_MAX)));
-}
+export const PORTRAIT_MAX = 56;

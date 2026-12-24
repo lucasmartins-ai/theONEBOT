@@ -249,7 +249,7 @@ export default function ThemeStudioView() {
                   >
                     theONEBOT Studio
                   </h2>
-                  <span className="neu-active px-2.5 py-0.5 font-mono text-2xs uppercase tracking-[0.14em]">
+                  <span className="text-xs lb-text-dim">
                     {config.surface}
                     {config.overlay !== 'none' ? ` + ${config.overlay}` : ''}
                   </span>
@@ -413,9 +413,9 @@ export default function ThemeStudioView() {
                     selected ? 'neu-active' : 'neu-btn'
                   }`}
                 >
-                  <div className="flex w-full items-center justify-between gap-2">
+                  <div className="flex w-full flex-wrap items-baseline justify-between gap-x-2">
                     <span className="text-sm font-semibold">{card.title}</span>
-                    <span className="neu-well px-2 py-0.5 font-mono text-2xs uppercase tracking-wider lb-text-accent">
+                    <span className="text-2xs lb-text-accent">
                       {card.tagKey ? t(card.tagKey) : card.tag}
                     </span>
                   </div>
@@ -815,7 +815,7 @@ export default function ThemeStudioView() {
                 ['sharp', 'Sharp'],
                 ['balanced', t('radiusBalanced')],
                 ['rounded', t('radiusRounded')],
-                ['pill', 'Liquid Pill'],
+                ['pill', 'Extra soft'],
               ]}
               onChange={(v) => updateConfig({ radiusScale: v })}
             />

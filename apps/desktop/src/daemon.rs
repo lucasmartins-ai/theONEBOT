@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -14,6 +14,8 @@ const DEFAULT_BIND: &str = "127.0.0.1:4747";
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(12);
+/// A daemon whose app was force quit drains for up to 12 s before it frees the port.
+const PREVIOUS_EXIT: Duration = Duration::from_secs(15);
 /// A slow or stuck shell profile must not keep the app from opening.
 #[cfg(unix)]
 const SHELL_PATH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,16 +70,18 @@ pub fn seed_home(home: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Reads `[network] bind_addr` with the daemon's lookup order (local, plain,
-/// example) and refuses anything that is not loopback.
-pub fn bind_addr(home: &Path) -> Result<SocketAddr, String> {
-    let config = home.join("config");
-    let mut raw = DEFAULT_BIND.to_owned();
-    if let Some(p) = ["local.toml", "toml", "example.toml"]
+/// The policies file in effect, in the daemon's lookup order: local, plain, example.
+fn policies_path(home: &Path) -> Option<PathBuf> {
+    ["local.toml", "toml", "example.toml"]
         .iter()
-        .map(|ext| config.join(format!("policies.{ext}")))
+        .map(|ext| home.join("config").join(format!("policies.{ext}")))
         .find(|p| p.is_file())
-    {
+}
+
+/// Reads `[network] bind_addr` and refuses anything that is not loopback.
+pub fn bind_addr(home: &Path) -> Result<SocketAddr, String> {
+    let mut raw = DEFAULT_BIND.to_owned();
+    if let Some(p) = policies_path(home) {
         let text = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         let table: toml::Table =
             toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -123,8 +127,118 @@ pub fn sidecar_path() -> Result<PathBuf, String> {
     }
 }
 
-pub fn port_in_use(addr: SocketAddr) -> bool {
+/// The address to start the daemon on. When another program holds the port, the next
+/// free one is written to the `policies.toml` this app created, so the daemon reads it
+/// and the address stays the same on later launches.
+pub fn claim_addr(home: &Path) -> Result<SocketAddr, String> {
+    let addr = bind_addr(home)?;
+    let deadline = Instant::now() + PREVIOUS_EXIT;
+    while port_busy(addr) {
+        let Some(pid) = previous_daemon(home, addr) else {
+            return move_port(home, addr).map_err(|why| {
+                let file = policies_path(home).unwrap_or_else(|| home.join("config"));
+                format!(
+                    "Port {} is already in use, and {why}. Close the program that uses it, or \
+                     change bind_addr in {}",
+                    addr.port(),
+                    file.display()
+                )
+            });
+        };
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "The previous theONEBOT daemon (process {pid}) still holds port {}. Stop it, \
+                 then open theONEBOT again",
+                addr.port()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(addr)
+}
+
+/// Something answers, or the system refuses the port to us (Windows reserves ranges).
+/// Any other bind error is left for the daemon to report. Both checks are needed: macOS
+/// lets us bind 127.0.0.1 next to a program that listens on every address.
+fn port_busy(addr: SocketAddr) -> bool {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    TcpListener::bind(addr).is_err_and(|e| matches!(e.kind(), AddrInUse | PermissionDenied))
+        || answers(addr)
+}
+
+fn answers(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+/// Process id of this home's last daemon, when it still runs on `addr`.
+#[cfg(unix)]
+fn previous_daemon(home: &Path, addr: SocketAddr) -> Option<i32> {
+    let text = fs::read_to_string(ready_file(home)).ok()?;
+    let (pid, at) = text.split_once(' ')?;
+    let pid = pid.parse::<i32>().ok().filter(|p| *p > 1 && at == addr.to_string())?;
+    // SAFETY: signal 0 only asks whether the process exists and is ours.
+    (unsafe { libc::kill(pid, 0) } == 0).then_some(pid)
+}
+
+/// The job object ends the daemon together with the app.
+#[cfg(not(unix))]
+fn previous_daemon(_home: &Path, _addr: SocketAddr) -> Option<i32> {
+    None
+}
+
+/// Rewrites only the port in our own `policies.toml`. The error completes the sentence
+/// "Port N is already in use, and ...".
+fn move_port(home: &Path, from: SocketAddr) -> Result<SocketAddr, String> {
+    let path = policies_path(home)
+        .filter(|p| p.ends_with("policies.toml"))
+        .ok_or("this app does not change a config file it did not create")?;
+    let unreadable = |e: std::io::Error| format!("{} cannot be changed ({e})", path.display());
+    // A link stays a link: the file it points to is the one replaced.
+    let path = fs::canonicalize(&path).map_err(unreadable)?;
+    let text = fs::read_to_string(&path).map_err(unreadable)?;
+    let mut table: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
+    let network = table.get_mut("network").and_then(|n| n.as_table_mut());
+    let network = network.ok_or("the config file has no [network] section")?;
+    if phone_access(home) || network.keys().any(|k| k.starts_with("tailscale_")) {
+        return Err("your phone access points to it, so the app did not switch ports".to_owned());
+    }
+    let to = free_addr_after(from).ok_or("no other port is free")?;
+    let old = network.insert("bind_addr".to_owned(), to.to_string().into());
+    let old = old.as_ref().and_then(|v| v.as_str()).ok_or("the config file has no bind_addr")?;
+    let moved: String = text
+        .split_inclusive('\n')
+        .map(|line| match line.trim_start().starts_with("bind_addr") {
+            true => line.replacen(old, &to.to_string(), 1),
+            false => line.to_owned(),
+        })
+        .collect();
+    // The new text must read as the old config with another port, and nothing else.
+    if toml::from_str::<toml::Table>(&moved).ok() != Some(table) {
+        return Err("its line in the config file could not be changed safely".to_owned());
+    }
+    let tmp = path.with_extension("toml.tmp");
+    fs::write(&tmp, moved)
+        .and_then(|()| fs::set_permissions(&tmp, fs::metadata(&path)?.permissions()))
+        .and_then(|()| fs::rename(&tmp, &path))
+        .map_err(unreadable)?;
+    Ok(to)
+}
+
+/// `tailscale serve` was turned on from the dashboard and forwards to the current port.
+fn phone_access(home: &Path) -> bool {
+    fs::read(home.join("runtime").join("remote-access.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .is_some_and(|v| !v["serve_owned"].is_null())
+}
+
+/// The next 100 ports, then (port 0) whatever the system has free.
+fn free_addr_after(addr: SocketAddr) -> Option<SocketAddr> {
+    let next = (1..=100).filter_map(|n| addr.port().checked_add(n));
+    next.chain([0]).find_map(|port| {
+        let free = TcpListener::bind((addr.ip(), port)).and_then(|l| l.local_addr()).ok()?;
+        (!answers(free)).then_some(free)
+    })
 }
 
 /// One app per home: a second launch must not start a second daemon. The lock
@@ -518,6 +632,13 @@ mod tests {
         dir
     }
 
+    /// A process being started holds a copy of every open port and lock for an instant, so
+    /// the tests that start one take turns with the tests that need theirs released.
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn seed_writes_missing_files_and_keeps_existing_ones() {
         let dir = temp_home("seed");
@@ -547,8 +668,99 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    const SETTINGS: &str = "# my note about bind_addr\n[network]\n  bind_addr = \"ADDR\" # mine\n\
+                            \n[tiers]\nshell = \"ask\"\n";
+
+    /// A port held by "another program", and a home whose config file asks for it.
+    fn taken(tag: &str, file: &str) -> (TcpListener, SocketAddr, PathBuf, String) {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = other.local_addr().unwrap();
+        let dir = temp_home(tag);
+        fs::create_dir_all(dir.join("runtime")).unwrap();
+        let text = SETTINGS.replace("ADDR", &addr.to_string());
+        fs::write(dir.join("config").join(file), &text).unwrap();
+        (other, addr, dir, text)
+    }
+
+    #[test]
+    fn taken_port_moves_to_a_free_one_and_stays_there() {
+        let _turn = one_at_a_time();
+        let (_other, addr, dir, text) = taken("move", "policies.toml");
+        let moved = claim_addr(&dir).unwrap();
+        assert_ne!(moved, addr);
+        assert!(moved.ip().is_loopback() && !port_busy(moved));
+        let file = dir.join("config/policies.toml");
+        let want = text.replace(&addr.to_string(), &moved.to_string());
+        assert_eq!(fs::read_to_string(&file).unwrap(), want);
+        assert_eq!(claim_addr(&dir).unwrap(), moved);
+        assert_eq!(fs::read_dir(dir.join("config")).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_on_every_address_counts_as_taken() {
+        let _turn = one_at_a_time();
+        let other = TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        assert!(port_busy(SocketAddr::from(([127, 0, 0, 1], port))));
+    }
+
+    #[test]
+    fn taken_port_is_kept_when_the_user_or_the_phone_depends_on_it() {
+        let _turn = one_at_a_time();
+        let (_other, _, dir, text) = taken("local", "policies.local.toml");
+        let err = claim_addr(&dir).unwrap_err();
+        assert!(err.contains("policies.local.toml"), "{err}");
+        assert_eq!(fs::read_to_string(dir.join("config/policies.local.toml")).unwrap(), text);
+        fs::remove_dir_all(&dir).unwrap();
+
+        let (_other, addr, dir, text) = taken("phone", "policies.toml");
+        let remote = dir.join("runtime/remote-access.json");
+        fs::write(&remote, r#"{"serve_owned":{"port":443,"root":true,"auth":true}}"#).unwrap();
+        let err = claim_addr(&dir).unwrap_err();
+        assert!(err.contains("phone"), "{err}");
+        assert_eq!(fs::read_to_string(dir.join("config/policies.toml")).unwrap(), text);
+        // Turned off again: nothing depends on the port any more.
+        fs::write(&remote, r#"{"serve_owned":null}"#).unwrap();
+        assert_ne!(claim_addr(&dir).unwrap(), addr);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unusual_config_is_refused_instead_of_damaged() {
+        let _turn = one_at_a_time();
+        let (_other, addr, dir, _) = taken("odd", "policies.toml");
+        let file = dir.join("config/policies.toml");
+        let text = format!("network = {{ bind_addr = \"{addr}\" }}\n");
+        fs::write(&file, &text).unwrap();
+        assert!(claim_addr(&dir).unwrap_err().contains("already in use"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Reopened right after a force quit: the old daemon is about to free the port.
+    #[cfg(unix)]
+    #[test]
+    fn waits_for_the_previous_daemon_to_free_the_port() {
+        let _turn = one_at_a_time();
+        let (other, addr, dir, text) = taken("previous", "policies.toml");
+        let mut old = Command::new("sleep").arg("30").spawn().unwrap();
+        fs::write(ready_file(&dir), format!("{} {addr}", old.id())).unwrap();
+        let exit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(other);
+            old.kill().unwrap();
+            old.wait().unwrap();
+        });
+        assert_eq!(claim_addr(&dir).unwrap(), addr);
+        assert_eq!(fs::read_to_string(dir.join("config/policies.toml")).unwrap(), text);
+        exit.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn second_lock_on_same_home_is_refused() {
+        let _turn = one_at_a_time();
         let dir = temp_home("lock");
         fs::create_dir_all(dir.join("runtime")).unwrap();
         let first = InstanceLock::acquire(&dir).unwrap();
@@ -570,6 +782,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn waits_for_our_own_daemon() {
+        let _turn = one_at_a_time();
         let dir = temp_home("ready");
         fs::create_dir_all(dir.join("runtime").join("logs")).unwrap();
         let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -628,6 +841,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shell_path_ignores_profile_noise_and_lingering_helpers() {
+        let _turn = one_at_a_time();
         let dir = temp_home("shell");
         // The profile prints a decoy and leaves a helper holding stdout open.
         let sh = fake_shell(
@@ -645,6 +859,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stuck_shell_times_out() {
+        let _turn = one_at_a_time();
         let dir = temp_home("stuck");
         let sh = fake_shell(&dir, "sleep 30");
         let t0 = Instant::now();

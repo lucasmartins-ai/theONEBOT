@@ -138,7 +138,7 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1">
-                    <span className="lb-badge-neutral inline-block rounded-full border px-2 py-0.5 text-2xs font-medium">
+                    <span className="lb-tag lb-badge-neutral">
                       {t(KIND_KEY[l.kind])} · {l.category}
                     </span>
                     <p className="text-sm leading-relaxed">{l.statement}</p>

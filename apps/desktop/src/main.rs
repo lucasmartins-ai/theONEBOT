@@ -155,15 +155,7 @@ fn start(
     proxy: &EventLoopProxy<UserEvent>,
 ) {
     let result = (|| -> Result<String, String> {
-        let addr = daemon::bind_addr(home)?;
-        if daemon::port_in_use(addr) {
-            return Err(format!(
-                "Port {} is already in use. Another theONEBOT daemon may be running: stop it, \
-                 or change bind_addr in {}",
-                addr.port(),
-                home.join("config").join("policies.toml").display()
-            ));
-        }
+        let addr = daemon::claim_addr(home)?;
         let bin = daemon::sidecar_path()?;
         let path = daemon::daemon_path();
         let pid = daemon::spawn_into(slot, &bin, home, path.as_deref())?;

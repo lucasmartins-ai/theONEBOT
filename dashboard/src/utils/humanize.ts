@@ -83,6 +83,37 @@ export function friendlyToolLabel(toolName: string): string {
   return tr('toolDefault');
 }
 
+/**
+ * What an approval is about, for people. The daemon writes shell calls as
+ * "shell `command` in `folder`"; anything that is not exactly that stays as it came,
+ * so nothing the person is about to allow is ever left out.
+ */
+export function approvalParts(summary: string): { what: string; where: string | null } {
+  const m = /^shell `([^]*)` in `([^`]*)`\s*$/.exec(summary);
+  if (!m) return { what: summary, where: null };
+  const dir = m[2].replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~');
+  return { what: m[1], where: tr('inFolder', { dir }) };
+}
+
+/** The same in one line. */
+export function approvalLine(summary: string): string {
+  const { what, where } = approvalParts(summary);
+  return where ? `${what} · ${where}` : what;
+}
+
+/** The reason, unless it only repeats that this tool always asks. */
+export function approvalReason(reason: string | null | undefined): string | null {
+  const r = reason?.trim();
+  return r && !/^tool `[^`]*` requires Tier \d approval$/.test(r) ? r : null;
+}
+
+/** The daemon's answer to a yes, when it says more than "approved, going on". */
+export function approvalOutcome(message: string | undefined, toolName: string): string | null {
+  const m = message?.trim();
+  if (!m) return null;
+  return m.startsWith('✅') && toolName !== 'git.merge_main' ? null : m;
+}
+
 export function friendlyCronStatus(status?: string | null): {
   label: string;
   tone: 'ok' | 'running' | 'error' | 'warn' | 'idle';

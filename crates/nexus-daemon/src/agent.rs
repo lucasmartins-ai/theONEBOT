@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+use crate::live::{LiveFeed, LivePhase};
 use crate::progress::{LoopProgress, ProgressStatus, StepOutcome};
 use crate::state::{DaemonState, now_secs, redact_for_whatsapp};
 use crate::tools::{
@@ -340,8 +341,6 @@ fn parse_tool_call_value(raw_json: &str) -> Result<ParsedToolCall, String> {
 
 /// Extracts all `<nexus_tool>{...}</nexus_tool>` invocations from model output
 /// and returns `(calls, parse_errors, visible_text_without_tags)`.
-/// Caps the raw text buffered for the live bubble of one model step.
-const MAX_LIVE_RAW_BYTES: usize = 256 * 1024;
 /// 90% of the 300k-token ceiling (docs/context-compaction-strategy.md §7 R2).
 const LOOP_COMPACT_TRIGGER_TOKENS: usize = 270_000;
 /// Turns kept verbatim at the end of a compacted loop transcript.
@@ -439,16 +438,25 @@ pub fn thread_turn_busy(state: &DaemonState, thread_id: &str) -> bool {
 /// Messages the owner sent while a turn was running on the thread. The running
 /// loop folds them in at its next step ("steering"), so a long turn no longer
 /// blocks the conversation until it ends.
-fn steer_inbox() -> &'static Mutex<HashMap<String, Vec<String>>> {
-    static INBOX: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+fn steer_inbox() -> &'static Mutex<HashMap<String, Vec<Steer>>> {
+    static INBOX: OnceLock<Mutex<HashMap<String, Vec<Steer>>>> = OnceLock::new();
     INBOX.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A message that arrived while its thread was busy.
+#[derive(Debug, Clone)]
+struct Steer {
+    text: String,
+    /// Its row in the thread history; `None` when it could not be saved.
+    msg_id: Option<i64>,
 }
 
 /// Persists the message to the thread history (so it survives a restart and
 /// shows in the dashboard at once) and queues it for the running turn.
 pub async fn accept_steer(state: &DaemonState, thread_id: &str, text: &str) {
+    let mut msg_id = None;
     if let Ok(safe) = state.dlp.redact(text) {
-        let _ = state
+        msg_id = state
             .ledger
             .append_thread_message(&NewThreadMessage {
                 thread_id,
@@ -459,19 +467,24 @@ pub async fn accept_steer(state: &DaemonState, thread_id: &str, text: &str) {
                 tokens_in: 0,
                 tokens_out: 0,
             })
-            .await;
+            .await
+            .ok();
     }
-    push_steer(state, thread_id, text.to_owned());
+    let steer = Steer {
+        text: text.to_owned(),
+        msg_id,
+    };
+    push_steer(state, thread_id, steer);
     spawn_steer_fallback(state.clone(), thread_id.to_owned());
 }
 
-fn push_steer(state: &DaemonState, thread_id: &str, text: String) {
+fn push_steer(state: &DaemonState, thread_id: &str, steer: Steer) {
     let key = turn_key(state, thread_id);
     let mut g = steer_inbox().lock().unwrap_or_else(|e| e.into_inner());
-    g.entry(key).or_default().push(text);
+    g.entry(key).or_default().push(steer);
 }
 
-fn take_steers(state: &DaemonState, thread_id: &str) -> Vec<String> {
+fn take_steers(state: &DaemonState, thread_id: &str) -> Vec<Steer> {
     let key = turn_key(state, thread_id);
     let mut g = steer_inbox().lock().unwrap_or_else(|e| e.into_inner());
     g.remove(&key).unwrap_or_default()
@@ -511,20 +524,33 @@ pub fn spawn_steer_fallback(state: DaemonState, thread_id: String) {
             thread_id: Some(thread_id.clone()),
             role: "chat".to_owned(),
             explicit_slots: Vec::new(),
-            objective: leftovers.join("\n\n"),
+            objective: leftovers
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
             autonomy: thread.autonomy_mode,
             max_steps: DEFAULT_MAX_AGENT_STEPS,
             goal_id: None,
             notify_whatsapp: is_wa,
             persist_to_thread: true,
         };
-        match run_autonomous_task(&state, req).await {
+        // Already in the thread since they arrived: saving the joined text again
+        // would show every message twice.
+        let saved: Option<Vec<i64>> = leftovers.iter().map(|s| s.msg_id).collect();
+        let overrides = saved.map(|saved_msg_ids| RunOverrides {
+            step: 0,
+            user_message_persisted: true,
+            saved_msg_ids,
+        });
+        match run_autonomous_task_inner(&state, req, false, overrides).await {
             Ok(out) if is_wa && !out.is_paused() && !out.reply.trim().is_empty() => {
                 let safe = crate::tools::sanitize_whatsapp_outbound(&redact_for_whatsapp(
-                    &state.dlp,
-                    &out.reply,
+                    &state.dlp, &out.reply,
                 ));
-                state.record_whatsapp_outbound("steer_fallback", &safe).await;
+                state
+                    .record_whatsapp_outbound("steer_fallback", &safe)
+                    .await;
                 state.push_notification(
                     "whatsapp.send_message",
                     json!({ "target": "self_chat", "text": safe }),
@@ -548,7 +574,7 @@ async fn inject_steers(state: &DaemonState, ls: &mut LoopState) -> bool {
         return false;
     }
     // The receiver already persisted each message to the thread history.
-    for m in steers {
+    for Steer { text: m, .. } in steers {
         ls.transcript.push(TranscriptTurn {
             role: "user".to_owned(),
             content: format!(
@@ -604,20 +630,24 @@ pub async fn run_autonomous_task_sync_whatsapp(
     run_autonomous_task_inner(state, req, true, None).await
 }
 
-/// Loop counters restored when a run is relaunched after a daemon restart.
-#[derive(Debug, Clone, Copy)]
-struct RestartOverrides {
+/// What a run already has when it starts: the counters of one relaunched after a
+/// daemon restart, or the saved messages of a steering fallback.
+#[derive(Debug, Clone)]
+struct RunOverrides {
     /// Steps already spent: the relaunch continues the original budget.
     step: usize,
     /// The original user message is already in the thread.
     user_message_persisted: bool,
+    /// The thread rows holding this run's objective: they become part of its task
+    /// and are left out of the history, which would repeat them.
+    saved_msg_ids: Vec<i64>,
 }
 
 async fn run_autonomous_task_inner(
     state: &DaemonState,
     req: AgentRunRequest,
     sync_reply_delivers_approval: bool,
-    restart: Option<RestartOverrides>,
+    overrides: Option<RunOverrides>,
 ) -> anyhow::Result<AgentRunOutcome> {
     let is_new_task = req.existing_task_id.is_none();
     // Serialize concurrent conversational turns (including resumed turns) on the
@@ -695,8 +725,24 @@ async fn run_autonomous_task_inner(
         }
     };
 
+    let mut user_message_persisted = overrides.as_ref().is_some_and(|o| o.user_message_persisted);
+    let mut saved_msg_ids = overrides
+        .as_ref()
+        .map_or_else(Vec::new, |o| o.saved_msg_ids.clone());
+    if is_new_task
+        && !user_message_persisted
+        && req.persist_to_thread
+        && let Some(tid) = req.thread_id.as_deref()
+        && let Ok(Some(id)) = state
+            .ledger
+            .failed_copy_of_message(tid, &safe_objective)
+            .await
+    {
+        saved_msg_ids.push(id);
+        user_message_persisted = true;
+    }
     let (system_prompt, transcript, pinned_slot, warm_slot) =
-        match build_initial_context(state, &req).await {
+        match build_initial_context(state, &req, &saved_msg_ids).await {
             Ok(v) => v,
             Err(e) => {
                 let _ = state
@@ -710,8 +756,21 @@ async fn run_autonomous_task_inner(
     // Persist the incoming user message immediately (after DLP + initial context
     // compilation so it isn't duplicated in the prompt) so WhatsApp / PWA views
     // show the message right away instead of waiting until the model finishes.
-    let mut user_message_persisted = restart.is_some_and(|r| r.user_message_persisted);
+    let mut announce = false;
+    if !saved_msg_ids.is_empty() {
+        match state
+            .ledger
+            .assign_thread_messages_to_task(&saved_msg_ids, &task_id)
+            .await
+        {
+            Ok(()) => announce = true,
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, error = %e, "failed to link saved messages to their task");
+            }
+        }
+    }
     if is_new_task
+        && !user_message_persisted
         && req.persist_to_thread
         && let Some(tid) = req.thread_id.as_deref()
     {
@@ -731,17 +790,20 @@ async fn run_autonomous_task_inner(
             tracing::warn!(task_id = %task_id, thread_id = %tid, error = %e, "failed to persist user message eagerly");
         } else {
             user_message_persisted = true;
-            // Notify SSE subscribers after the message is committed so the PWA
-            // reloads `thread_messages` and shows the user turn immediately.
-            let _ = state
-                .ledger
-                .append_event(
-                    &task_id,
-                    EventType::ThoughtSummary,
-                    &json!({ "thread_id": tid, "stage": "user_message_persisted" }).to_string(),
-                )
-                .await;
+            announce = true;
         }
+    }
+    // Notify SSE subscribers after the message is committed so the PWA
+    // reloads `thread_messages` and shows the user turn immediately.
+    if announce && let Some(tid) = req.thread_id.as_deref() {
+        let _ = state
+            .ledger
+            .append_event(
+                &task_id,
+                EventType::ThoughtSummary,
+                &json!({ "thread_id": tid, "stage": "user_message_persisted" }).to_string(),
+            )
+            .await;
     }
 
     let mut effective_slots = req.explicit_slots.clone();
@@ -765,7 +827,7 @@ async fn run_autonomous_task_inner(
         notify_whatsapp: req.notify_whatsapp,
         persist_to_thread: req.persist_to_thread,
         user_message_persisted,
-        step: restart.map_or(0, |r| r.step),
+        step: overrides.as_ref().map_or(0, |o| o.step),
         max_steps: req.max_steps.clamp(1, 25),
         system_prompt,
         transcript,
@@ -849,6 +911,7 @@ fn insert_static_system_section(system: String, section: &str) -> String {
 async fn build_initial_context(
     state: &DaemonState,
     req: &AgentRunRequest,
+    skip_msg_ids: &[i64],
 ) -> anyhow::Result<(String, Vec<TranscriptTurn>, Option<String>, Option<String>)> {
     let mcp_servers = state.mcp.server_names();
     let catalog = tool_catalog_prompt(&mcp_servers);
@@ -856,10 +919,11 @@ async fn build_initial_context(
     if let Some(tid) = req.thread_id.as_deref()
         && let Some(thread) = state.ledger.get_thread(tid).await?
     {
-        let history = state
+        let mut history = state
             .ledger
             .thread_messages_since(tid, thread.summary_through_seq)
             .await?;
+        history.retain(|m| !skip_msg_ids.contains(&m.msg_id));
         let companion_ctx = crate::companion::format_companion_state_block(state).await;
         let extra = if companion_ctx.is_empty() {
             None
@@ -1045,6 +1109,20 @@ pub(crate) fn live_speech(raw: &str) -> String {
     out.trim().to_owned()
 }
 
+/// `source` of the live frames of this loop.
+const LIVE_SOURCE: &str = "theonebot";
+
+fn live_feed(state: &DaemonState, ls: &LoopState, step: usize) -> LiveFeed {
+    LiveFeed::start(
+        state.code_runners.clone(),
+        state.dlp.clone(),
+        &ls.task_id,
+        ls.thread_id.as_deref(),
+        LIVE_SOURCE,
+        step,
+    )
+}
+
 /// Runs the loop and, whatever the exit path, closes the live bubble and
 /// records the final milestone status.
 async fn run_loop(
@@ -1057,9 +1135,14 @@ async fn run_loop(
     let is_root = ls.depth == 0;
     let res = run_loop_inner(state, ls, prequeued_calls).await;
     if is_root {
+        let phase = match &res {
+            Ok(out) if out.is_paused() => LivePhase::Paused,
+            Ok(_) => LivePhase::Done,
+            Err(_) => LivePhase::Failed,
+        };
         state
             .code_runners
-            .publish_partial(&task_id, thread_id.as_deref(), "theonebot", "", true);
+            .finish_live(&task_id, thread_id.as_deref(), LIVE_SOURCE, phase);
     }
     let status = match &res {
         Ok(out) if out.waiting_approval_id.is_some() => ProgressStatus::WaitingApproval,
@@ -1438,48 +1521,13 @@ async fn run_loop_inner(
             sensitivity: Sensitivity::Standard,
         };
 
-        // Live bubble: speech so far in this step, DLP-redacted, at most every 200 ms.
-        let mut live_raw = String::new();
-        let mut live_last = std::time::Instant::now();
-        let mut live_sent = false;
-        let live_tid = ls.task_id.clone();
-        let live_thread = ls.thread_id.clone();
-        // Subagents share the parent's thread but never post there: no bubble.
-        let live_enabled = ls.depth == 0;
+        // Live bubble: speech so far in this step. Subagents share the parent's
+        // thread but never post there: no bubble.
+        let live = (ls.depth == 0).then(|| live_feed(state, &ls, ls.step));
         let mut on_event = |ev: &nexus_router::StreamEvent| {
-            let nexus_router::StreamEvent::TextDelta(delta) = ev else {
-                return;
-            };
-            if !live_enabled || live_raw.len() >= MAX_LIVE_RAW_BYTES {
-                return;
+            if let (Some(feed), nexus_router::StreamEvent::TextDelta(delta)) = (&live, ev) {
+                feed.push(delta);
             }
-            live_raw.push_str(delta);
-            if live_sent && live_last.elapsed() < crate::state::LIVE_PARTIAL_INTERVAL {
-                return;
-            }
-            // DLP sees the whole speech first (multi-word secrets), then the
-            // unfinished trailing word is held back (prefixes DLP can't classify).
-            let speech = live_speech(&live_raw);
-            let Ok(safe) = state.dlp.redact(&speech) else {
-                return;
-            };
-            let shown = if live_raw.ends_with(char::is_whitespace) {
-                safe.text.as_str()
-            } else {
-                crate::state::hold_back_partial_token(&safe.text).trim_end()
-            };
-            if shown.is_empty() {
-                return;
-            }
-            live_last = std::time::Instant::now();
-            live_sent = true;
-            state.code_runners.publish_partial(
-                &live_tid,
-                live_thread.as_deref(),
-                "theonebot",
-                shown,
-                false,
-            );
         };
         let routed = match state
             .router
@@ -1627,6 +1675,9 @@ async fn run_loop_inner(
             .await;
 
         let raw_text = routed.response.text();
+        if let Some(feed) = live {
+            feed.complete(&raw_text);
+        }
         let (mut tool_calls, parse_errors, clean_text) = parse_nexus_tool_calls_detailed(&raw_text);
 
         // Also capture native HTTP/Local ToolCall parts if emitted, enforcing global cap.
@@ -1759,9 +1810,16 @@ async fn run_loop_inner(
                     cache_affinity_slot: None,
                     sensitivity: Sensitivity::Standard,
                 };
+                // The closing answer streams like any other step.
+                let live = (ls.depth == 0).then(|| live_feed(state, &ls, ls.step));
+                let mut on_event = |ev: &nexus_router::StreamEvent| {
+                    if let (Some(feed), nexus_router::StreamEvent::TextDelta(delta)) = (&live, ev) {
+                        feed.push(delta);
+                    }
+                };
                 if let Ok(routed) = state
                     .router
-                    .call(&ls.task_id, &query, &synth_req, &mut |_| {})
+                    .call(&ls.task_id, &query, &synth_req, &mut on_event)
                     .await
                 {
                     let usage = routed.response.usage.unwrap_or_default();
@@ -1773,6 +1831,9 @@ async fn run_loop_inner(
                     ls.last_slot = Some(routed.slot_id);
                     ls.last_model = Some(routed.model);
                     let raw = routed.response.text();
+                    if let Some(feed) = live {
+                        feed.complete(&raw);
+                    }
                     let (_, clean) = parse_nexus_tool_calls(&raw);
                     if !clean.trim().is_empty() {
                         final_reply = clean;
@@ -1927,6 +1988,8 @@ async fn execute_call_batch(
                 &json!({
                     "step": ls.step,
                     "tool": call.name,
+                    "target": progress_target(state, call)
+                        .map(|t| t.chars().take(160).collect::<String>()),
                     "args": redact_for_whatsapp(&state.dlp, &call.args.to_string()),
                 })
                 .to_string(),
@@ -2485,6 +2548,13 @@ pub async fn decide_and_execute_approval_with_options(
                 .ledger
                 .update_task_status(&approval.task_id, TaskStatus::Cancelled)
                 .await;
+            // Its paused text is still on screen, waiting for a decision that was just made.
+            state.code_runners.finish_live(
+                &approval.task_id,
+                None,
+                LIVE_SOURCE,
+                LivePhase::Failed,
+            );
         }
         let _ = state
             .ledger
@@ -3322,13 +3392,14 @@ pub async fn resume_interrupted_loops_at_boot(state: &DaemonState, now: i64) -> 
                 notify_whatsapp: p.notify_whatsapp,
                 persist_to_thread: p.persist_to_thread,
             };
-            let overrides = RestartOverrides {
+            let overrides = RunOverrides {
                 // `step` counts model calls already made; at the cap the loop
                 // goes straight to the final synthesis, with no new tool call.
                 step: p.loop_step.min(p.max_steps),
                 // Without a persisted user message the resume prompt (internal
                 // instructions + milestones) would be saved as the user's turn.
                 user_message_persisted: p.user_message_persisted || p.persist_to_thread,
+                saved_msg_ids: Vec::new(),
             };
             let res = run_autonomous_task_inner(&st, req, false, Some(overrides)).await;
             finish_background_agent_run(

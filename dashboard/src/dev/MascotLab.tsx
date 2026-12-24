@@ -11,7 +11,8 @@ import { Fellow } from '../components/Fellow';
 import type { ApprovalItem } from '../api/client';
 import { ARCHETYPES, ARCHETYPE_INFO, type Mood } from '../mascot/crew';
 import { ThemeProvider } from '../theme/ThemeProvider';
-import { CompanionMascot, MascotBadge, MascotBody, MascotCaption } from '../components/CompanionMascot';
+import { MascotBody, MascotCaption } from '../components/CompanionMascot';
+import { MascotHub } from '../components/MascotHub';
 import { captionFor, type MascotState } from '../mascot/mascotMachine';
 import { mascotStore } from '../mascot/mascotStore';
 import { MascotStudio } from '../components/MascotStudio';
@@ -170,13 +171,14 @@ export function MascotLab() {
               key={tabId}
               type="button"
               onClick={() => setTab(tabId)}
-              className={`rounded-full border px-3 py-1 text-xs ${tab === tabId ? 'lb-badge-accent' : ''}`}
+              aria-pressed={tab === tabId}
+              className="lb-tab"
             >
               {tabId === 'states' ? t('tabStates') : tabId === 'bots' ? t('tabBots') : t('tabCrew')}
             </button>
           ))}
           <span className="ml-auto" />
-          <MascotBadge />
+          <MascotHub size={38} side="below" caption />
         </header>
         {tab === 'crew' ? (
           <CrewPreview />
@@ -196,7 +198,7 @@ export function MascotLab() {
             </div>
             <div className="neu-panel mt-6 flex flex-col items-center gap-3 p-6">
               <p className="text-sm lb-text-muted">{t('liveStore')}</p>
-              <CompanionMascot variant="hero" />
+              <MascotHub size={132} side="below" />
               <div className="flex flex-wrap justify-center gap-2">
                 <button type="button" className="neu-btn px-3 py-1.5 text-sm" onClick={() => void simulateTurn()}>
                   {t('simulate')}

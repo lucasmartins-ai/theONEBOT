@@ -57,7 +57,7 @@ export interface MachineState {
   detail: string | null;
   /** Kept apart so later activity cannot overwrite what failed. */
   errorDetail: string | null;
-  /** Tasks started by script crons: ~4k a day of noise the mascot ignores. */
+  /** Tasks started by script crons (~4k a day of noise), and finished ones: their last events arrive late. */
   ignoredTasks: string[];
   /** Highest measured use of any subscription window, 0..1; null when unknown. */
   quotaUsed: number | null;
@@ -141,6 +141,15 @@ export function reduceEvent(s: MachineState, ev: MascotInput, now: number): Mach
       // Streams many frames a second: only refresh the deadline when already writing.
       if (s.activity === 'writing' && s.activityUntil - now > TTL.writing / 2) return s;
       return activate(s, 'writing', at, null);
+    case 'TURN_DONE':
+      return {
+        ...s,
+        activity: null,
+        activityUntil: 0,
+        flash: 'done',
+        flashUntil: at + FLASH_MS.done,
+        ignoredTasks: ev.taskId ? [...s.ignoredTasks, ev.taskId].slice(-MAX_IGNORED) : s.ignoredTasks,
+      };
     case 'MODEL_CALL':
       return s.activity && s.activityUntil > now ? s : activate(s, 'thinking', at, null);
     case 'ERROR':

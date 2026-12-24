@@ -45,10 +45,10 @@ interface Props {
 }
 
 const CIRCUIT_STYLE: Record<SlotStatus['circuit_state'], string> = {
-  CLOSED: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300',
-  COOLDOWN: 'border-amber-500/35 bg-amber-500/15 text-amber-300',
-  HALF_OPEN: 'border-[color:var(--lb-accent)]/40 bg-[color:var(--lb-accent)]/15 text-[color:var(--lb-gold-hi)]',
-  OPEN: 'border-rose-500/35 bg-rose-500/15 text-rose-300',
+  CLOSED: 'lb-badge-ok',
+  COOLDOWN: 'lb-badge-warn',
+  HALF_OPEN: 'lb-badge-accent',
+  OPEN: 'lb-badge-err',
 };
 
 const CRON_STATUS_STYLE: Record<string, string> = {
@@ -264,7 +264,7 @@ export function QuotasCronsView({
                   {t('tokenEconomyTitle')}
                 </h2>
               </div>
-              <span className="neu-well px-2.5 py-1 font-mono text-2xs text-emerald-400 tabular-nums">
+              <span className="font-mono text-2xs text-emerald-400 tabular-nums">
                 {t('lccBadge', {
                   state: telemetry.cache_policy.lcc_available ? t('lccActiveZero') : t('lccFallback'),
                   ttl: telemetry.cache_policy.thread_affinity_ttl_secs,
@@ -334,14 +334,14 @@ export function QuotasCronsView({
                   Harness Local, Skills & Cache
                 </h2>
               </div>
-              <div className="flex flex-wrap gap-1.5 font-mono text-2xs">
-                <span className="neu-well rounded-lg px-2 py-1 text-emerald-300">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-2xs">
+                <span className="text-emerald-300">
                   Prefix Cache: ON
                 </span>
-                <span className="neu-well rounded-lg px-2 py-1 text-[var(--lb-text)] tabular-nums">
+                <span className="text-[var(--lb-text)] tabular-nums">
                   {t('harnessAffinity', { ttl: harness.cache_policy.thread_affinity_ttl_secs })}
                 </span>
-                <span className="neu-well rounded-lg px-2 py-1 text-[color:var(--lb-gold-hi)]">
+                <span className="text-[color:var(--lb-gold-hi)]">
                   LCC: {harness.cache_policy.lcc_enabled ? t('activeUpper') : 'OFF'}
                 </span>
               </div>
@@ -351,7 +351,7 @@ export function QuotasCronsView({
               {harness.tools.map((t) => (
                 <div
                   key={t.name}
-                  className="neu-well flex items-center justify-between rounded-xl px-2.5 py-2 font-mono text-2xs"
+                  className="flex items-center gap-2 py-1 font-mono text-2xs"
                 >
                   <span className="truncate text-[var(--lb-text)]">{t.name}</span>
                   <span
@@ -384,7 +384,7 @@ export function QuotasCronsView({
                 </h2>
               </div>
               <span className="font-mono text-2xs text-[var(--lb-text-dim)]">
-                {t('poolsActive', { n: pools.length })}
+                {t(pools.length === 1 ? 'poolsActiveOne' : 'poolsActive', { n: pools.length })}
               </span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -430,7 +430,7 @@ export function QuotasCronsView({
                     </p>
                   </div>
                   <span
-                    className={`shrink-0 rounded-lg border px-2 py-0.5 font-mono text-2xs font-medium ${CIRCUIT_STYLE[s.circuit_state]}`}
+                    className={`lb-tag shrink-0 font-mono !text-2xs ${CIRCUIT_STYLE[s.circuit_state]}`}
                   >
                     {s.circuit_state}
                   </span>
@@ -483,8 +483,8 @@ export function QuotasCronsView({
           </h2>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {roles.map((r) => (
-              <div key={r.role} className="neu-well rounded-xl p-3">
-                <div className="flex items-center justify-between gap-2">
+              <div key={r.role} className="neu-well min-w-0 rounded-xl p-3 [overflow-wrap:anywhere]">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-2">
                   <span className="font-mono text-xs font-semibold text-[var(--lb-text)]">{r.role}</span>
                   <span className="font-mono text-2xs text-[color:var(--lb-accent)]">{r.strategy}</span>
                 </div>
@@ -568,12 +568,12 @@ export function QuotasCronsView({
                         </p>
                       </div>
                       <span
-                        className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-2xs ${
+                        className={`lb-tag shrink-0 font-mono !text-2xs ${
                           g.status === 'ACTIVE'
-                            ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                            ? 'lb-badge-ok'
                             : g.status === 'DONE'
-                              ? 'border-sky-500/35 bg-sky-500/12 text-sky-300'
-                              : 'border-amber-500/35 bg-amber-500/12 text-amber-300'
+                              ? 'lb-badge-neutral'
+                              : 'lb-badge-warn'
                         }`}
                       >
                         {g.status}
@@ -717,9 +717,9 @@ export function QuotasCronsView({
                         </p>
                       </div>
                       <span
-                        className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-2xs ${
+                        className={`lb-tag shrink-0 font-mono !text-2xs ${
                           trg.enabled
-                            ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                            ? 'lb-badge-ok'
                             : 'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]'
                         }`}
                       >
@@ -763,17 +763,17 @@ export function QuotasCronsView({
               <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
                 {t('cronsTitle', { n: visibleCrons.length })}
               </h2>
-              <div className="flex flex-wrap gap-1.5 font-mono text-2xs">
-                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-emerald-300 tabular-nums">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-2xs">
+                <span className="inline-flex items-center gap-1 text-emerald-300 tabular-nums">
                   <CheckCircle2 className="h-3 w-3" />
                   {cronStats.ok} OK
                 </span>
-                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-emerald-200 tabular-nums">
+                <span className="inline-flex items-center gap-1 text-emerald-200 tabular-nums">
                   <Smartphone className="h-3 w-3" />
                   {cronStats.wa} WhatsApp
                 </span>
                 {cronStats.issues > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-rose-300 tabular-nums">
+                  <span className="inline-flex items-center gap-1 text-rose-300 tabular-nums">
                     <AlertTriangle className="h-3 w-3" />
                     {t('attentionCount', { n: cronStats.issues })}
                   </span>
@@ -862,7 +862,7 @@ export function QuotasCronsView({
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-2xs">
                     <span
-                      className={`rounded border px-1.5 py-0.5 ${
+                      className={`lb-tag !text-2xs ${
                         CRON_STATUS_STYLE[c.last_status ?? ''] ??
                         'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]'
                       }`}
@@ -936,7 +936,7 @@ export function QuotasCronsView({
                       </td>
                       <td className="py-2.5 pr-3 font-mono text-2xs">
                         <span
-                          className={`inline-block rounded-md border px-1.5 py-0.5 ${
+                          className={`lb-tag !text-2xs ${
                             CRON_STATUS_STYLE[c.last_status ?? ''] ??
                             'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]'
                           }`}

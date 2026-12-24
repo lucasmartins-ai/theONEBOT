@@ -13,8 +13,7 @@ import {
   Target,
 } from 'lucide-react';
 import { api, type GoalItem } from '../api/client';
-import { CompanionMascot } from '../components/CompanionMascot';
-import type { RingState } from '../components/RingEmblem';
+import { MascotBody } from '../components/CompanionMascot';
 import { fmtRelativePast } from '../utils/humanize';
 import { useT } from '../i18n';
 import { common } from '../i18n/messages/common';
@@ -22,11 +21,9 @@ import { goalsMsg, type GoalsKey } from '../i18n/messages/goals';
 
 interface GoalsViewProps {
   goals: GoalItem[];
-  ringState?: RingState;
   onRefresh: () => void;
   onOpenLibrary: (libraryId: string) => void;
   onCreateGoalChat: (goal: GoalItem) => void;
-  onOpenLearnings?: () => void;
 }
 
 const GOAL_CATEGORIES: readonly { id: string; label: GoalsKey }[] = [
@@ -39,11 +36,9 @@ const GOAL_CATEGORIES: readonly { id: string; label: GoalsKey }[] = [
 
 export function GoalsView({
   goals,
-  ringState = 'idle',
   onRefresh,
   onOpenLibrary,
   onCreateGoalChat,
-  onOpenLearnings,
 }: GoalsViewProps) {
   const t = useT(goalsMsg);
   const c = useT(common);
@@ -159,7 +154,7 @@ export function GoalsView({
                 {g.title}
               </h3>
               {isPaused && (
-                <span className="lb-badge-neutral rounded-full border px-2 py-0.5 text-2xs">
+                <span className="lb-tag lb-badge-neutral">
                   {t('pausedBadge')}
                 </span>
               )}
@@ -247,14 +242,12 @@ export function GoalsView({
   return (
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-5">
-        <CompanionMascot variant="medallion" state={ringState} onClick={onOpenLearnings} />
-
         <div className="px-0.5">
           <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navGoals')}</h2>
           <div className="mt-2 flex items-center gap-2">
             <span className="lb-tracking-dot h-2.5 w-2.5 rounded-full bg-emerald-400" aria-hidden="true" />
             <span className="text-sm font-medium text-emerald-400">
-              Tracking {activeCount > 0 ? t('activeCount', { n: activeCount }) : ''}
+              {t('tracking')} {activeCount > 0 ? t('activeCount', { n: activeCount }) : ''}
             </span>
           </div>
         </div>
@@ -271,7 +264,7 @@ export function GoalsView({
 
         {displayed.length === 0 ? (
           <section className="neu-panel p-6 text-center">
-            <Target className="mx-auto h-7 w-7 lb-text-accent" />
+            <MascotBody state="idle" size={84} />
             <p className="mt-2 text-sm lb-text-muted">
               {t('emptyActive')}
             </p>
@@ -324,11 +317,8 @@ export function GoalsView({
                   key={cat.id}
                   type="button"
                   onClick={() => setNewCategory(cat.id)}
-                  className={`min-h-[36px] pointer-coarse:min-h-[44px] rounded-full px-3 py-1 text-xs font-medium transition ${
-                    newCategory === cat.id
-                      ? 'neu-active lb-text-accent'
-                      : 'neu-btn lb-text-muted'
-                  }`}
+                  aria-pressed={newCategory === cat.id}
+                  className="lb-pick"
                 >
                   {t(cat.label)}
                 </button>
@@ -346,9 +336,9 @@ export function GoalsView({
             <button
               type="submit"
               disabled={creating || !newPrompt.trim()}
-              className="lb-cta-ivory inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm font-semibold disabled:opacity-50"
+              className="neu-btn-gold inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm font-semibold disabled:opacity-50"
             >
-              <Plus className="lb-cta-icon h-4 w-4" />
+              <Plus className="h-4 w-4" />
               <span>{creating ? t('structuring') : t('createPlan')}</span>
             </button>
           </form>

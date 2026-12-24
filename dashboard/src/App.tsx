@@ -26,7 +26,7 @@ import {
   bootstrapTokenFromUrl,
   getManualLogout,
   openLedgerStream,
-  ASSISTANT_PARTIAL_EVENT,
+  type LiveSyncFrame,
   type AssistantPartialFrame,
   saveToken,
   redeemPairCode,
@@ -58,7 +58,9 @@ import {
 } from './api/client';
 import { ApprovalsTray } from './components/ApprovalsTray';
 import { CommandPalette } from './components/CommandPalette';
-import { CompanionMascot, LiveMascotEye, MascotBadge } from './components/CompanionMascot';
+import { MascotHub, MascotHubProvider } from './components/MascotHub';
+import { approvalLine, friendlyToolLabel } from './utils/humanize';
+import { liveTurns } from './live/liveTurns';
 import { mascotStore } from './mascot/mascotStore';
 import { LearningsSheet } from './components/LearningsSheet';
 import { MemoryDrawer } from './components/MemoryDrawer';
@@ -379,8 +381,8 @@ function AppShell({
         notifiedApprovalIdsRef.current.add(apr.approval_id);
         postNativeNotification({
           id: apr.approval_id,
-          title: translate(appMsg, 'tier2Approval', { tool: apr.tool_name }),
-          body: apr.action_summary,
+          title: translate(appMsg, 'tier2Approval', { tool: friendlyToolLabel(apr.tool_name) }),
+          body: approvalLine(apr.action_summary),
         });
       }
     }
@@ -755,22 +757,30 @@ function AppShell({
     const handleLedgerEvent = (ev: LedgerEvent) => {
       const t = (ev.event_type || '').toUpperCase();
       mascotStore.push({ type: t, taskId: ev.task_id, payload: ev.payload, createdAt: ev.created_at });
+      if (t === 'TASK_CREATED' && ev.task_id) liveTurns.opened(ev.task_id, ev.payload);
       // Live "what is it doing" for the thread view (tool calls and external-session tool steps).
-      if (t === 'TOOL_CALL' || t === 'THOUGHT_SUMMARY') {
-        const p = (ev.payload ?? {}) as { tool?: unknown; step?: unknown; stage?: unknown; target?: unknown };
-        if (typeof p.tool === 'string' && p.tool) {
-          window.dispatchEvent(
-            new CustomEvent('nexus:tool-activity', {
-              detail: {
-                taskId: ev.task_id,
-                tool: p.tool,
-                step: typeof p.step === 'number' ? p.step : null,
-                target: typeof p.target === 'string' ? p.target : null,
-                at: Date.now(),
-              },
-            }),
-          );
+      const unseen = liveTurns.isNew(ev.seq_id);
+      if (unseen && (t === 'TOOL_CALL' || t === 'THOUGHT_SUMMARY')) {
+        const p = (ev.payload ?? {}) as { tool?: unknown; target?: unknown };
+        if (typeof p.tool === 'string' && p.tool && ev.task_id) {
+          liveTurns.tool(ev.task_id, {
+            tool: p.tool,
+            target: typeof p.target === 'string' ? p.target : null,
+            // Replayed steps keep their own time; a clock ahead of ours must not put them in the future.
+            at_ms: Math.min(Date.now(), ev.replay ? ev.created_at * 1000 : Date.now()),
+          });
         }
+      }
+      if (unseen && t === 'TOOL_RESULT' && ev.task_id) {
+        const p = (ev.payload ?? {}) as { tool?: unknown; status?: unknown };
+        if (p.status === 'denied' && typeof p.tool === 'string') liveTurns.held(ev.task_id, p.tool, 'denied');
+      }
+      if (unseen && t === 'APPROVAL_REQ' && ev.task_id) {
+        const p = (ev.payload ?? {}) as { agent_tool?: unknown };
+        if (typeof p.agent_tool === 'string') liveTurns.held(ev.task_id, p.agent_tool, 'waiting');
+      }
+      if (unseen && t === 'APPROVAL_EXECUTED' && ev.task_id) {
+        liveTurns.decided(ev.task_id, (ev.payload as { decision?: unknown } | null)?.decision !== 'REJECTED');
       }
       // Already in the data loaded on opening; only the steps above are missing from it.
       if (ev.replay) return;
@@ -811,9 +821,19 @@ function AppShell({
       }
     };
 
-    const handleLiveFrame = (frame: AssistantPartialFrame) => {
-      mascotStore.push({ type: 'ASSISTANT_PARTIAL', taskId: frame.task_id });
-      window.dispatchEvent(new CustomEvent(ASSISTANT_PARTIAL_EVENT, { detail: frame }));
+    const handleLiveFrame = (frame: AssistantPartialFrame | LiveSyncFrame) => {
+      if (frame.event_type === 'LIVE_SYNC') {
+        liveTurns.sync(frame);
+        return;
+      }
+      if (!frame.done) mascotStore.push({ type: 'ASSISTANT_PARTIAL', taskId: frame.task_id });
+      else if (frame.phase === 'done') mascotStore.push({ type: 'TURN_DONE', taskId: frame.task_id });
+      liveTurns.frame(frame);
+      // No ledger event marks the end of a turn.
+      if (frame.done) {
+        viewsStale = true;
+        enqueueDomains(['tasks', 'threads']);
+      }
     };
 
     const stop = openLedgerStream(handleLedgerEvent, setSseConnected, handleLiveFrame, () => {
@@ -1096,6 +1116,8 @@ function AppShell({
   const minimizedLabel: string | null = (() => {
     if (inLastConversation || lastConversation === null) return null;
     if (lastConversation.kind === 'thread') {
+      // Nothing was said there yet: nothing to go back to.
+      if (lastConversation.threadId === null) return null;
       const th = lastConversation.threadId
         ? threads.find((x) => x.thread_id === lastConversation.threadId)
         : null;
@@ -1289,6 +1311,22 @@ function AppShell({
   );
 
   return (
+    <MascotHubProvider
+      value={{
+        approvals,
+        tasks,
+        threads,
+        healthIssues: healthIssuesCount,
+        openThread: handleSelectThread,
+        openProject: (id) => handleSelectProject(id),
+        openSession: handleSelectExternalSession,
+        openApprovals: () => setApprovalsOpen(true),
+        openHealth: () => handleSelectView('health'),
+        openLimits: () => setLimitsOpen(true),
+        openLearnings: () => setLearningsOpen(true),
+        openLook: () => handleSelectView('studio'),
+      }}
+    >
     <div
       className="lb-canvas lb-grain fixed inset-0 flex h-full w-full max-w-full overflow-hidden"
       style={
@@ -1355,7 +1393,7 @@ function AppShell({
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label={isSimple ? t('openCompanionMenu') : t('openChatsProjects')}
-              className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-full md:hidden"
+              className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 shrink-0 items-center justify-center md:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -1379,18 +1417,15 @@ function AppShell({
                   if (mainThreadId) handleSelectThread(mainThreadId);
                   else handleSelectView('chat');
                 }}
-                className="flex min-w-0 items-center gap-2 rounded-full px-2 py-1 md:hidden"
+                className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-1 md:hidden"
               >
-                <LiveMascotEye size={30} />
+                {/* Elsewhere the ring at the other end of this bar is the one. */}
+                {(view === 'chat' || view === 'projects') && <RingEmblem className="h-7 w-7" state={ringState} />}
                 <span translate="no" className="truncate text-sm font-semibold">
                   theONEBOT
                 </span>
               </button>
-            ) : (
-              <div className={`flex items-center gap-2 ${desktopCollapsed ? 'flex' : 'md:hidden'}`}>
-                <LiveMascotEye size={30} />
-              </div>
-            )}
+            ) : null}
 
             <div className={`min-w-0 ${isSimple ? 'hidden md:block' : ''}`}>
               <div className="flex items-center gap-2">
@@ -1407,21 +1442,18 @@ function AppShell({
           </div>
 
           <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* Live mascot caption: what the agents are doing right now. The eye shows
-                here only when the header's left eye is hidden (desktop, sidebar open). */}
-            <MascotBadge
-              eyeClassName={!isSimple && desktopCollapsed ? 'hidden' : 'hidden md:inline-block'}
-            />
-            {/* Traffic-Light Status Pill (Desktop & Dev mode) */}
+            {/* The conversation screens have the ring on the message box. */}
+            {view !== 'chat' && view !== 'projects' && <MascotHub size={38} side="below" caption />}
+            {/* Connection and health. On a phone the ring says it, and this shows up only when something is wrong. */}
             <button
               type="button"
               onClick={() => handleSelectView('health')}
               aria-label={t('openHealthPanel')}
               title={sseConnected && overallHealth === 'healthy' ? t('allGood') : undefined}
-              className={`${isSimple ? 'hidden md:inline-flex' : 'inline-flex'} min-h-[38px] items-center gap-1.5 rounded-full text-xs font-medium transition ${
+              className={`${isSimple || (sseConnected && overallHealth === 'healthy') ? 'hidden md:inline-flex' : 'inline-flex'} min-h-[38px] items-center gap-1.5 rounded-lg text-xs font-medium transition ${
                 sseConnected && overallHealth === 'healthy'
                   ? 'min-w-[38px] justify-center hover:bg-[var(--lb-surface-hi)]'
-                  : 'border px-2.5 py-1'
+                  : 'lb-plain px-2 hover:underline underline-offset-4'
               } ${
                 sseConnected && overallHealth === 'healthy'
                   ? ''
@@ -1461,7 +1493,7 @@ function AppShell({
                 aria-label={t('pendingApprovals', { n: approvals.length })}
                 aria-expanded={approvalsOpen}
                 title={t('approveHere')}
-                className="neu-btn inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1.5 !rounded-full !border-amber-400/50 px-2.5 text-2xs font-semibold text-amber-400"
+                className="neu-btn inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1.5 !rounded-lg !border-amber-400/50 px-2.5 text-2xs font-semibold text-amber-400"
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
                 <span className="font-mono tabular-nums">{approvals.length}</span>
@@ -1478,7 +1510,7 @@ function AppShell({
                 onClick={() => void handlePulseNow()}
                 aria-label={t('refreshCompanion')}
                 title={t('refreshSignals')}
-                className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center rounded-full disabled:opacity-60"
+                className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center disabled:opacity-60"
               >
                 <RefreshCw className={`h-4 w-4 lb-text-accent ${pulsing ? 'animate-spin' : ''}`} />
               </button>
@@ -1574,7 +1606,6 @@ function AppShell({
               liveEventVersion={liveEventVersion}
               injectedSnippet={injectedSnippet}
               uiMode={uiMode}
-              ringState={ringState}
               healthIssuesCount={healthIssuesCount}
               onConsumeSnippet={consumeSnippet}
               onThreadChanged={() =>
@@ -1586,7 +1617,6 @@ function AppShell({
               onOpenHealth={() => handleSelectView('health')}
               onOpenApprovals={() => handleSelectView(isSimple ? 'approvals' : 'activity')}
               onOpenProjects={handleOpenProjects}
-              onOpenLearnings={() => setLearningsOpen(true)}
               onOpenSetup={() => handleSelectView('setup')}
             />
           )}
@@ -1597,7 +1627,6 @@ function AppShell({
               approvals={approvals}
               lastPulseAt={lastPulseAt}
               pulsing={pulsing}
-              ringState={ringState}
               onPulseNow={handlePulseNow}
               signalsConfigured={signalsConfigured}
               pulseProblem={pulseProblem}
@@ -1605,7 +1634,6 @@ function AppShell({
               onOpenIdea={() => handleSelectView('ideas')}
               onOpenLibrary={handleOpenLibraryItem}
               onOpenGoal={() => handleSelectView('goals')}
-              onOpenLearnings={() => setLearningsOpen(true)}
             />
           )}
 
@@ -1613,25 +1641,21 @@ function AppShell({
             <IdeasView
               ideas={ideas}
               pulsing={pulsing}
-              ringState={ringState}
               onPulseNow={handlePulseNow}
               signalsConfigured={signalsConfigured}
               pulseProblem={pulseProblem}
               onRefresh={() => void refreshDomains(['ideas', 'companion'])}
               onOpenThread={(tid) => handleSelectThread(tid)}
               onOpenLibrary={handleOpenLibraryItem}
-              onOpenLearnings={() => setLearningsOpen(true)}
             />
           )}
 
           {view === 'goals' && (
             <GoalsView
               goals={goals}
-              ringState={ringState}
               onRefresh={() => void refreshDomains(['companion', 'autonomy'])}
               onOpenLibrary={handleOpenLibraryItem}
               onCreateGoalChat={(g) => void handleOpenGoalChat(g)}
-              onOpenLearnings={() => setLearningsOpen(true)}
             />
           )}
 
@@ -1639,11 +1663,9 @@ function AppShell({
             <LibraryView
               items={libraryItems}
               selectedItemId={selectedLibraryId}
-              ringState={ringState}
               onConsumeSelectedItem={() => setSelectedLibraryId(null)}
               onRefresh={() => void refreshDomains(['library', 'companion'])}
               onDiscussItem={(item) => void handleDiscussLibraryItem(item)}
-              onOpenLearnings={() => setLearningsOpen(true)}
             />
           )}
 
@@ -1787,7 +1809,7 @@ function AppShell({
             style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
           >
             {isSimple ? (
-              <div className={`mx-auto grid max-w-md gap-1 rounded-full px-1 ${showIdeas ? 'grid-cols-5' : 'grid-cols-4'}`}>
+              <div className={`mx-auto grid max-w-md gap-1 px-1 ${showIdeas ? 'grid-cols-5' : 'grid-cols-4'}`}>
                 <button
                   type="button"
                   onClick={() => {
@@ -1795,7 +1817,7 @@ function AppShell({
                     else handleSelectView('chat');
                   }}
                   aria-label="Chat"
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-2xs font-medium transition ${
+                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
                     view === 'chat' ? 'neu-active lb-text-accent' : 'lb-text-muted'
                   }`}
                 >
@@ -1807,7 +1829,7 @@ function AppShell({
                   type="button"
                   onClick={() => handleSelectView('feed')}
                   aria-label={tc('navFeed')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-2xs font-medium transition ${
+                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
                     view === 'feed' ? 'neu-active lb-text-accent' : 'lb-text-muted'
                   }`}
                 >
@@ -1823,14 +1845,14 @@ function AppShell({
                   type="button"
                   onClick={() => handleSelectView('ideas')}
                   aria-label={tc('navIdeas')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-2xs font-medium transition ${
+                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
                     view === 'ideas' ? 'neu-active lb-text-accent' : 'lb-text-muted'
                   }`}
                 >
                   <Lightbulb className="h-5 w-5 shrink-0" />
                   <span className="truncate">{tc('navIdeas')}</span>
                   {readyIdeasCount > 0 ? (
-                    <span className="absolute top-1 right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-500 px-1 font-mono text-2xs font-bold text-black tabular-nums">
+                    <span className="absolute top-1 right-2.5 flex h-4 min-w-4 items-center justify-center rounded-[5px] bg-emerald-500 px-1 font-mono text-2xs font-bold text-black tabular-nums">
                       {readyIdeasCount}
                     </span>
                   ) : openIdeasCount > 0 ? (
@@ -1843,7 +1865,7 @@ function AppShell({
                   type="button"
                   onClick={() => handleSelectView('goals')}
                   aria-label={tc('navGoals')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-2xs font-medium transition ${
+                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
                     view === 'goals' ? 'neu-active lb-text-accent' : 'lb-text-muted'
                   }`}
                 >
@@ -1855,7 +1877,7 @@ function AppShell({
                   type="button"
                   onClick={() => handleSelectView('library')}
                   aria-label={tc('navLibrary')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-2xs font-medium transition ${
+                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
                     view === 'library' ? 'neu-active lb-text-accent' : 'lb-text-muted'
                   }`}
                 >
@@ -1880,7 +1902,7 @@ function AppShell({
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
                       {item.badge !== undefined && (
-                        <span className="absolute top-0.5 right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-2xs font-bold text-black tabular-nums">
+                        <span className="absolute top-0.5 right-2 flex h-4 min-w-4 items-center justify-center rounded-[5px] bg-amber-500 px-1 font-mono text-2xs font-bold text-black tabular-nums">
                           {item.badge}
                         </span>
                       )}
@@ -1892,17 +1914,6 @@ function AppShell({
           </nav>
         )}
       </div>
-
-      {/* Subtle desktop floating theONEBOT pill (Kestrel Fable 5.2 pattern, non-chat views) */}
-      {/* Hidden on screens with a bottom composer so it never covers Send/Mic. */}
-      {view !== 'chat' && view !== 'terminal' && view !== 'projects' && minimizedLabel === null && (
-        <CompanionMascot
-          variant="pill"
-          state={ringState}
-          onClick={() => setLearningsOpen(true)}
-          className="fixed right-5 bottom-4 z-30"
-        />
-      )}
 
       {/* Companion Behavioral Learnings Sheet */}
       <LearningsSheet
@@ -1944,5 +1955,6 @@ function AppShell({
         onRefresh={() => void loadAll()}
       />
     </div>
+    </MascotHubProvider>
   );
 }

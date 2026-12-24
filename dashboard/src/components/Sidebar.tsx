@@ -45,8 +45,7 @@ import type {
 import type { ColorMode } from '../theme/types';
 import { buildSimpleModeUrl, type UiMode } from '../utils/uiMode';
 import { RingEmblem, type RingState } from './RingEmblem';
-import { Fellow } from './Fellow';
-import { archetypeForSource } from '../mascot/crew';
+import { useBusyPlaces } from './MascotHub';
 import { LANGS, translate, useLang, useT, type Lang } from '../i18n';
 import { chooseLang } from '../i18n/daemonLang';
 import { common } from '../i18n/messages/common';
@@ -124,6 +123,21 @@ function fmtRelative(epochSecs: number): string {
   return `${Math.floor(diff / 86400)}d`;
 }
 
+function sourceDot(source: string): string {
+  switch (source) {
+    case 'claude-code':
+      return 'bg-[color:var(--lb-accent)]';
+    case 'antigravity':
+      return 'bg-emerald-400';
+    case 'codex-cli':
+      return 'bg-sky-400';
+    case 'grok-build':
+      return 'bg-violet-400';
+    default:
+      return 'bg-[var(--lb-text-dim)]';
+  }
+}
+
 function sourceShortLabel(source: string): string {
   if (source === 'claude-code') return 'C';
   if (source === 'antigravity') return 'A';
@@ -175,6 +189,7 @@ export function Sidebar({
 }: SidebarProps) {
   const tr = useT(sidebarMsg);
   const c = useT(common);
+  const busy = useBusyPlaces();
   const lang = useLang();
   const nextLang: Lang = lang === 'en' ? 'pt' : 'en';
   const langTitle = tr('langToggle', { current: LANG_NAMES[lang], next: LANG_NAMES[nextLang] });
@@ -484,7 +499,7 @@ export function Sidebar({
                   }
                   onCloseMobile();
                 }}
-                className={`flex min-h-[40px] pointer-coarse:min-h-[44px] w-full items-center justify-between gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition ${
+                className={`flex min-h-[40px] pointer-coarse:min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition ${
                   active ? 'neu-active lb-text-accent' : 'lb-text-muted hover:bg-[var(--lb-surface-hi)]'
                 }`}
               >
@@ -493,7 +508,7 @@ export function Sidebar({
                   <span>{item.label}</span>
                 </span>
                 {item.badge !== undefined && (
-                  <span className="lb-badge-neutral rounded-full border px-2 py-0.5 font-mono text-2xs font-semibold tabular-nums">
+                  <span className="lb-tag lb-tag-bare text-xs font-semibold lb-badge-neutral font-mono tabular-nums">
                     {item.badge}
                   </span>
                 )}
@@ -595,7 +610,7 @@ export function Sidebar({
               </span>
             </span>
             {(approvalsCount > 0 || healthIssuesCount > 0) && (
-              <span className="lb-badge-warn rounded-full border px-1.5 py-0.5 font-mono text-2xs font-semibold tabular-nums">
+              <span className="lb-tag lb-tag-bare text-xs font-semibold lb-badge-warn font-mono tabular-nums">
                 {approvalsCount + healthIssuesCount}
               </span>
             )}
@@ -616,7 +631,7 @@ export function Sidebar({
                 <span>{tr('approvals')}</span>
               </span>
               {approvalsCount > 0 && (
-                <span className="lb-badge-warn rounded-full border px-2 py-0.5 font-mono text-2xs font-semibold tabular-nums">
+                <span className="lb-tag lb-tag-bare text-xs font-semibold lb-badge-warn font-mono tabular-nums">
                   {approvalsCount}
                 </span>
               )}
@@ -899,8 +914,8 @@ export function Sidebar({
 
           {projectsExpanded && (
             <div className="space-y-1.5">
-              {/* Compact Engine Filter Pills */}
-              <div className="grid grid-cols-5 gap-1 px-0.5 font-mono text-2xs">
+              {/* Engine filter */}
+              <div className="lb-tabs lb-tabs-tight px-1">
                 {(
                   [
                     ['all', tr('filterAll')],
@@ -914,11 +929,8 @@ export function Sidebar({
                     key={key}
                     type="button"
                     onClick={() => setProjectSourceFilter(key)}
-                    className={`truncate rounded-lg px-0.5 py-1 text-center transition ${
-                      projectSourceFilter === key
-                        ? 'neu-active text-[color:var(--lb-gold-hi)]'
-                        : 'bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)] hover:text-[var(--lb-text)]'
-                    }`}
+                    aria-pressed={projectSourceFilter === key}
+                    className="lb-tab"
                   >
                     {label}
                   </button>
@@ -1069,17 +1081,24 @@ export function Sidebar({
                                       }`}
                                     >
                                       <span className="inline-flex min-w-0 items-center gap-1.5">
-                                        <Fellow
-                                          archetype={archetypeForSource(s.source)}
-                                          size={18}
-                                          className="-my-1"
+                                        <span
+                                          aria-hidden="true"
+                                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                            busy.sessions.has(`${s.source}:${s.session_id}`)
+                                              ? 'animate-pulse bg-[color:var(--lb-accent)] ring-2 ring-[color:var(--lb-accent)]/35'
+                                              : sourceDot(s.source)
+                                          }`}
                                         />
                                         <span className="truncate text-[11.5px]">
                                           {s.title || `${sourceShortLabel(s.source)} · ${s.session_id.slice(0, 8)}`}
                                         </span>
                                       </span>
                                       <span className="shrink-0 font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">
-                                        {fmtRelative(s.updated_at)}
+                                        {busy.sessions.has(`${s.source}:${s.session_id}`) ? (
+                                          <span className="lb-text-accent">{tr('agentWorking')}</span>
+                                        ) : (
+                                          fmtRelative(s.updated_at)
+                                        )}
                                       </span>
                                     </button>
                                   );
@@ -1162,6 +1181,7 @@ export function Sidebar({
                 filteredThreads.map((t) => {
                   const isWa = t.channel === 'whatsapp';
                   const selected = view === 'chat' && activeThreadId === t.thread_id;
+                  const mark = busy.threads.get(t.thread_id);
                   return (
                     <button
                       key={t.thread_id}
@@ -1184,7 +1204,9 @@ export function Sidebar({
                       )}
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex min-w-0 items-center gap-1.5">
-                          {isWa ? (
+                          {mark ? (
+                            <RingEmblem className="-my-1 -ml-0.5 h-[18px] w-[18px]" state={mark} />
+                          ) : isWa ? (
                             <Smartphone className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                           ) : (
                             <MessageSquare
@@ -1198,13 +1220,19 @@ export function Sidebar({
                           </span>
                         </span>
                         <span className="shrink-0 font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">
-                          {fmtRelative(t.updated_at)}
+                          {mark ? (
+                            <span className="lb-text-accent">
+                              {tr(mark === 'approval' ? 'waitingForYou' : 'agentWorking')}
+                            </span>
+                          ) : (
+                            fmtRelative(t.updated_at)
+                          )}
                         </span>
                       </div>
                       {(isWa || t.pinned_slot) && (
                         <div className="mt-1 flex items-center gap-1.5 pl-5 font-mono text-2xs">
                           {isWa && (
-                            <span className="rounded bg-emerald-500/12 px-1.5 py-0.2 text-emerald-300">
+                            <span className="text-emerald-300">
                               WhatsApp
                             </span>
                           )}
@@ -1369,7 +1397,7 @@ export function Sidebar({
           />
           <aside
             ref={mobileDrawerRef}
-            className="relative z-10 h-full w-[86vw] max-w-[330px] border-r border-[var(--lb-border)] shadow-2xl"
+            className="relative z-10 h-full w-[86vw] max-w-[330px] border-r bg-[var(--lb-surface)] border-[var(--lb-border)] shadow-2xl"
           >
             {activeRail}
           </aside>

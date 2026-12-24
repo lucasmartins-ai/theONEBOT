@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Copy,
   Edit3,
-  FileText,
   MessageSquare,
   Pin,
   Plus,
@@ -13,9 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import { api, type LibraryItem } from '../api/client';
-import { CompanionMascot } from '../components/CompanionMascot';
+import { MascotBody } from '../components/CompanionMascot';
 import { MarkdownMessage } from '../components/MarkdownMessage';
-import type { RingState } from '../components/RingEmblem';
 import { fmtRelativePast } from '../utils/humanize';
 import { useModalDialog } from '../utils/useModalDialog';
 import { useT } from '../i18n';
@@ -25,11 +23,9 @@ import { libraryMsg, type LibraryKey } from '../i18n/messages/library';
 interface LibraryViewProps {
   items: LibraryItem[];
   selectedItemId?: string | null;
-  ringState?: RingState;
   onConsumeSelectedItem?: () => void;
   onRefresh: () => void;
   onDiscussItem: (item: LibraryItem) => void;
-  onOpenLearnings?: () => void;
 }
 
 type LibraryFilter = 'all' | 'draft' | 'script' | 'decision_sheet' | 'briefing' | 'external';
@@ -47,11 +43,9 @@ const KIND_LABEL: Record<string, LibraryKey> = {
 export function LibraryView({
   items,
   selectedItemId,
-  ringState = 'idle',
   onConsumeSelectedItem,
   onRefresh,
   onDiscussItem,
-  onOpenLearnings,
 }: LibraryViewProps) {
   const t = useT(libraryMsg);
   const c = useT(common);
@@ -220,8 +214,6 @@ export function LibraryView({
   return (
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-4">
-        <CompanionMascot variant="medallion" state={ringState} onClick={onOpenLearnings} />
-
         <div className="flex items-start justify-between gap-3 px-0.5">
           <div>
             <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navLibrary')}</h2>
@@ -232,9 +224,9 @@ export function LibraryView({
           <button
             type="button"
             onClick={() => setCreatingOpen(true)}
-            className="lb-cta-ivory inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold"
+            className="neu-btn-gold inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold"
           >
-            <Plus className="lb-cta-icon h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" />
             <span>{t('newNote')}</span>
           </button>
         </div>
@@ -256,7 +248,7 @@ export function LibraryView({
             />
           </div>
 
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('filterLabel')}>
+          <div className="lb-tabs" role="group" aria-label={t('filterLabel')}>
             {(
               [
                 { id: 'all', label: t('filterAll') },
@@ -271,9 +263,8 @@ export function LibraryView({
                 key={f.id}
                 type="button"
                 onClick={() => setFilter(f.id)}
-                className={`min-h-[36px] pointer-coarse:min-h-[44px] rounded-full px-3 py-1 text-xs font-medium transition ${
-                  filter === f.id ? 'neu-active lb-text-accent' : 'neu-btn lb-text-muted'
-                }`}
+                aria-pressed={filter === f.id}
+                className="lb-tab"
               >
                 {f.label}
               </button>
@@ -283,7 +274,7 @@ export function LibraryView({
 
         {filtered.length === 0 ? (
           <section className="neu-panel flex flex-col items-center px-5 py-12 text-center">
-            <FileText className="h-8 w-8 lb-text-accent" />
+            <MascotBody state="idle" size={84} />
             <h3 className="mt-3 text-base font-semibold">{t('emptyTitle')}</h3>
             <p className="mt-1 max-w-sm text-sm lb-text-muted">
               {t('emptyBody')}
@@ -300,14 +291,14 @@ export function LibraryView({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="lb-badge-neutral rounded-full border px-2 py-0.5 text-2xs font-medium">
+                      <span className="lb-tag lb-badge-neutral">
                         {kindLabel(item.kind)}
                       </span>
-                      <span className="rounded-full border border-[var(--lb-border)] px-2 py-0.5 text-2xs lb-text-dim">
+                      <span className="lb-tag lb-text-dim">
                         {item.source === 'external' ? t('sourceExternal') : 'theONEBOT'}
                       </span>
                       {item.status === 'APPROVED' && (
-                        <span className="lb-badge-ok rounded-full border px-2 py-0.5 text-2xs font-medium">
+                        <span className="lb-tag lb-badge-ok">
                           {t('approved')}
                         </span>
                       )}

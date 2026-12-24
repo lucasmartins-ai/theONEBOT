@@ -32,13 +32,13 @@ interface Props {
 }
 
 const STATUS_STYLE: Record<string, string> = {
-  DONE: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300',
-  RUNNING: 'border-[color:var(--lb-accent)]/40 bg-[color:var(--lb-accent)]/15 text-[color:var(--lb-gold-hi)]',
-  WAITING_APPROVAL: 'border-amber-400/45 bg-amber-500/15 text-amber-200',
-  SUSPENDED_QUOTA: 'border-orange-500/35 bg-orange-500/15 text-orange-300',
-  FAILED: 'border-rose-500/35 bg-rose-500/15 text-rose-300',
-  CANCELLED: 'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]',
-  QUEUED: 'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text)]',
+  DONE: 'lb-badge-ok',
+  RUNNING: 'lb-badge-accent',
+  WAITING_APPROVAL: 'lb-badge-warn',
+  SUSPENDED_QUOTA: 'lb-badge-warn',
+  FAILED: 'lb-badge-err',
+  CANCELLED: 'lb-badge-neutral',
+  QUEUED: 'lb-badge-neutral',
 };
 
 function fmtAgo(epochSecs: number): string {
@@ -289,28 +289,16 @@ export function XRayView({
           </div>
 
           {viewMode === 'dag' && (
-            <div className="flex w-full min-w-0 max-w-full items-center gap-1.5 overflow-x-auto pb-1 font-mono text-2xs [overscroll-behavior-x:contain] sm:w-auto">
-              <button
-                type="button"
-                onClick={() => setSlotFilter('ALL')}
-                className={`shrink-0 rounded-lg px-2.5 py-1 ${
-                  slotFilter === 'ALL' ? 'neu-active text-[color:var(--lb-gold-hi)]' : 'neu-btn text-[var(--lb-text-dim)]'
-                }`}
-              >
-                {tx('all')}
-              </button>
-              {slots.map((s) => (
+            <div className="lb-tabs lb-tabs-tight min-w-0 max-w-full !flex-nowrap overflow-x-auto overflow-y-hidden [overscroll-behavior-x:contain]">
+              {['ALL', ...slots.map((s) => s.slot_id)].map((id) => (
                 <button
-                  key={s.slot_id}
+                  key={id}
                   type="button"
-                  onClick={() => setSlotFilter(s.slot_id)}
-                  className={`shrink-0 rounded-lg px-2.5 py-1 ${
-                    slotFilter === s.slot_id
-                      ? 'neu-active text-[color:var(--lb-gold-hi)]'
-                      : 'neu-btn text-[var(--lb-text-dim)]'
-                  }`}
+                  aria-pressed={slotFilter === id}
+                  onClick={() => setSlotFilter(id)}
+                  className="lb-tab shrink-0"
                 >
-                  {s.slot_id}
+                  {id === 'ALL' ? tx('all') : id}
                 </button>
               ))}
             </div>
@@ -327,14 +315,14 @@ export function XRayView({
                 <div key={`${s.source}:${s.session_id}`} className="neu-well rounded-xl p-3.5">
                   <div className="flex items-center justify-between font-mono text-2xs">
                     <span
-                      className={`rounded px-1.5 py-0.5 uppercase ${
+                      className={`uppercase ${
                         s.source === 'claude-code'
-                          ? 'bg-[color:var(--lb-accent)]/15 text-[color:var(--lb-gold-hi)]'
+                          ? 'text-[color:var(--lb-gold-hi)]'
                           : s.source === 'codex-cli'
-                            ? 'bg-sky-500/15 text-sky-300'
+                            ? 'text-sky-300'
                             : s.source === 'grok-build'
-                              ? 'bg-violet-500/15 text-violet-300'
-                              : 'bg-emerald-500/15 text-emerald-300'
+                              ? 'text-violet-300'
+                              : 'text-emerald-300'
                       }`}
                     >
                       {s.source}
@@ -398,8 +386,8 @@ export function XRayView({
                             {t.task_id}
                           </span>
                           <span
-                            className={`rounded-md border px-1.5 py-0.5 font-mono text-2xs ${
-                              STATUS_STYLE[t.status] ?? 'border-[var(--lb-border-strong)] text-[var(--lb-text)]'
+                            className={`lb-tag shrink-0 font-mono !text-2xs ${
+                              STATUS_STYLE[t.status] ?? 'lb-badge-neutral'
                             }`}
                           >
                             {t.status}
