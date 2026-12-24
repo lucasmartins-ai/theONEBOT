@@ -1,8 +1,8 @@
 /**
- * The ink mascot: a hand-inked gold ring with one living eye and a stone that takes the
- * colour of the state. Frames are drawn in Blender (apps/desktop/icons/source/mascot.py)
- * and packed by build.py; this file only picks which one to show. Twelve drawings a
- * second, like hand animation. Sheets load the first time a state shows.
+ * The ink mascot: a plain gold ring with one living eye; the eye alone tells the state.
+ * Frames are drawn in Blender (apps/desktop/icons/source/mascot.py) and packed by
+ * build.py; this file only picks which one to show. Twelve drawings a second, like hand
+ * animation. Sheets load the first time a state shows.
  */
 import type { ForgeState, Pose } from '../forge/model';
 
@@ -103,9 +103,9 @@ export function drawInk(ctx: CanvasRenderingContext2D, S: number, pose: Pose): v
   const img = pose.animate ? sheet(following ? 'look' : loop.sheet) : null;
   if (!img) {
     // Stills are cut close: inset one that stands in for a loading loop, or it pops in size.
-    const k = pose.animate ? 0.83 : 1;
+    const k = pose.animate ? 0.73 : 1;
     ctx.save();
-    ctx.translate((S * (1 - k)) / 2, S * (1 - k) * 0.35);
+    ctx.translate((S * (1 - k)) / 2, S * (1 - k) * 0.56);
     drawInkStill(ctx, S * k, pose.state);
     ctx.restore();
     return;

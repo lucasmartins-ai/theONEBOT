@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 HERE = Path(__file__).resolve().parent
 DESKTOP = HERE.parents[1]
@@ -31,19 +31,19 @@ INK_DIR = ROOT / "dashboard" / "src" / "mascot" / "ink"
 # 16 px, placed by hand: at this size every pixel is a decision.
 ART16 = """
 ................
-...pppptTpppp...
-..ppppgTTgpppp..
-.ppppHGttGspppp.
-.ppHHGkkkkGGspp.
-.pHHkkwwwwkkGsp.
-.pHkwwaaaawwksp.
-.pHkwaWkkaawksp.
-.pGkwakkkaawksp.
-.pGkwakkkaawksp.
-.pGkwwaaaawwksp.
-.pGGkkwwwwkkGsp.
+...pppppppppp...
+..ppppHHGGpppp..
+.pppHHHHGGGGppp.
+.ppHHHkkkkGGGpp.
+.ppHHkwwwwkGGpp.
+.pHHkwaaaawkGsp.
+.pHGkwaWkawkGsp.
+.pGGkwakkawkGsp.
+.pGGkwaaaawkGsp.
+.ppGGkwwwwkGspp.
 .ppGGGkkkkGsspp.
-..pppsGGGGsppp..
+.pppGGGGGsssppp.
+..ppppGGsspppp..
 ...pppppppppp...
 ................
 """
@@ -51,15 +51,12 @@ KEY = {
     ".": (0, 0, 0, 0),
     "p": (52, 31, 96, 255),
     "k": (43, 18, 38, 255),
-    "g": (207, 111, 30, 255),
     "G": (249, 173, 43, 255),
     "H": (255, 229, 140, 255),
     "s": (207, 111, 30, 255),
     "w": (255, 250, 240, 255),
     "W": (255, 255, 255, 255),
     "a": (30, 190, 162, 255),
-    "t": (23, 168, 147, 255),
-    "T": (120, 244, 216, 255),
 }
 
 
@@ -130,8 +127,8 @@ def icons() -> None:
         full, simple = (Image.open(f"{tmp}/{n}.png").convert("RGBA") for n in ("icon", "icon-small"))
 
         # macOS leaves a margin round the plate; other systems and the web do not.
-        mac, mac_small = tile(full, 824, 0.86), tile(simple, 880, 0.95)
-        web, web_small = tile(full, 984, 0.86), tile(simple, 1000, 0.95)
+        mac, mac_small = tile(full, 824, 0.78), tile(simple, 880, 0.86)
+        web, web_small = tile(full, 984, 0.78), tile(simple, 1000, 0.86)
 
         def at(px: int, big: Image.Image, small: Image.Image) -> Image.Image:
             if px == 16:
@@ -154,12 +151,12 @@ def icons() -> None:
             name = "favicon-32.png" if px == 32 else f"icon-{px}.png"
             at(px, web, web_small).save(PUBLIC / name, optimize=True)
         # Full bleed: the system cuts these. The maskable safe zone is 80% wide.
-        for name, px, k in (("maskable-512.png", 512, 0.72), ("apple-touch-icon.png", 180, 0.86)):
+        for name, px, k in (("maskable-512.png", 512, 0.72), ("apple-touch-icon.png", 180, 0.78)):
             im = with_mascot(full, 1024, 1024 * k).convert("RGB")
             im.resize((px, px), Image.LANCZOS).save(PUBLIC / name, optimize=True)
 
         buf = io.BytesIO()
-        full.crop(full.getchannel("A").getbbox()).resize((round(360 * 0.82), 360), Image.LANCZOS).save(buf, "WEBP", quality=90)
+        ImageOps.pad(full.crop(full.getchannel("A").getbbox()), (360, 360), Image.LANCZOS).save(buf, "WEBP", quality=90)
         uri = "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
         splash = DESKTOP / "src" / "splash.html"
         html, n = re.subn(r"data:image/[a-z]+;base64,[A-Za-z0-9+/=]+", uri, splash.read_text())
@@ -257,15 +254,11 @@ def media() -> None:
             im.paste(cell, (w * k + pad // 2, 10), cell)
             ImageDraw.Draw(im).text((w * k + w // 2, w + 22), names[name], (226, 214, 255), font=font, anchor="mm")
         frames.append(im)
-    # The small stones carry the colour of the state: enlarge that band, so the
-    # palette keeps their pink and blue.
+    # One palette for every frame, or the flat tones flicker.
     wide, tall = frames[0].size
-    strip = Image.new("RGB", (wide, tall * 6 + 260 * 6))
+    strip = Image.new("RGB", (wide, tall * 6))
     for k in range(6):
         strip.paste(frames[k * 12], (0, tall * k))
-        for m in (1, 2, 3):
-            band = frames[k * 12].crop((w * m + 60, 20, w * m + 120, 72)).resize((wide // 3, 260))
-            strip.paste(band, (wide // 3 * (m - 1), tall * 6 + 260 * k))
     palette = strip.quantize(224, method=Image.Quantize.MEDIANCUT)
     flat = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
     MEDIA.mkdir(parents=True, exist_ok=True)

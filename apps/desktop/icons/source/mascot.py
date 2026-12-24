@@ -1,4 +1,4 @@
-"""theONEBOT mascot: a cartoon gold ring with one living eye.
+"""theONEBOT mascot: a plain gold ring, smooth all round, with one living eye.
 
 blender -b --factory-startup --python mascot.py -- <out> <state> [size] [samples] [0..1|all] [file.blend]
 
@@ -73,7 +73,7 @@ def flat(name, color):
 BOIL = []
 
 
-def toon(name, stops, hatch=0.07):
+def toon(name, stops, hatch=0.07, waver=0.11):
     hatch = 0 if SMALL else hatch
     m, nt, em, _ = nodes(name)
     geo = nt.nodes.new("ShaderNodeNewGeometry")
@@ -104,7 +104,7 @@ def toon(name, stops, hatch=0.07):
                 nt.links.new(v, n.inputs[i])
         return n.outputs[0]
 
-    lit = m2("ADD", half.outputs[0], m2("MULTIPLY", m2("SUBTRACT", noise.outputs[0], 0.5), 0.11))
+    lit = m2("ADD", half.outputs[0], m2("MULTIPLY", m2("SUBTRACT", noise.outputs[0], 0.5), waver))
     # Pen strokes carry the shadow a little way into the light.
     win = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(obj.outputs["Window"], win.inputs[0])
@@ -133,7 +133,7 @@ def ink_shell():
     return m
 
 
-GOLD = toon("gold", [(0.0, "#f0932f"), (0.12, "#7d3217"), (0.30, "#cf6f1e"), (0.50, "#f9ad2b"), (0.765, "#a85c1b"), (0.805, "#ffe58c"), (0.955, "#fff9dd")], 0.16)
+GOLD = toon("gold", [(0.0, "#f0932f"), (0.12, "#7d3217"), (0.30, "#cf6f1e"), (0.50, "#f9ad2b"), (0.765, "#a85c1b"), (0.805, "#ffe58c"), (0.955, "#fff9dd")], 0.0, 0.035)
 SKIN = toon("skin", [(0.0, "#4c2580"), (0.46, "#7340b4"), (0.86, "#8f5cd6")], 0.09)
 INK_M, SHELL = flat("ink", INK), ink_shell()
 SHINE = flat("shine", "#fff7d6")
@@ -174,7 +174,7 @@ def add(name, bm, mat, parent=None, outline=0.0):
         g = ob.vertex_groups.new(name="ink")
         for v in me.vertices:
             d = Vector((v.co.x, v.co.y, 0)).normalized().dot(Vector((0.55, -0.83, 0)))
-            g.add([v.index], 1.0 if name in ("gem", "cup", "claw") else 0.20 + 0.80 * max(0.0, 0.5 + 0.5 * d) ** 1.2, "REPLACE")
+            g.add([v.index], 0.20 + 0.80 * max(0.0, 0.5 + 0.5 * d) ** 1.2, "REPLACE")
         m.vertex_group = "ink"
     return ob
 
@@ -203,24 +203,25 @@ root = empty("root")
 turn = empty("turn", root)
 band = empty("band", turn)  # turns round the eye
 
-# --- Ring: a thick hand-forged band with planes, dents and no perfect circle ----
-PROFILE = [  # radius, depth; the front crown leans out so light runs round it
-    (0.650, -0.16), (0.650, 0.05), (0.662, 0.12), (0.735, 0.165), (0.748, 0.180), (0.762, 0.245), (0.800, 0.268),
-    (0.945, 0.215), (0.980, 0.190), (1.055, 0.070), (1.065, 0.030), (1.065, -0.05), (1.02, -0.17), (0.90, -0.22), (0.74, -0.22),
-]
-DENTS = [(214, 0.060, 2.6)]  # angle, depth, half width
+# --- Ring: one plain band, domed and polished. No stone, no edges, no marks. -----
+def dome(n=22):
+    """Section of the band, (radius, depth): a round front, a flatter back."""
+    out = []
+    for i in range(n):
+        a = TAU * i / n
+        out.append((0.857 - 0.207 * math.cos(a), (0.250 if math.sin(a) > 0 else 0.200) * math.sin(a)))
+    return out
+
+
+PROFILE = dome()
 
 
 def wobble(a):
-    return 1 + 0.012 * math.sin(2 * a + 0.7) + 0.009 * math.sin(3 * a + 2.1) + 0.006 * math.sin(7 * a)
+    return 1 + 0.008 * math.sin(2 * a + 0.7) + 0.005 * math.sin(3 * a + 2.1)
 
 
 def on_ring(a, r, z):
     w = wobble(a)
-    edge = max(0.0, (r - 0.80) / 0.265)
-    for at, deep, wide in DENTS:
-        d = (math.degrees(a) - at + 180) % 360 - 180
-        w -= deep * math.exp(-((d / wide) ** 2)) * edge
     # Heavier at the bottom.
     r = 0.65 + (r - 0.65) * (1 + 0.10 * math.cos(a - rad(262)))
     r = 0.72 + (r - 0.65) * 0.78
@@ -236,80 +237,7 @@ for i in range(SEG):
         k = (j + 1) % len(PROFILE)
         bm.faces.new((p[j], q[j], q[k], p[k]))
 ring = add("ring", bm, GOLD, band, outline=0.062)
-bpy.context.view_layer.objects.active = ring
-ring.select_set(True)
-bpy.ops.object.shade_smooth_by_angle(angle=rad(24))
-# Smooth-by-angle goes last in the stack; the outline must come after it.
-ring.modifiers.move(ring.modifiers.find("outline"), len(ring.modifiers) - 1)
 
-
-def pen_line(a0, a1, r0, r1, z, w):
-    """A loose pen line on the front of the band, thick in the middle."""
-    if SMALL:
-        return
-    n = max(26, int(abs(a1 - a0) / 3))
-    pts = [on_ring(rad(a0 + (a1 - a0) * i / n), r0 + (r1 - r0) * i / n, z) for i in range(n + 1)]
-    tube("pen", pts, [max(0.003, w * math.sin(math.pi * (0.03 + 0.94 * i / n)) ** 0.7) for i in range(n + 1)], INK_M, band, squash=0.5)
-
-
-# The inner lip: one line all round, heavy on the lit side where it casts.
-pen_line(52, 236, 0.752, 0.752, 0.215, 0.017)
-pen_line(262, 408, 0.752, 0.752, 0.215, 0.010)
-# Ridge lines, broken the way a hand leaves them, and a tick by each dent.
-pen_line(250, 330, 0.968, 0.962, 0.202, 0.014)
-pen_line(196, 236, 0.965, 0.970, 0.202, 0.011)
-pen_line(20, 52, 0.966, 0.960, 0.204, 0.010)
-
-
-# Shine: two brush strokes, one long and one short, plus a small answer below.
-def stroke(a0, a1, b, w):
-    n = 28
-    pts = [on_ring(rad(a0 + (a1 - a0) * i / n), b, 0.262 - 0.30 * abs(b - 0.79)) for i in range(n + 1)]
-    tube("shine", pts, [max(0.006, w * math.sin(math.pi * (0.06 + 0.88 * i / n)) ** 0.55) for i in range(n + 1)], SHINE, turn, squash=0.35)
-
-
-stroke(122, 160, 0.862, 0.032)
-stroke(111, 116, 0.866, 0.027)
-
-# --- Stone: set on the band, its colour is the state -----------------------------
-STONE = {
-    "idle": ("#0b6b63", "#17a893", "#4be8c4", "#d5fff2"),
-    "thinking": ("#43208a", "#7a45dc", "#ab7dff", "#eee2ff"),
-    "working": ("#123f9c", "#2476ea", "#5cb4ff", "#e0f3ff"),
-    "waiting": ("#9c1456", "#ee2f7f", "#ff7bae", "#ffe3ee"),
-    "done": ("#15702e", "#2fb84c", "#7bea75", "#eaffdc"),
-    "error": ("#5c0f1c", "#a81f2c", "#e0524a", "#ffb9a6"),
-    "quota": ("#8a3a0c", "#d9691a", "#ff9d3c", "#ffe6b8"),
-    "offline": ("#2b2733", "#4a4456", "#6f687c", "#a39bb0"),
-}
-STONE["writing"] = STONE["working"]
-STONE["look"] = STONE["icon"] = STONE["icon-small"] = STONE["idle"]
-STONE = STONE[STATE]
-
-
-def lathe(rows, seg, turn0=0.0):
-    """Closed solid of revolution round +Y: rows of (radius, height)."""
-    bm = bmesh.new()
-    rings = [[bm.verts.new((r * math.cos(a), h, r * math.sin(a))) for a in (turn0 + TAU * i / seg for i in range(seg))] for r, h in rows]
-    for a, b in zip(rings, rings[1:]):
-        for i in range(seg):
-            bm.faces.new((a[i], a[(i + 1) % seg], b[(i + 1) % seg], b[i]))
-    bm.faces.new(rings[0])
-    bm.faces.new(rings[-1])
-    return bm
-
-
-stone = empty("stone", band, (0, 1.045, 0.02))
-stone.rotation_euler = (rad(13), 0, 0)
-stone.scale = (1.28,) * 3
-gem = add("gem", lathe([(0.07, -0.02), (0.265, 0.155), (0.265, 0.185), (0.165, 0.300)], 8, TAU / 16), toon("stone", list(zip((0.0, 0.44, 0.76, 0.945), STONE)), 0.0), stone, outline=0.05)
-for f in gem.data.polygons:
-    f.use_smooth = False
-cup = add("cup", lathe([(0.155, -0.14), (0.150, -0.06), (0.215, 0.05), (0.245, 0.10), (0.215, 0.12)], 24), GOLD, stone, outline=0.05)
-for k in range(4):
-    a = TAU / 8 + k * TAU / 4
-    path = [Vector((q * math.cos(a), h, q * math.sin(a))) for q, h in ((0.225, 0.06), (0.285, 0.13), (0.272, 0.205), (0.225, 0.245))]
-    tube("claw", path, [0.050, 0.046, 0.042, 0.030], GOLD, stone, outline=0.04)
 
 # --- Eye ---------------------------------------------------------------------
 R, EYE_Z = 0.61, -0.04
@@ -427,13 +355,13 @@ add("cheek", bm, SKIN, grin)
 q = CAP
 tube("cheek_edge", [Vector((C_R * math.sin(q) * math.cos(a), -C_R * math.cos(q), C_R * math.sin(q) * math.sin(a))) for a in (TAU * i / 72 for i in range(72))], [0.036] * 72, INK_M, grin, closed=True)
 
-# Stars for a job done.
+# Stars for a job done. They hang in the air: no parent, so the squash leaves them alone.
 stars = []
-for x, y, r in [(-1.22, 0.62, 0.20), (1.15, 0.30, 0.22), (0.98, 1.12, 0.15), (-1.12, -0.52, 0.13)]:
+for x, y, r in [(-1.11, 0.66, 0.20), (1.09, 0.34, 0.22), (0.98, 1.12, 0.15), (-1.12, -0.52, 0.13)]:
     bm = bmesh.new()
     vs = [bm.verts.new((math.cos(a) * q, math.sin(a) * q, 0)) for a, q in ((TAU * i / 8, r if i % 2 == 0 else r * 0.30) for i in range(8))]
     bm.faces.new(vs)
-    ob = add("star", bm, SHINE, root)
+    ob = add("star", bm, SHINE)
     ob.location = (x, y, 0.3)
     bm = bmesh.new()
     vs = [bm.verts.new((math.cos(a) * q, math.sin(a) * q, 0)) for a, q in ((TAU * i / 8, r * 1.42 if i % 2 == 0 else r * 0.62) for i in range(8))]
@@ -518,7 +446,7 @@ def pose(t):
         p["up"] -= 62 * blink(t, 0.62)
         p["spin"] = 7 * math.sin(TAU * t - 0.8)
     elif STATE == "working":
-        # Wide awake and busy: the eye follows the stone, which the ring cranks from side to side.
+        # Wide awake and busy: the eye jumps from side to side and the ring rocks with it.
         turns = [(0, 25), (0.02, -25), (0.27, 25), (0.52, -25), (0.77, 25)]
         crank = track(t, turns, 0.075)
         push = max(bump(t, q, 0.045) for q in (0.04, 0.29, 0.54, 0.79))
@@ -630,9 +558,9 @@ def apply(t, frame=None):
 
 
 cam = bpy.data.cameras.new("c")
-cam.lens, cam.sensor_width = 100, 36
+cam.lens, cam.sensor_width = 112, 36
 # The two states that jump need the air above, not the floor below.
-cam.shift_y = {"waiting": 0.055, "done": 0.02}.get(STATE, 0)
+cam.shift_y = {"waiting": 0.0, "done": -0.01}.get(STATE, -0.045)
 eye = link(bpy.data.objects.new("c", cam))
 eye.location = (0, 0.62, 9.3)
 eye.rotation_euler = (-math.atan2(0.62 - 0.14, 9.3), 0, 0)
