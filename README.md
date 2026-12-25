@@ -4,6 +4,8 @@
 
 <h1 align="center">theONEBOT</h1>
 
+<p align="center"><b>One bot to rule them all.</b></p>
+
 <p align="center">
   Run Claude Code, Codex, Antigravity and Grok Build from one local dashboard,<br>
   on the subscriptions you already have.
@@ -209,6 +211,8 @@ unrelated to the OneBot chat-protocol standard.
 ---
 
 ## Português
+
+**Um bot para a todos governar.**
 
 O theONEBOT roda Claude Code, Codex, Antigravity e Grok Build num painel local só, com as
 assinaturas que você já tem. É um app de computador com um daemon local: ele abre as CLIs

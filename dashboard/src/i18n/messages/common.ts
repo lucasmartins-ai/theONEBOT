@@ -23,8 +23,8 @@ export const common = defineMessages({
     navGoals: 'Goals',
     navLibrary: 'Library',
     navBots: 'Bots',
-    brandTagline: 'One dashboard for all your coding agents',
-    brandTaglineShort: 'All your agents, one place',
+    brandTagline: 'One bot to rule them all',
+    brandTaglineShort: 'One bot to rule them all',
   },
   pt: {
     cancel: 'Cancelar',
@@ -47,7 +47,7 @@ export const common = defineMessages({
     navGoals: 'Metas',
     navLibrary: 'Biblioteca',
     navBots: 'Bots',
-    brandTagline: 'Um painel para todos os seus agentes de código',
-    brandTaglineShort: 'Seus agentes num só lugar',
+    brandTagline: 'Um bot para a todos governar',
+    brandTaglineShort: 'Um bot para a todos governar',
   },
 });

@@ -1,7 +1,7 @@
 {
   "name": "theONEBOT",
   "short_name": "theONEBOT",
-  "description": "One dashboard for all your coding agents: chats, projects, diffs, a PTY terminal and a visual studio.",
+  "description": "One bot to rule them all. Claude Code, Codex, Antigravity and Grok Build in one local dashboard, on the subscriptions you already have.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

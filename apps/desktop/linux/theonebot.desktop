@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=theONEBOT
-Comment=Run Claude Code, Codex, Antigravity and Grok from one local dashboard
+Comment=One bot to rule them all: Claude Code, Codex, Antigravity and Grok in one local dashboard
 Exec="@BINDIR@/theonebot" %u
 Icon=theonebot
 Terminal=false
