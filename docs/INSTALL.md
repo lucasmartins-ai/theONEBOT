@@ -94,6 +94,12 @@ apps/desktop/scripts/package.sh aarch64-apple-darwin
 
 Output goes to `apps/desktop/dist/`. The script only builds and packages; it never publishes anything.
 
+## Next steps
+
+- **Use from your phone (desktop app):** set up Tailscale Serve and QR pairing in [docs/REMOTE.md](REMOTE.md).
+- **Use over WhatsApp (macOS and Linux from source):** desktop packages do not ship `nexus-whatsapp`; build and run with `NEXUS_START_WHATSAPP=1` following [docs/WHATSAPP.md](WHATSAPP.md).
+- **Daily briefings and Ideas:** wire your own JSON signals script in [docs/SIGNALS.md](SIGNALS.md).
+
 ---
 
 # Instalar o theONEBOT (app desktop)
@@ -189,3 +195,9 @@ apps/desktop/scripts/package.sh aarch64-apple-darwin
 ```
 
 O resultado fica em `apps/desktop/dist/`. O script só compila e empacota; não publica nada.
+
+## Próximos passos
+
+- **Usar pelo celular (app desktop):** configure Tailscale Serve e pareamento por QR code em [docs/REMOTE.md](REMOTE.md).
+- **Usar pelo WhatsApp (macOS e Linux pelo código):** os instaladores desktop não incluem o `nexus-whatsapp`; compile e rode com `NEXUS_START_WHATSAPP=1` seguindo [docs/WHATSAPP.md](WHATSAPP.md#whatsapp-no-theonebot).
+- **Briefings diários e Ideias:** conecte seu próprio script de sinais JSON em [docs/SIGNALS.md](SIGNALS.md#script-de-sinais).
