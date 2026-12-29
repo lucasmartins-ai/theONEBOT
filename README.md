@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.2.1)</b></a> ·
+  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.3.0)</b></a> ·
   <a href="#core-promises">Promises</a> ·
   <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -28,7 +28,7 @@
 
 theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. Everything stays on your computer. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
 
-> **Status:** early (v0.2.1). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
+> **Status:** early (v0.3.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
 
 ## Core promises
 
