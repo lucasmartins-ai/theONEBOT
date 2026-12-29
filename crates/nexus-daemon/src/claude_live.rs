@@ -23,8 +23,18 @@ use tokio::task::JoinHandle;
 
 /// Idle processes older than this are killed (they hold the profile's MCP servers).
 pub(crate) const LIVE_IDLE_TTL: Duration = Duration::from_secs(15 * 60);
-/// At most this many idle processes are kept; the oldest goes first.
-pub(crate) const MAX_LIVE_PROCESSES: usize = 3;
+/// At most this many idle processes are kept by default; the oldest goes first.
+pub(crate) const MAX_LIVE_PROCESSES: usize = 6;
+
+fn max_live_processes() -> usize {
+    if cfg!(test) {
+        return MAX_LIVE_PROCESSES;
+    }
+    std::env::var("NEXUS_MAX_LIVE_CLAUDE_PROCESSES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(MAX_LIVE_PROCESSES, |v| v.clamp(1, 12))
+}
 
 /// Everything that fixes how a `claude` process was started.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,13 +97,14 @@ pub(crate) fn take(key: &LiveKey, fingerprint: Option<SessionFingerprint>) -> Op
 }
 
 /// Parks a process after a clean turn, evicting expired ones and, past
-/// [`MAX_LIVE_PROCESSES`], the longest idle. Dropped entries are killed after
+/// `max_live_processes()`, the longest idle. Dropped entries are killed after
 /// the lock is released.
 pub(crate) fn put(key: LiveKey, live: LiveClaude) {
     ensure_reaper();
+    let keep = max_live_processes().saturating_sub(1);
     let evicted = {
         let Ok(mut map) = pool().lock() else { return };
-        let mut out = evict_locked(&mut map, Instant::now(), MAX_LIVE_PROCESSES - 1);
+        let mut out = evict_locked(&mut map, Instant::now(), keep);
         if let Some(old) = map.insert(key, live) {
             out.push(old);
         }
@@ -143,7 +154,7 @@ fn ensure_reaper() {
         loop {
             tick.tick().await;
             let evicted = match pool().lock() {
-                Ok(mut map) => evict_locked(&mut map, Instant::now(), MAX_LIVE_PROCESSES),
+                Ok(mut map) => evict_locked(&mut map, Instant::now(), max_live_processes()),
                 Err(_) => Vec::new(),
             };
             drop(evicted);

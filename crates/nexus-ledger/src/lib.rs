@@ -2586,6 +2586,41 @@ impl Ledger {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Boot-only: root tasks left `QUEUED` before `before` with no checkpoint
+    /// and not belonging to any Swarm (`swarms` / `swarm_nodes`). Their in-memory
+    /// admission worker vanished on restart so leaving them `QUEUED` would wedge
+    /// the UI queue indefinitely.
+    pub async fn list_stale_queued_root_tasks(&self, before: i64) -> Result<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT task_id FROM tasks
+             WHERE status = 'QUEUED'
+               AND parent_task_id IS NULL
+               AND checkpoint_json IS NULL
+               AND created_at <= ?
+               AND task_id NOT IN (SELECT root_task_id FROM swarms)
+               AND task_id NOT IN (SELECT task_id FROM swarm_nodes)
+             ORDER BY created_at ASC",
+        )
+        .bind(before)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|r| r.try_get("task_id")).collect()
+    }
+
+    /// Marks one orphaned root `QUEUED` task `FAILED` if still `QUEUED` without
+    /// a checkpoint. Returns whether it changed.
+    pub async fn fail_stale_queued_task(&self, task_id: &str, now: i64) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE tasks SET status = 'FAILED', updated_at = ?
+             WHERE task_id = ? AND status = 'QUEUED' AND checkpoint_json IS NULL",
+        )
+        .bind(now)
+        .bind(task_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Runtime self-heal counterpart to [`recover_stale_running_crons`]: recovers
     /// cron rows left in `RUNNING` longer than `min_age_secs` that are NOT in
     /// the watchdog's active `in_flight` set. Returns `(cron_id, name)` pairs.
@@ -5176,6 +5211,32 @@ mod tests {
         assert_eq!(
             ledger.get_task("t_cp").await.unwrap().unwrap().status,
             TaskStatus::Running
+        );
+
+        ledger
+            .insert_task(&root("t_q_orphan", TaskStatus::Queued))
+            .await
+            .unwrap();
+        ledger
+            .insert_task(&NewTask {
+                parent_task_id: Some("t_done"),
+                ..root("t_q_child", TaskStatus::Queued)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            ledger.list_stale_queued_root_tasks(i64::MAX).await.unwrap(),
+            vec!["t_q_orphan".to_owned()]
+        );
+        assert!(ledger.fail_stale_queued_task("t_q_orphan", 9).await.unwrap());
+        assert!(!ledger.fail_stale_queued_task("t_q_orphan", 9).await.unwrap());
+        assert_eq!(
+            ledger.get_task("t_q_orphan").await.unwrap().unwrap().status,
+            TaskStatus::Failed
+        );
+        assert_eq!(
+            ledger.get_task("t_q_child").await.unwrap().unwrap().status,
+            TaskStatus::Queued
         );
     }
 

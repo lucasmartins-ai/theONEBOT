@@ -1,8 +1,8 @@
 //! Coordinated multi-agent Swarm engine built on top of [`DagOrchestrator`].
 //!
 //! Enforces Plan-First coordination, deterministic DAG + `owned_paths` conflict
-//! validation, bounded parallel waves (1..=4), live steering, sequential Tier 2
-//! branch merges, and restart recovery (`PAUSED`).
+//! validation, bounded parallel waves (1..=5, shared global worker pool), live
+//! steering, sequential Tier 2 branch merges, and restart recovery (`PAUSED`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -32,7 +32,18 @@ use crate::{
 
 pub const MAX_SWARM_NODES: usize = 5;
 pub const DEFAULT_SWARM_CONCURRENCY: i64 = 3;
-pub const MAX_SWARM_CONCURRENCY: i64 = 4;
+pub const MAX_SWARM_CONCURRENCY: i64 = 5;
+pub const DEFAULT_GLOBAL_SWARM_WORKERS: usize = 6;
+
+fn global_swarm_worker_limit() -> usize {
+    if cfg!(test) {
+        return DEFAULT_GLOBAL_SWARM_WORKERS;
+    }
+    std::env::var("NEXUS_MAX_CONCURRENT_SWARM_WORKERS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(DEFAULT_GLOBAL_SWARM_WORKERS, |v| v.clamp(2, 12))
+}
 
 fn default_role() -> String {
     "coder".to_owned()
@@ -395,6 +406,7 @@ pub struct SwarmRunner {
     orch: DagOrchestrator,
     runtime: Arc<Mutex<SwarmRuntimeState>>,
     live_sink: Option<Arc<dyn SwarmLiveSink>>,
+    global_worker_sem: Arc<Semaphore>,
 }
 
 impl SwarmRunner {
@@ -403,7 +415,13 @@ impl SwarmRunner {
             orch,
             runtime: Arc::default(),
             live_sink: None,
+            global_worker_sem: Arc::new(Semaphore::new(global_swarm_worker_limit())),
         }
+    }
+
+    pub fn with_global_worker_limit(mut self, limit: usize) -> Self {
+        self.global_worker_sem = Arc::new(Semaphore::new(limit.clamp(1, 12)));
+        self
     }
 
     pub fn with_live_sink(mut self, sink: Arc<dyn SwarmLiveSink>) -> Self {
@@ -1547,15 +1565,30 @@ impl SwarmRunner {
     }
 
     async fn run_wave_loop(&self, swarm_id: String, project: ProjectSpec, notify: Arc<Notify>) {
+        type GlobalAcqFuture = std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = std::result::Result<
+                            tokio::sync::OwnedSemaphorePermit,
+                            tokio::sync::AcquireError,
+                        >,
+                    > + Send,
+            >,
+        >;
+
         let mut in_flight: HashSet<String> = HashSet::new();
         let mut join_set: JoinSet<(String, Result<CodeTaskOutcome>)> = JoinSet::new();
         let mut sem: Option<Arc<Semaphore>> = None;
+        let mut reserved_global_permit: Option<tokio::sync::OwnedSemaphorePermit> = None;
+        let mut pending_global_acq: Option<GlobalAcqFuture> = None;
 
         loop {
             let Some(swarm) = self.orch.ledger().get_swarm(&swarm_id).await.ok().flatten() else {
+                drop(reserved_global_permit.take());
                 break;
             };
             if swarm.status != SwarmStatus::Running {
+                drop(reserved_global_permit.take());
                 break;
             }
             let paused_or_cancelled = {
@@ -1563,6 +1596,7 @@ impl SwarmRunner {
                 rt.paused.contains(&swarm_id) || rt.cancelled.contains(&swarm_id)
             };
             if paused_or_cancelled {
+                drop(reserved_global_permit.take());
                 break;
             }
 
@@ -1637,7 +1671,9 @@ impl SwarmRunner {
                 .map(|n| (n.node_key.clone(), n.stage))
                 .collect();
 
-            // Dispatch ready nodes up to `max_concurrency`.
+            let mut need_global_slot = false;
+
+            // Dispatch ready nodes up to `max_concurrency` and the FIFO global pool.
             for node in &nodes {
                 if in_flight.contains(&node.node_key) || node.stage != SwarmNodeStage::Queued {
                     continue;
@@ -1649,8 +1685,19 @@ impl SwarmRunner {
                 if !deps_done {
                     continue;
                 }
-                let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+                let Ok(swarm_permit) = Arc::clone(&semaphore).try_acquire_owned() else {
                     break;
+                };
+                let global_permit = match reserved_global_permit.take() {
+                    Some(p) => p,
+                    None => match Arc::clone(&self.global_worker_sem).try_acquire_owned() {
+                        Ok(p) => p,
+                        Err(_) => {
+                            drop(swarm_permit);
+                            need_global_slot = true;
+                            break;
+                        }
+                    },
                 };
                 in_flight.insert(node.node_key.clone());
                 {
@@ -1667,7 +1714,8 @@ impl SwarmRunner {
                 let project_id = swarm.project_id.clone();
                 let swarm_id_c = swarm_id.clone();
                 join_set.spawn(async move {
-                    let _permit = permit;
+                    let _swarm_permit = swarm_permit;
+                    let _global_permit = global_permit;
                     let res = runner
                         .execute_single_node(&swarm_id_c, &project_id, &node_c, &proj_c)
                         .await;
@@ -1675,13 +1723,25 @@ impl SwarmRunner {
                 });
             }
 
-            if join_set.is_empty() {
+            // Release any unused prefetched global permit immediately so waiting swarms proceed.
+            drop(reserved_global_permit.take());
+
+            if join_set.is_empty() && !need_global_slot {
                 let _ = self.try_finalize_swarm(&swarm_id).await;
                 break;
             }
 
+            if need_global_slot {
+                if pending_global_acq.is_none() {
+                    pending_global_acq =
+                        Some(Box::pin(Arc::clone(&self.global_worker_sem).acquire_owned()));
+                }
+            } else {
+                pending_global_acq = None;
+            }
+
             tokio::select! {
-                Some(joined) = join_set.join_next() => {
+                Some(joined) = join_set.join_next(), if !join_set.is_empty() => {
                     if let Ok((nk, outcome)) = joined {
                         in_flight.remove(&nk);
                         {
@@ -1690,6 +1750,19 @@ impl SwarmRunner {
                         }
                         let _swarm_lock = self.acquire_swarm_lock(&swarm_id).await;
                         self.handle_node_completion_locked(&swarm_id, &swarm.project_id, &nk, &project, outcome).await;
+                    }
+                }
+                res = async {
+                    pending_global_acq
+                        .as_mut()
+                        .expect("guarded by is_some")
+                        .as_mut()
+                        .await
+                }, if pending_global_acq.is_some() => {
+                    pending_global_acq = None;
+                    match res {
+                        Ok(p) => reserved_global_permit = Some(p),
+                        Err(_) => break,
                     }
                 }
                 _ = notify.notified() => {}
@@ -2622,5 +2695,174 @@ chain = ["codex-sub"]
             std::fs::read_to_string(repo.join("file_b.txt")).unwrap(),
             "steered-b\n"
         );
+    }
+
+    #[tokio::test]
+    async fn global_worker_pool_serializes_across_swarms_without_premature_finalize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo).await;
+
+        let claude_coder = write_exec(
+            tmp.path(),
+            "fake-claude-pool",
+            r#"input=$(cat)
+if printf '%s' "$input" | grep -q "Owned paths (confine edits to these paths): file_s1.txt"; then
+  echo "s1" > file_s1.txt
+else
+  echo "s2" > file_s2.txt
+fi
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"pool test"}}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":5,"output_tokens":3}}\n'"#,
+        );
+        let codex_reviewer = write_exec(
+            tmp.path(),
+            "fake-codex-pool",
+            r#"cat >/dev/null
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"APPROVED\\nClean."}}\n'
+printf '{"type":"turn.completed","usage":{"input_tokens":4,"output_tokens":2}}\n'"#,
+        );
+
+        let cfg_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            format!(
+                r#"
+[slots.claude-sub]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "default"
+binary = "{claude_coder}"
+
+[slots.codex-sub]
+kind = "cli_sub"
+driver = "codex-cli"
+model_family = "openai"
+model = "default"
+binary = "{codex_reviewer}"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 2
+default_task_budget_usd = 0.0
+
+[roles.coder]
+strategy = "subscription_first"
+chain = ["claude-sub"]
+
+[roles.reviewer]
+strategy = "different_family_than_author"
+chain = ["codex-sub"]
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+
+        let orch = DagOrchestrator::new(
+            ledger.clone(),
+            Arc::new(router),
+            WorktreeManager::new(tmp.path().join("worktrees")),
+            DlpRedactor::new(DlpConfig::default()),
+        );
+        let runner = SwarmRunner::new(orch).with_global_worker_limit(1);
+
+        let proj = ProjectSpec {
+            repo_path: repo.to_string_lossy().into_owned(),
+            test_cmd: Some("git status --short".into()),
+            lint_cmd: None,
+            role_overrides: BTreeMap::new(),
+        };
+
+        let s1 = runner
+            .create_and_plan(
+                "demo",
+                &proj,
+                CreateSwarmRequest {
+                    goal: "Single task swarm 1".into(),
+                    autonomy_mode: SwarmAutonomyMode::Assisted,
+                    max_concurrency: 1,
+                    auto_start: false,
+                    source_hint: Some("claude".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let s2 = runner
+            .create_and_plan(
+                "demo",
+                &proj,
+                CreateSwarmRequest {
+                    goal: "Single task swarm 2".into(),
+                    autonomy_mode: SwarmAutonomyMode::Assisted,
+                    max_concurrency: 1,
+                    auto_start: false,
+                    source_hint: Some("claude".into()),
+                },
+            )
+            .await
+            .unwrap();
+
+        let single_node = |key: &str, path: &str| {
+            vec![PlannedNode {
+                node_key: key.into(),
+                role: "coder".into(),
+                fellow: Some("sage".into()),
+                title: key.into(),
+                objective: format!("Write {path}"),
+                owned_paths: vec![path.into()],
+                depends_on: Vec::new(),
+                preferred_source: "claude".into(),
+            }]
+        };
+
+        // Hold the single global permit while launching swarm B so its wave loop must
+        // register on `global_worker_sem` (FIFO) rather than finalizing early.
+        let held = Arc::clone(&runner.global_worker_sem)
+            .acquire_owned()
+            .await
+            .unwrap();
+        runner
+            .approve_plan(&s2.swarm.swarm_id, &proj, Some(single_node("w2", "file_s2.txt")))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let mid = runner.get_snapshot(&s2.swarm.swarm_id).await.unwrap().unwrap();
+        assert_eq!(mid.swarm.status, SwarmStatus::Running);
+        assert_eq!(mid.nodes[0].stage, SwarmNodeStage::Queued);
+
+        // Dropping the held permit wakes swarm B natively in FIFO order, then swarm A runs.
+        drop(held);
+        runner
+            .approve_plan(&s1.swarm.swarm_id, &proj, Some(single_node("w1", "file_s1.txt")))
+            .await
+            .unwrap();
+
+        for sid in [&s2.swarm.swarm_id, &s1.swarm.swarm_id] {
+            let mut reached = false;
+            for _ in 0..80 {
+                let snap = runner.get_snapshot(sid).await.unwrap().unwrap();
+                if snap.nodes[0].stage == SwarmNodeStage::AwaitingMerge {
+                    reached = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert!(reached, "swarm {sid} did not finish waiting on global pool");
+        }
     }
 }

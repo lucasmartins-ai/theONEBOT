@@ -21,6 +21,7 @@ import { useT } from '../i18n';
 import { swarmMsg } from '../i18n/messages/swarm';
 import { swarmStore, useAllSwarms, useSwarmMeta } from '../live/swarmStore';
 import type { Archetype, Mood } from '../mascot/crew';
+import { sortSwarmsActiveFirst } from '../utils/projectRadar';
 import { parseDelegationTokens } from './projects/ProjectComposer';
 import { fmtAgo } from './projects/projectHelpers';
 import { SwarmCommandCenter } from './projects/SwarmCommandCenter';
@@ -116,6 +117,8 @@ interface SwarmsHubViewProps {
   inspectorTab: InspectorTab;
   defaultProjectId?: string | null;
   launchNonce?: number;
+  prefillGoal?: string | null;
+  onConsumePrefillGoal?: () => void;
   onSelectSwarm: (swarmId: string | null, projectId?: string | null) => void;
   onSelectNode: (nodeKey: string | null) => void;
   onChangeInspectorTab: (tab: InspectorTab) => void;
@@ -129,6 +132,8 @@ export function SwarmsHubView({
   inspectorTab,
   defaultProjectId = null,
   launchNonce = 0,
+  prefillGoal = null,
+  onConsumePrefillGoal,
   onSelectSwarm,
   onSelectNode,
   onChangeInspectorTab,
@@ -176,6 +181,13 @@ export function SwarmsHubView({
     if (launchNonce <= 0) return;
     requestAnimationFrame(() => goalRef.current?.focus());
   }, [launchNonce]);
+
+  useEffect(() => {
+    if (!prefillGoal) return;
+    setGoal(prefillGoal);
+    onConsumePrefillGoal?.();
+    requestAnimationFrame(() => goalRef.current?.focus());
+  }, [prefillGoal, onConsumePrefillGoal]);
 
   useEffect(() => {
     const el = goalRef.current;
@@ -240,10 +252,11 @@ export function SwarmsHubView({
     );
   }
 
-  const activeSwarms = swarms.filter(isSwarmActive);
-  const attentionSwarms = swarms.filter(needsAttention);
+  const orderedSwarms = useMemo(() => sortSwarmsActiveFirst(swarms), [swarms]);
+  const activeSwarms = orderedSwarms.filter(isSwarmActive);
+  const attentionSwarms = orderedSwarms.filter(needsAttention);
   const visibleSwarms =
-    filter === 'active' ? activeSwarms : filter === 'needs' ? attentionSwarms : swarms;
+    filter === 'active' ? activeSwarms : filter === 'needs' ? attentionSwarms : orderedSwarms;
 
   const submit = async () => {
     const parsed = parseDelegationTokens(goal);

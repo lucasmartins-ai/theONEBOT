@@ -448,6 +448,58 @@ export interface ProjectInfo {
   sources?: string[];
 }
 
+export interface ArchivedProjectEntry {
+  archived_at: number;
+  reason?: string | null;
+}
+
+export interface ArchiveSuggestionItem {
+  project_id: string;
+  project_name: string;
+  reason_code: 'finished_clean' | 'stale_clean' | string;
+  reason: string;
+  evidence: string[];
+  last_activity_at: number;
+  completed_swarms: number;
+  completed_tasks: number;
+}
+
+export type FollowUpDomain =
+  | 'security'
+  | 'bugs'
+  | 'performance'
+  | 'release'
+  | 'content'
+  | 'followup';
+
+export interface FollowUpSuggestionItem {
+  suggestion_id: string;
+  project_id: string;
+  project_name: string;
+  kind: string;
+  domain: FollowUpDomain | string;
+  recommended_mode: 'review' | 'swarm' | 'chat' | string;
+  swarm_id?: string | null;
+  node_key?: string | null;
+  title: string;
+  reason: string;
+  action_prompt: string;
+  evidence: string[];
+  matched_keywords: string[];
+  base_score: number;
+  fuzzy_score: number;
+  final_score: number;
+  updated_at: number;
+}
+
+export interface ProjectRadarResponse {
+  generated_at: number;
+  query?: string | null;
+  archived: Record<string, ArchivedProjectEntry>;
+  archive_suggestions: ArchiveSuggestionItem[];
+  follow_ups: FollowUpSuggestionItem[];
+}
+
 export interface HarnessOverview {
   harness_md_present: boolean;
   skills_count: number;
@@ -517,11 +569,21 @@ export interface ExternalTurnResponse {
 export interface ExternalTurnQueuedResponse {
   task_id: string;
   status: string;
+  queued?: boolean;
   source: string;
   session_id?: string | null;
   handed_off_from?: string | null;
   project_id: string;
   repo_path: string;
+}
+
+export interface ExternalTurnCapacity {
+  max_concurrent: number;
+  max_per_bucket: number;
+  max_queued: number;
+  active: number;
+  queued: number;
+  available: number;
 }
 
 export interface ActiveExternalTurn {
@@ -532,6 +594,7 @@ export interface ActiveExternalTurn {
   handed_off_from?: string | null;
   prompt_snippet: string;
   stage: string;
+  bucket?: string | null;
   last_tool?: string | null;
   /** Newest tool steps, oldest first (daemon caps the list; see steps_dropped). */
   steps?: TurnStep[];
@@ -1153,6 +1216,31 @@ export const api = {
       roles: RoleRoute[];
     }>('/api/v1/routing'),
   projects: () => request<{ projects: ProjectInfo[]; active_worktrees: string[] }>('/api/v1/projects'),
+  projectRadar: (params?: { q?: string; projectId?: string; limit?: number; fresh?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.projectId) qs.set('project_id', params.projectId);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.fresh) qs.set('fresh', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ProjectRadarResponse>(`/api/v1/projects/radar${suffix}`);
+  },
+  setProjectArchive: (projectId: string, archived: boolean, reason?: string) =>
+    request<{ project_id: string; archived: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/archive`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ archived, reason }),
+      },
+    ),
+  dismissArchiveSuggestion: (projectId: string, days?: number) =>
+    request<{ project_id: string; dismissed_until: number }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/archive-suggestion/dismiss`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ days }),
+      },
+    ),
   projectSessions: (projectId: string, source?: string, limit = 120, profile?: string) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (source) params.set('source', source);
@@ -1205,9 +1293,11 @@ export const api = {
       body: JSON.stringify({ ...body, background: true }),
     }),
   activeExternalTurns: () =>
-    request<{ active: ActiveExternalTurn[]; recent: CompletedExternalTurn[] }>(
-      '/api/v1/sessions/external/active',
-    ),
+    request<{
+      active: ActiveExternalTurn[];
+      recent: CompletedExternalTurn[];
+      capacity?: ExternalTurnCapacity;
+    }>('/api/v1/sessions/external/active'),
   tasks: () => request<{ tasks: TaskItem[] }>('/api/v1/tasks'),
   launchCodeTask: (projectId: string, objective: string, requireMergeApproval = true) =>
     request<{ task_id: string; project_id: string; status: string }>('/api/v1/tasks/code', {

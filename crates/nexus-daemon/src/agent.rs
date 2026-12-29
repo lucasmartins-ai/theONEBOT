@@ -3407,58 +3407,93 @@ fn agent_resume_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
 /// `RUNNING` that no resume path owns: no checkpoint (external resume, code
 /// pipeline, agent checkpoint) and no loop progress file that
 /// [`resume_interrupted_loops_at_boot`] will relaunch or settle. Their workers died with that process,
-/// so without this they stay `RUNNING` forever. Returns how many were failed.
+/// Fails both orphaned `RUNNING` tasks and orphaned root `QUEUED` tasks left
+/// behind by a previous daemon process, so neither stays stuck forever.
+/// Returns how many were failed.
 pub async fn fail_orphaned_tasks_at_boot(state: &DaemonState, boot_now: i64) -> usize {
-    let ids = match state.ledger.list_stale_running_tasks(boot_now).await {
-        Ok(ids) => ids,
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot list stale RUNNING tasks at boot");
-            return 0;
-        }
-    };
     let mut failed = 0usize;
-    for task_id in ids {
-        // Same test `resume_interrupted_loops_at_boot` acts on. External
-        // sessions keep a markdown `progress.md` at this path too, which does
-        // not parse as a loop file and must not keep the task alive.
-        let loop_will_resume = crate::progress::loop_progress_path(&state.artifacts_dir, &task_id)
-            .and_then(|p| crate::progress::load(&p))
-            .is_some_and(|p| {
-                p.task_id == task_id
-                    && matches!(
-                        p.status,
-                        ProgressStatus::InProgress | ProgressStatus::WaitingApproval
-                    )
-            });
-        if loop_will_resume {
-            continue;
-        }
-        match state
-            .ledger
-            .fail_stale_running_task(&task_id, boot_now)
-            .await
-        {
-            Ok(true) => {
-                failed += 1;
-                let _ = state
+
+    match state.ledger.list_stale_running_tasks(boot_now).await {
+        Ok(ids) => {
+            for task_id in ids {
+                // Same test `resume_interrupted_loops_at_boot` acts on. External
+                // sessions keep a markdown `progress.md` at this path too, which does
+                // not parse as a loop file and must not keep the task alive.
+                let loop_will_resume =
+                    crate::progress::loop_progress_path(&state.artifacts_dir, &task_id)
+                        .and_then(|p| crate::progress::load(&p))
+                        .is_some_and(|p| {
+                            p.task_id == task_id
+                                && matches!(
+                                    p.status,
+                                    ProgressStatus::InProgress | ProgressStatus::WaitingApproval
+                                )
+                        });
+                if loop_will_resume {
+                    continue;
+                }
+                match state
                     .ledger
-                    .append_event(
-                        &task_id,
-                        EventType::Error,
-                        &json!({
-                            "error": pick("interrupted by the daemon restart", "interrompida pelo reinício do daemon"),
-                            "resumable": false,
-                        })
-                        .to_string(),
-                    )
-                    .await;
-            }
-            Ok(false) => {}
-            Err(e) => {
-                tracing::warn!(task_id = %task_id, error = %e, "cannot fail stale RUNNING task")
+                    .fail_stale_running_task(&task_id, boot_now)
+                    .await
+                {
+                    Ok(true) => {
+                        failed += 1;
+                        let _ = state
+                            .ledger
+                            .append_event(
+                                &task_id,
+                                EventType::Error,
+                                &json!({
+                                    "error": pick("interrupted by the daemon restart", "interrompida pelo reinício do daemon"),
+                                    "resumable": false,
+                                })
+                                .to_string(),
+                            )
+                            .await;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(task_id = %task_id, error = %e, "cannot fail stale RUNNING task")
+                    }
+                }
             }
         }
+        Err(e) => tracing::warn!(error = %e, "cannot list stale RUNNING tasks at boot"),
     }
+
+    match state.ledger.list_stale_queued_root_tasks(boot_now).await {
+        Ok(ids) => {
+            for task_id in ids {
+                match state.ledger.fail_stale_queued_task(&task_id, boot_now).await {
+                    Ok(true) => {
+                        failed += 1;
+                        let _ = state
+                            .ledger
+                            .append_event(
+                                &task_id,
+                                EventType::Error,
+                                &json!({
+                                    "error": pick(
+                                        "interrupted by the daemon restart while queued",
+                                        "interrompida pelo reinício do daemon enquanto aguardava na fila",
+                                    ),
+                                    "resumable": false,
+                                })
+                                .to_string(),
+                            )
+                            .await;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!(task_id = %task_id, error = %e, "cannot fail stale QUEUED task")
+                    }
+                }
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "cannot list stale QUEUED tasks at boot"),
+    }
+
     failed
 }
 

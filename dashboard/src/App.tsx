@@ -43,6 +43,7 @@ import {
   type ExternalSession,
   type ExternalSource,
   type FeedItem,
+  type FollowUpSuggestionItem,
   type GoalItem,
   type HarnessOverview,
   type HealthDetailsResponse,
@@ -51,6 +52,7 @@ import {
   type McpToolsResponse,
   type PoolUsageSummary,
   type ProjectInfo,
+  type ProjectRadarResponse,
   type RoleRoute,
   type SlotStatus,
   type TaskItem,
@@ -285,7 +287,9 @@ function AppShell({
   const [hubInspectorTab, setHubInspectorTab] = useState<InspectorTab>('live');
   const [hubProjectId, setHubProjectId] = useState<string | null>(null);
   const [hubLaunchNonce, setHubLaunchNonce] = useState(0);
+  const [hubPrefillGoal, setHubPrefillGoal] = useState<string | null>(null);
   const [projectFocusTarget, setProjectFocusTarget] = useState<ProjectFocusTarget | null>(null);
+  const [projectRadar, setProjectRadar] = useState<ProjectRadarResponse | null>(null);
 
   const allSwarms = useAllSwarms();
   const globalSwarmAttention = useGlobalSwarmAttention();
@@ -578,6 +582,15 @@ function AppShell({
                 setClaudeProfiles(ext.claude_profiles);
               }
             }),
+          );
+          jobs.push(
+            api
+              .projectRadar()
+              .then((radar) => {
+                if (authEpochRef.current !== epoch) return;
+                setProjectRadar(radar);
+              })
+              .catch(() => {}),
           );
         }
 
@@ -937,6 +950,15 @@ function AppShell({
       } else if (t === 'CRON_RUN') {
         enqueueDomains(['crons', 'health', 'tasks']);
       } else if (t === 'COMPANION_PULSE' || t === 'GOAL_TICK') {
+        const p = ev.payload as
+          | { project_archive_updated?: unknown; project_archive_dismissed?: unknown }
+          | null;
+        if (
+          p &&
+          (p.project_archive_updated !== undefined || p.project_archive_dismissed !== undefined)
+        ) {
+          enqueueDomains(['projects']);
+        }
         enqueueDomains(['companion', 'autonomy']);
       } else if (t === 'IDEA_UPDATED') {
         enqueueDomains(['ideas', 'companion']);
@@ -1216,6 +1238,86 @@ function AppShell({
       setView('projects');
     },
     [],
+  );
+
+  const handleToggleProjectArchive = useCallback(
+    async (projectId: string, archived: boolean, reason?: string) => {
+      setProjectRadar((prev) => {
+        if (!prev) return prev;
+        const nextArchived = { ...prev.archived };
+        if (archived) {
+          nextArchived[projectId] = { archived_at: Math.floor(Date.now() / 1000), reason: reason ?? null };
+        } else {
+          delete nextArchived[projectId];
+        }
+        return {
+          ...prev,
+          archived: nextArchived,
+          archive_suggestions: prev.archive_suggestions.filter((s) => s.project_id !== projectId),
+        };
+      });
+      try {
+        await api.setProjectArchive(projectId, archived, reason);
+        const fresh = await api.projectRadar({ fresh: true });
+        setProjectRadar(fresh);
+      } catch {
+        // Reconcile on next poll or refresh.
+      }
+    },
+    [],
+  );
+
+  const handleDismissArchiveSuggestion = useCallback(async (projectId: string) => {
+    setProjectRadar((prev) =>
+      prev
+        ? {
+            ...prev,
+            archive_suggestions: prev.archive_suggestions.filter((s) => s.project_id !== projectId),
+          }
+        : prev,
+    );
+    try {
+      await api.dismissArchiveSuggestion(projectId);
+      const fresh = await api.projectRadar({ fresh: true });
+      setProjectRadar(fresh);
+    } catch {
+      // Ignore transient failures.
+    }
+  }, []);
+
+  const handleRunFollowUp = useCallback(
+    (item: FollowUpSuggestionItem) => {
+      if (item.recommended_mode === 'review' && item.swarm_id) {
+        handleOpenSwarmInProject(
+          item.swarm_id,
+          item.project_id,
+          item.node_key ?? null,
+          item.kind === 'review_merge' ? 'diff' : 'live',
+        );
+        return;
+      }
+      if (item.recommended_mode === 'swarm') {
+        navSeqRef.current += 1;
+        setHubSwarmId(null);
+        setHubNodeKey(null);
+        setHubInspectorTab('live');
+        setHubProjectId(item.project_id);
+        setHubPrefillGoal(item.action_prompt);
+        setHubLaunchNonce((n) => n + 1);
+        setView('swarms');
+        return;
+      }
+      navSeqRef.current += 1;
+      setActiveProjectId(item.project_id);
+      setActiveExternalSession(null);
+      setProjectFocusTarget({
+        seq: Date.now(),
+        tab: 'cockpit',
+        draftPrompt: item.action_prompt,
+      });
+      setView('projects');
+    },
+    [handleOpenSwarmInProject],
   );
 
   const handleToggleUiMode = (nextMode: UiMode) => {
@@ -1564,6 +1666,7 @@ function AppShell({
         approvalsCount={approvals.length}
         swarms={allSwarms}
         swarmAttentionCount={globalSwarmAttention.length}
+        projectRadar={projectRadar}
         sseConnected={sseConnected}
         ringState={ringState}
         mobileOpen={mobileMenuOpen}
@@ -1584,6 +1687,8 @@ function AppShell({
         onChangeColorMode={setDeviceColorMode}
         onOpenMemory={() => setMemoryOpen(true)}
         onRefresh={() => void loadAll()}
+        onToggleProjectArchive={handleToggleProjectArchive}
+        onDismissArchiveSuggestion={handleDismissArchiveSuggestion}
         onLogout={handleLogout}
       />
 
@@ -1936,6 +2041,8 @@ function AppShell({
               inspectorTab={hubInspectorTab}
               defaultProjectId={hubProjectId}
               launchNonce={hubLaunchNonce}
+              prefillGoal={hubPrefillGoal}
+              onConsumePrefillGoal={() => setHubPrefillGoal(null)}
               onSelectSwarm={(swarmId, projectId) => {
                 navSeqRef.current += 1;
                 setHubSwarmId(swarmId);
@@ -1964,8 +2071,12 @@ function AppShell({
               uiMode={uiMode}
               listResetTick={projectListResetTick}
               focusTarget={projectFocusTarget}
+              projectRadar={projectRadar}
               onSelectProject={handleSelectProject}
               onOpenSwarm={handleOpenSwarmInProject}
+              onToggleProjectArchive={handleToggleProjectArchive}
+              onDismissArchiveSuggestion={handleDismissArchiveSuggestion}
+              onRunFollowUp={handleRunFollowUp}
               onSelectSession={setActiveExternalSession}
               onChangeDraftSource={setDraftExternalSource}
               onStartProjectChat={(p) => void handleStartProjectChat(p)}

@@ -622,7 +622,22 @@ pub async fn resume_external_turn(
         }
         return false;
     }
-    let Some(permit) = crate::sessions::try_acquire_external_turn_permit() else {
+    let index = crate::sessions::get_workspace_index(&state.projects).await;
+    let disk_claude_profile = if cp.source == "claude-code" {
+        crate::sessions::lookup_claude_session_profile(&cp.session_id).await
+    } else {
+        None
+    };
+    let bucket_key = match disk_claude_profile {
+        Some(p) => format!("claude-code:{p}"),
+        None => crate::sessions::external_turn_bucket_key(
+            &cp.source,
+            &index,
+            Some(&cp.session_id),
+            None,
+        ),
+    };
+    let Some(permit) = crate::sessions::try_acquire_external_turn_permit(&bucket_key) else {
         return false;
     };
     let attempt = cp.attempts_done().saturating_add(1);
@@ -639,6 +654,7 @@ pub async fn resume_external_turn(
             "retomada automática {attempt}/{MAX_ATTEMPTS}"
         ),
         stage: "starting".to_owned(),
+        bucket: Some(bucket_key),
         last_tool: None,
         steps: Vec::new(),
         steps_dropped: 0,
