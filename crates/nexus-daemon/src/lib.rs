@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod onboarding;
 pub mod preferences;
 pub mod progress;
+pub mod project_radar;
 pub mod pty_hub;
 pub mod remote;
 pub mod rules_api;
@@ -4300,6 +4301,7 @@ chain = ["claude-resume"]
                     handed_off_from: None,
                     prompt_snippet: "x".into(),
                     stage: "running".into(),
+                    bucket: None,
                     last_tool: None,
                     steps: Vec::new(),
                     steps_dropped: 0,
@@ -6241,6 +6243,7 @@ chain = ["gemini-sub"]
             handed_off_from: None,
             prompt_snippet: "test".to_owned(),
             stage: "running".to_owned(),
+            bucket: None,
             last_tool: None,
             steps: Vec::new(),
             steps_dropped: 0,
@@ -6951,6 +6954,385 @@ chain = ["codex-rev", "arch-slot"]
             evs.iter()
                 .any(|e| e.event_type == nexus_protocol::EventType::SwarmStage)
         );
+
+        let _ = tx_shut.send(true);
+        let _ = srv.await;
+    }
+
+    #[tokio::test]
+    async fn http_project_radar_and_archive_round_trip() {
+        use std::collections::BTreeMap;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target_parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("target");
+        let home_base = nexus_protocol::os::home_var()
+            .ok()
+            .map(std::path::PathBuf::from)
+            .and_then(|p| nexus_protocol::os::canonicalize(&p).ok().or(Some(p)));
+        let temp_parent = match home_base.as_deref() {
+            Some(h)
+                if !nexus_protocol::os::canonicalize(&target_parent)
+                    .is_ok_and(|tp| tp.starts_with(h)) =>
+            {
+                h.to_path_buf()
+            }
+            _ => target_parent,
+        };
+        let confined_tmp = tempfile::Builder::new()
+            .prefix(".theonebot_radar_http_")
+            .tempdir_in(&temp_parent)
+            .unwrap();
+        let repo_in_home = confined_tmp.path().join("radar_demo");
+        std::fs::create_dir_all(&repo_in_home).unwrap();
+        for args in [
+            &["init"][..],
+            &["config", "user.email", "test@nexus.local"],
+            &["config", "user.name", "Nexus Test"],
+        ] {
+            assert!(
+                tokio::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo_in_home)
+                    .args(args)
+                    .status()
+                    .await
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let old_ts = crate::state::now_secs() - 10_800;
+        let old_git_date = format!("{old_ts} +0000");
+        std::fs::write(repo_in_home.join("README.md"), "# Radar Demo\n").unwrap();
+        for args in [&["add", "README.md"][..], &["commit", "-m", "initial commit"]] {
+            assert!(
+                tokio::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo_in_home)
+                    .env("GIT_AUTHOR_DATE", &old_git_date)
+                    .env("GIT_COMMITTER_DATE", &old_git_date)
+                    .args(args)
+                    .status()
+                    .await
+                    .unwrap()
+                    .success()
+            );
+        }
+        // Dirty working tree file: triggers verify_uncommitted and blocks auto-archive.
+        std::fs::write(
+            repo_in_home.join("README.md"),
+            "# Radar Demo\n\nPending edit\n",
+        )
+        .unwrap();
+
+        let cfg_dir = tmp.path().join("cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            "[slots.mock]\nkind = \"local\"\nprovider = \"openai-compat\"\nmodel_family = \"local\"\nmodel = \"llama3\"\nbase_url = \"http://127.0.0.1:1\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            "[global]\nmax_delegation_depth = 2\nmax_review_rounds = 2\ndefault_task_budget_usd = 0.0\n[roles.chat]\nstrategy = \"subscription_first\"\nchain = [\"mock\"]\n",
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+        let router = Arc::new(router);
+
+        let policies = PoliciesConfig::default();
+        let dlp = DlpRedactor::new(policies.dlp.clone());
+        let policy = PolicyEngine::new(policies.clone());
+        let token = generate_ipc_token();
+        let (outbound_tx, _) = broadcast::channel(16);
+        let (tx_shut, mut rx_shut) = watch::channel(false);
+        let browser = nexus_pc::BrowserRouter::new(
+            None,
+            None,
+            &tmp.path().join("sidecars/browser-ts/server.ts"),
+            &tmp.path().join("sockets/browser.sock"),
+            policy.clone(),
+            dlp.clone(),
+        )
+        .unwrap();
+
+        let mut projects = BTreeMap::new();
+        projects.insert(
+            "radardemo".to_owned(),
+            nexus_protocol::ProjectSpec {
+                repo_path: repo_in_home.to_string_lossy().into_owned(),
+                test_cmd: None,
+                lint_cmd: None,
+                role_overrides: BTreeMap::new(),
+            },
+        );
+
+        let orch = DagOrchestrator::new(
+            ledger.clone(),
+            Arc::clone(&router),
+            WorktreeManager::new(tmp.path().join("worktrees")),
+            dlp.clone(),
+        );
+        let swarm_runner = Arc::new(nexus_orchestrator::SwarmRunner::new(orch.clone()));
+        let state = DaemonState {
+            memory: MemoryEngine::new(
+                ledger.clone(),
+                tmp.path().join("mem"),
+                MemoryConfig::default(),
+            ),
+            policy,
+            watchdog: CronWatchdog::new(ledger.clone(), Arc::clone(&router), dlp.clone()),
+            orchestrator: orch,
+            swarm_runner,
+            pty_hub: crate::pty_hub::PtyHub::new(),
+            code_runners: crate::state::CodeRunnerHub::new(),
+            browser,
+            mcp: crate::mcp::McpBridge::default(),
+            artifacts_dir: tmp.path().join("artifacts"),
+            self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
+            stream_tickets: crate::state::TicketStore::new(),
+            tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
+            remote: crate::remote::RemoteAccess::in_memory(),
+            projects: ProjectsConfig { projects },
+            ledger: ledger.clone(),
+            router,
+            dlp,
+            policies,
+            ipc_token: token.clone(),
+            dashboard_token: token.clone(),
+            outbound_tx,
+            shutdown: rx_shut.clone(),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = crate::http::build_http_router(state);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx_shut.changed().await;
+                })
+                .await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let auth = format!("Bearer {}", token.expose());
+
+        // 1. Auth required
+        let r_unauth = client
+            .get(format!("{base}/api/v1/projects/radar"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 2. Dirty repo yields verify_uncommitted and no archive suggestion for radardemo
+        let r_dirty = client
+            .get(format!(
+                "{base}/api/v1/projects/radar?project_id=radardemo&fresh=true"
+            ))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_dirty.status(), reqwest::StatusCode::OK);
+        let v_dirty: Value = serde_json::from_str(&r_dirty.text().await.unwrap()).unwrap();
+        assert!(
+            v_dirty["follow_ups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["project_id"] == "radardemo" && f["kind"] == "verify_uncommitted"),
+            "expected verify_uncommitted follow-up: {v_dirty}"
+        );
+        assert!(
+            !v_dirty["archive_suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["project_id"] == "radardemo")
+        );
+
+        // 3. Clean commit + completed DONE task 2h ago unlocks archive suggestion
+        for args in [&["add", "README.md"][..], &["commit", "-m", "clean finish"]] {
+            assert!(
+                tokio::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo_in_home)
+                    .env("GIT_AUTHOR_DATE", &old_git_date)
+                    .env("GIT_COMMITTER_DATE", &old_git_date)
+                    .args(args)
+                    .status()
+                    .await
+                    .unwrap()
+                    .success()
+            );
+        }
+        ledger
+            .insert_task(&NewTask {
+                task_id: "tsk_radar_done",
+                root_task_id: "tsk_radar_done",
+                parent_task_id: None,
+                role: "coder",
+                objective: "Finish feature cleanly",
+                status: TaskStatus::Done,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+        let done_ts = crate::state::now_secs() - 7_200;
+        sqlx::query("UPDATE tasks SET project_id = ?, updated_at = ? WHERE task_id = ?")
+            .bind("radardemo")
+            .bind(done_ts)
+            .bind("tsk_radar_done")
+            .execute(ledger.pool())
+            .await
+            .unwrap();
+
+        let r_clean = client
+            .get(format!(
+                "{base}/api/v1/projects/radar?project_id=radardemo&fresh=true"
+            ))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_clean.status(), reqwest::StatusCode::OK);
+        let v_clean: Value = serde_json::from_str(&r_clean.text().await.unwrap()).unwrap();
+        assert!(
+            v_clean["archive_suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["project_id"] == "radardemo" && a["reason_code"] == "finished_clean"),
+            "expected finished_clean archive suggestion: {v_clean}"
+        );
+
+        // 4. Invalid project_id rejected 400; unknown project rejected 404
+        let r_bad_id = client
+            .post(format!("{base}/api/v1/projects/bad!id/archive"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"archived":true}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bad_id.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let r_missing = client
+            .post(format!("{base}/api/v1/projects/unknown_proj_404/archive"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"archived":true}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // 4b. Repo config `status.showUntrackedFiles=no` must not hide untracked files
+        assert!(
+            tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo_in_home)
+                .args(["config", "status.showUntrackedFiles", "no"])
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+        std::fs::write(repo_in_home.join("untracked_pending.txt"), "todo\n").unwrap();
+        let r_untracked = client
+            .get(format!(
+                "{base}/api/v1/projects/radar?project_id=radardemo&fresh=true"
+            ))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        let v_untracked: Value = serde_json::from_str(&r_untracked.text().await.unwrap()).unwrap();
+        assert!(
+            v_untracked["follow_ups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["project_id"] == "radardemo" && f["kind"] == "verify_uncommitted")
+        );
+        assert!(
+            !v_untracked["archive_suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["project_id"] == "radardemo")
+        );
+        std::fs::remove_file(repo_in_home.join("untracked_pending.txt")).unwrap();
+
+        // 5. Archive & persist across GET /radar
+        let r_arch = client
+            .post(format!("{base}/api/v1/projects/radardemo/archive"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"archived":true,"reason":"Shipped"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_arch.status(), reqwest::StatusCode::OK);
+
+        let r_after_arch = client
+            .get(format!("{base}/api/v1/projects/radar?project_id=radardemo"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        let v_after_arch: Value = serde_json::from_str(&r_after_arch.text().await.unwrap()).unwrap();
+        assert!(v_after_arch["archived"]["radardemo"].is_object());
+        assert!(v_after_arch["archive_suggestions"].as_array().unwrap().is_empty());
+
+        // 6. Unarchive then dismiss suggestion
+        let r_unarch = client
+            .post(format!("{base}/api/v1/projects/radardemo/archive"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"archived":false}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_unarch.status(), reqwest::StatusCode::OK);
+
+        let r_dismiss = client
+            .post(format!(
+                "{base}/api/v1/projects/radardemo/archive-suggestion/dismiss"
+            ))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"days":7}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_dismiss.status(), reqwest::StatusCode::OK);
+
+        let r_after_dismiss = client
+            .get(format!("{base}/api/v1/projects/radar?project_id=radardemo"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        let v_after_dismiss: Value =
+            serde_json::from_str(&r_after_dismiss.text().await.unwrap()).unwrap();
+        assert!(v_after_dismiss["archived"].as_object().unwrap().is_empty());
+        assert!(v_after_dismiss["archive_suggestions"].as_array().unwrap().is_empty());
 
         let _ = tx_shut.send(true);
         let _ = srv.await;

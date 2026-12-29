@@ -33,7 +33,7 @@ const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_TICKETS: usize = 64;
 const TAILSCALE_SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
 const MAX_TAILSCALE_SESSIONS: usize = 64;
-const MAX_CONCURRENT_CODE_TASKS: usize = 2;
+const MAX_CONCURRENT_CODE_TASKS: usize = 4;
 const MAX_RECENT_EXTERNAL_TURNS: usize = 40;
 const WA_DIFF_MAX_CHARS: usize = 2_800;
 const WA_PTY_MAX_CHARS: usize = 2_800;
@@ -49,6 +49,8 @@ pub struct ActiveExternalTurn {
     pub handed_off_from: Option<String>,
     pub prompt_snippet: String,
     pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
     pub last_tool: Option<String>,
     /// Most recent tool steps, oldest first, capped at `MAX_TURN_STEPS`.
     pub steps: Vec<TurnStep>,
@@ -121,6 +123,7 @@ pub struct LaunchedExternalTurn {
     pub repo_path: String,
     pub session_id: Option<String>,
     pub handed_off_from: Option<String>,
+    pub queued: bool,
     pub rx: tokio::sync::oneshot::Receiver<Result<ExternalTurnOutcome, String>>,
 }
 
@@ -498,7 +501,20 @@ impl CodeRunnerHub {
         if let Ok(reg) = self.registry.lock() {
             let mut active: Vec<ActiveExternalTurn> =
                 reg.external_active.values().cloned().collect();
-            active.sort_by_key(|t| std::cmp::Reverse(t.started_at));
+            active.sort_by(|a, b| {
+                let a_queued = a.stage == "queued";
+                let b_queued = b.stage == "queued";
+                a_queued
+                    .cmp(&b_queued)
+                    .then_with(|| {
+                        if a_queued {
+                            a.started_at.cmp(&b.started_at)
+                        } else {
+                            b.started_at.cmp(&a.started_at)
+                        }
+                    })
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
             let recent: Vec<CompletedExternalTurn> = reg.external_recent.iter().cloned().collect();
             (active, recent)
         } else {
@@ -1366,14 +1382,40 @@ impl DaemonState {
             handed_off_from = Some(sid.to_owned());
         }
 
-        // Reserve the concurrency slot atomically BEFORE touching the ledger or
-        // confirming 202 Accepted so bursts get deterministic 429 Too Many Requests.
-        let permit = crate::sessions::try_acquire_external_turn_permit().ok_or_else(|| {
+        // Resolve authoritative bucket on disk for existing Claude sessions (even when
+        // index cache is stale) BEFORE admitting into execution or the FIFO queue.
+        let disk_claude_profile = if source == "claude-code"
+            && let Some(sid) = effective_sid.as_deref()
+        {
+            crate::sessions::lookup_claude_session_profile(sid).await
+        } else {
+            None
+        };
+        let bucket_key = match disk_claude_profile {
+            Some(p) => format!("claude-code:{p}"),
+            None => crate::sessions::external_turn_bucket_key(
+                source,
+                &index,
+                effective_sid.as_deref(),
+                claude.profile.as_deref(),
+            ),
+        };
+        let initial_slot = crate::sessions::admit_external_turn(&bucket_key).ok_or_else(|| {
             LaunchExternalTurnError::TooManyRequests(
-                pick("too many external sessions are already running in parallel; wait a moment", "já existem sessões externas demais executando em paralelo; aguarde um instante")
-                    .into(),
+                pick(
+                    "too many external sessions are active and the queue is full; wait a moment",
+                    "muitas sessões externas estão ativas e a fila está cheia; aguarde um instante",
+                )
+                .into(),
             )
         })?;
+        let is_queued = matches!(initial_slot, crate::sessions::ExternalTurnAdmission::Queued(_));
+        let initial_status = if is_queued {
+            TaskStatus::Queued
+        } else {
+            TaskStatus::Running
+        };
+        let initial_stage = if is_queued { "queued" } else { "starting" };
 
         let task_id = new_id("tsk");
         let safe_snippet = match self
@@ -1393,7 +1435,8 @@ impl DaemonState {
             session_id: effective_sid.clone(),
             handed_off_from: handed_off_from.clone(),
             prompt_snippet: safe_snippet,
-            stage: "starting".to_owned(),
+            stage: initial_stage.to_owned(),
+            bucket: Some(bucket_key.clone()),
             last_tool: None,
             steps: Vec::new(),
             steps_dropped: 0,
@@ -1442,6 +1485,7 @@ impl DaemonState {
         let repo_path_c = proj.repo_path.clone();
         let eff_sid_c = effective_sid.clone();
         let handoff_c = handed_off_from.clone();
+        let bucket_key_c = bucket_key.clone();
 
         let join = tokio::spawn(async move {
             // Insert ledger rows FIRST before exposing the task in `external_active`,
@@ -1454,7 +1498,7 @@ impl DaemonState {
                     parent_task_id: None,
                     role: "coder",
                     objective: &objective,
-                    status: TaskStatus::Running,
+                    status: initial_status,
                     sensitivity: Sensitivity::Standard,
                 })
                 .await
@@ -1476,6 +1520,8 @@ impl DaemonState {
                         "project_id": proj_id_c,
                         "session_id": eff_sid_c,
                         "handed_off_from": handoff_c,
+                        "queued": is_queued,
+                        "bucket": bucket_key_c,
                     })
                     .to_string(),
                 )
@@ -1484,14 +1530,171 @@ impl DaemonState {
 
             // Wait until the caller has registered the live handle in CodeRunnerHub.
             // If the HTTP caller disconnected during INSERT, `start_tx` drops — mark
-            // the row CANCELLED so it never lingers as an orphan RUNNING task.
+            // the row CANCELLED so it never lingers as an orphan QUEUED/RUNNING task.
             if start_rx.await.is_err() {
+                drop(initial_slot);
                 let _ = state
                     .ledger
                     .update_task_status_unless_cancelled(&tid_c, TaskStatus::Cancelled)
                     .await;
                 return;
             }
+
+            // Re-check SQLite cancellation BEFORE blocking in the queue (handles `/cancel`
+            // racing between INSERT and `start_external_turn`).
+            if matches!(initial_slot, crate::sessions::ExternalTurnAdmission::Queued(_))
+                && state
+                    .ledger
+                    .get_task(&tid_c)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|t| t.status == TaskStatus::Cancelled)
+            {
+                drop(initial_slot);
+                if state.code_runners.begin_finalize_external_turn(&tid_c) {
+                    state.code_runners.finish_external_turn(
+                        &tid_c,
+                        CompletedExternalTurn {
+                            task_id: tid_c.clone(),
+                            source: source_c,
+                            project_id: proj_id_c,
+                            session_id: eff_sid_c,
+                            handed_off_from: handoff_c,
+                            status: "CANCELLED".to_owned(),
+                            reply: None,
+                            error: Some(
+                                pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned(),
+                            ),
+                            finished_at: now_secs(),
+                        },
+                    );
+                }
+                return;
+            }
+
+            let (permit, exec_started_at) = match initial_slot {
+                crate::sessions::ExternalTurnAdmission::Immediate(p) => (p, now),
+                crate::sessions::ExternalTurnAdmission::Queued(ticket) => {
+                    let Some(permit) = crate::sessions::acquire_external_turn_permit_queued(ticket).await
+                    else {
+                        let err_msg = pick(
+                            "execution queue closed before starting",
+                            "fila de execução encerrada antes de iniciar",
+                        )
+                        .to_owned();
+                        if state.code_runners.begin_finalize_external_turn(&tid_c) {
+                            let _ = state
+                                .ledger
+                                .update_task_status_unless_cancelled(&tid_c, TaskStatus::Failed)
+                                .await;
+                            state.code_runners.finish_external_turn(
+                                &tid_c,
+                                CompletedExternalTurn {
+                                    task_id: tid_c.clone(),
+                                    source: source_c,
+                                    project_id: proj_id_c,
+                                    session_id: eff_sid_c,
+                                    handed_off_from: handoff_c,
+                                    status: "FAILED".to_owned(),
+                                    reply: None,
+                                    error: Some(err_msg.clone()),
+                                    finished_at: now_secs(),
+                                },
+                            );
+                        }
+                        let _ = res_tx.send(Err(err_msg));
+                        return;
+                    };
+                    match state
+                        .ledger
+                        .update_task_status_unless_cancelled(&tid_c, TaskStatus::Running)
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            drop(permit);
+                            if state.code_runners.begin_finalize_external_turn(&tid_c) {
+                                state.code_runners.finish_external_turn(
+                                    &tid_c,
+                                    CompletedExternalTurn {
+                                        task_id: tid_c.clone(),
+                                        source: source_c,
+                                        project_id: proj_id_c,
+                                        session_id: eff_sid_c,
+                                        handed_off_from: handoff_c,
+                                        status: "CANCELLED".to_owned(),
+                                        reply: None,
+                                        error: Some(
+                                            pick(
+                                                "Cancelled by the user.",
+                                                "Cancelado pelo usuário.",
+                                            )
+                                            .to_owned(),
+                                        ),
+                                        finished_at: now_secs(),
+                                    },
+                                );
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            drop(permit);
+                            let err_msg = e.to_string();
+                            let _ = state
+                                .ledger
+                                .update_task_status_unless_cancelled(&tid_c, TaskStatus::Failed)
+                                .await;
+                            let _ = state
+                                .ledger
+                                .append_event(
+                                    &tid_c,
+                                    EventType::Error,
+                                    &json!({ "reason": err_msg }).to_string(),
+                                )
+                                .await;
+                            if state.code_runners.begin_finalize_external_turn(&tid_c) {
+                                state.code_runners.finish_external_turn(
+                                    &tid_c,
+                                    CompletedExternalTurn {
+                                        task_id: tid_c.clone(),
+                                        source: source_c,
+                                        project_id: proj_id_c,
+                                        session_id: eff_sid_c,
+                                        handed_off_from: handoff_c,
+                                        status: "FAILED".to_owned(),
+                                        reply: None,
+                                        error: Some(err_msg.clone()),
+                                        finished_at: now_secs(),
+                                    },
+                                );
+                            }
+                            let _ = res_tx.send(Err(err_msg));
+                            return;
+                        }
+                    }
+                    let start_ts = now_secs();
+                    state.code_runners.update_external_turn(&tid_c, |t| {
+                        t.stage = "starting".to_owned();
+                        t.started_at = start_ts;
+                    });
+                    let _ = state
+                        .ledger
+                        .append_event(
+                            &tid_c,
+                            EventType::ThoughtSummary,
+                            &json!({
+                                "stage": "starting",
+                                "source": source_c,
+                                "project_id": proj_id_c,
+                                "bucket": bucket_key_c,
+                            })
+                            .to_string(),
+                        )
+                        .await;
+                    (permit, start_ts)
+                }
+            };
 
             run_external_turn_worker(
                 state,
@@ -1506,7 +1709,7 @@ impl DaemonState {
                     prompt_text,
                     progress_path: progress_path_c,
                     resume: None,
-                    started_at: now,
+                    started_at: exec_started_at,
                     claude,
                 },
                 permit,
@@ -1529,8 +1732,8 @@ impl DaemonState {
             }
         }
 
-        // Only expose the task in CodeRunnerHub AFTER the RUNNING row is committed
-        // in SQLite, then release the worker to spawn the CLI.
+        // Only expose the task in CodeRunnerHub AFTER the QUEUED/RUNNING row is committed
+        // in SQLite, then release the worker to wait on queue or spawn the CLI.
         self.code_runners
             .start_external_turn(active_meta, join.abort_handle());
         let _ = start_tx.send(());
@@ -1542,6 +1745,7 @@ impl DaemonState {
             repo_path: proj.repo_path,
             session_id: effective_sid,
             handed_off_from,
+            queued: is_queued,
             rx: res_rx,
         })
     }
@@ -3262,7 +3466,7 @@ pub(crate) struct ExternalTurnRun {
 pub(crate) async fn run_external_turn_worker(
     state: DaemonState,
     run: ExternalTurnRun,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    permit: crate::sessions::ExternalTurnPermit,
     res_tx: Option<tokio::sync::oneshot::Sender<Result<ExternalTurnOutcome, String>>>,
 ) {
     let ExternalTurnRun {
@@ -4295,6 +4499,7 @@ mod unit_tests {
                 handed_off_from: None,
                 prompt_snippet: "oi".into(),
                 stage: "starting".into(),
+                bucket: None,
                 last_tool: None,
                 steps: Vec::new(),
                 steps_dropped: 0,
@@ -4348,6 +4553,7 @@ mod unit_tests {
                 handed_off_from: None,
                 prompt_snippet: "oi".into(),
                 stage: "responding".into(),
+                bucket: None,
                 last_tool: None,
                 steps: Vec::new(),
                 steps_dropped: 0,
@@ -4374,8 +4580,117 @@ mod unit_tests {
             },
         );
         let (active3, recent3) = hub.list_external_turns();
-        assert!(active3.is_empty());
+        assert_eq!(active3.len(), 0);
         assert_eq!(recent3[0].task_id, "tsk_ext_2");
         assert_eq!(recent3[0].status, "DONE");
+    }
+
+    #[tokio::test]
+    async fn code_runner_hub_sorts_running_before_queued_fifo_and_aborts_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        ledger
+            .insert_task(&NewTask {
+                task_id: "tsk_q1",
+                root_task_id: "tsk_q1",
+                parent_task_id: None,
+                role: "coder",
+                objective: "queued 1",
+                status: TaskStatus::Queued,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+
+        let hub = CodeRunnerHub::new();
+        let j_q1 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let j_q2 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let j_run = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+
+        hub.start_external_turn(
+            ActiveExternalTurn {
+                task_id: "tsk_q2".into(),
+                source: "claude-code".into(),
+                project_id: "p".into(),
+                session_id: None,
+                handed_off_from: None,
+                prompt_snippet: "q2".into(),
+                stage: "queued".into(),
+                bucket: Some("claude-code:dev".into()),
+                last_tool: None,
+                steps: Vec::new(),
+                steps_dropped: 0,
+                partial_reply: None,
+                started_at: 20,
+                updated_at: 20,
+            },
+            j_q2.abort_handle(),
+        );
+        hub.start_external_turn(
+            ActiveExternalTurn {
+                task_id: "tsk_q1".into(),
+                source: "claude-code".into(),
+                project_id: "p".into(),
+                session_id: None,
+                handed_off_from: None,
+                prompt_snippet: "q1".into(),
+                stage: "queued".into(),
+                bucket: Some("claude-code:dev".into()),
+                last_tool: None,
+                steps: Vec::new(),
+                steps_dropped: 0,
+                partial_reply: None,
+                started_at: 10,
+                updated_at: 10,
+            },
+            j_q1.abort_handle(),
+        );
+        hub.start_external_turn(
+            ActiveExternalTurn {
+                task_id: "tsk_run".into(),
+                source: "antigravity".into(),
+                project_id: "p".into(),
+                session_id: None,
+                handed_off_from: None,
+                prompt_snippet: "run".into(),
+                stage: "starting".into(),
+                bucket: Some("antigravity".into()),
+                last_tool: None,
+                steps: Vec::new(),
+                steps_dropped: 0,
+                partial_reply: None,
+                started_at: 5,
+                updated_at: 5,
+            },
+            j_run.abort_handle(),
+        );
+
+        let (active, _) = hub.list_external_turns();
+        let order: Vec<&str> = active.iter().map(|t| t.task_id.as_str()).collect();
+        // Actively running comes before queued, and queued stays FIFO (10 before 20).
+        assert_eq!(order, vec!["tsk_run", "tsk_q1", "tsk_q2"]);
+
+        assert!(hub.abort("tsk_q1"));
+        assert_eq!(ledger.cancel_task_tree("tsk_q1").await.unwrap(), 1);
+        assert_eq!(
+            ledger.get_task("tsk_q1").await.unwrap().unwrap().status,
+            TaskStatus::Cancelled
+        );
+        let (active_after, recent_after) = hub.list_external_turns();
+        assert_eq!(
+            active_after
+                .iter()
+                .map(|t| t.task_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tsk_run", "tsk_q2"]
+        );
+        assert_eq!(recent_after[0].task_id, "tsk_q1");
+        assert_eq!(recent_after[0].status, "CANCELLED");
     }
 }

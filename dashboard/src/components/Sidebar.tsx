@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Archive,
+  ArchiveRestore,
   Brain,
   Bot,
   Check,
@@ -40,12 +42,18 @@ import type {
   ExternalSession,
   ExternalSource,
   ProjectInfo,
+  ProjectRadarResponse,
   SlotStatus,
   TaskItem,
   ThreadSummary,
 } from '../api/client';
 import type { ColorMode } from '../theme/types';
 import type { SwarmListItem } from '../api/swarm';
+import {
+  sortProjectsActiveFirst,
+  sortSessionsActiveFirst,
+  sortThreadsActiveFirst,
+} from '../utils/projectRadar';
 import { buildSimpleModeUrl, type UiMode } from '../utils/uiMode';
 import { RingEmblem, type RingState } from './RingEmblem';
 import { useBusyPlaces } from './MascotHub';
@@ -96,6 +104,7 @@ interface SidebarProps {
   approvalsCount: number;
   swarms?: readonly SwarmListItem[];
   swarmAttentionCount?: number;
+  projectRadar?: ProjectRadarResponse | null;
   sseConnected: boolean;
   ringState?: RingState;
   mobileOpen: boolean;
@@ -116,6 +125,8 @@ interface SidebarProps {
   onChangeColorMode: (mode: ColorMode) => void;
   onOpenMemory: () => void;
   onRefresh: () => void;
+  onToggleProjectArchive?: (projectId: string, archived: boolean, reason?: string) => void | Promise<void>;
+  onDismissArchiveSuggestion?: (projectId: string) => void | Promise<void>;
   onLogout: () => void;
 }
 
@@ -177,6 +188,7 @@ export function Sidebar({
   approvalsCount,
   swarms = [],
   swarmAttentionCount = 0,
+  projectRadar = null,
   sseConnected,
   ringState = 'idle',
   mobileOpen,
@@ -197,6 +209,8 @@ export function Sidebar({
   onChangeColorMode,
   onOpenMemory,
   onRefresh,
+  onToggleProjectArchive,
+  onDismissArchiveSuggestion,
   onLogout,
 }: SidebarProps) {
   const tr = useT(sidebarMsg);
@@ -215,6 +229,7 @@ export function Sidebar({
   const [showAllProjects, setShowAllProjects] = useState(false);
   const [threadSearch, setThreadSearch] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [archiveAnnouncement, setArchiveAnnouncement] = useState('');
   const mobileDrawerRef = useRef<HTMLElement | null>(null);
 
   const copySimpleModeLink = async () => {
@@ -302,8 +317,21 @@ export function Sidebar({
         map.set(s.project_id, [s]);
       }
     }
+    for (const [pid, arr] of map.entries()) {
+      map.set(pid, sortSessionsActiveFirst(arr, busy.sessions));
+    }
     return map;
-  }, [externalSessions, projectSourceFilter, projectProfileFilter]);
+  }, [externalSessions, projectSourceFilter, projectProfileFilter, busy.sessions]);
+
+  const busyProjectIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of externalSessions) {
+      if (busy.sessions.has(`${s.source}:${s.session_id}`)) {
+        set.add(s.project_id);
+      }
+    }
+    return set;
+  }, [externalSessions, busy.sessions]);
 
   const realProjects = useMemo(
     () =>
@@ -331,26 +359,6 @@ export function Sidebar({
     });
   }, [realProjects, projectSearch, projectSourceFilter, projectProfileFilter, sessionsByProject]);
 
-  const visibleProjects =
-    showAllProjects || projectSearch.trim().length > 0
-      ? filteredProjects
-      : filteredProjects.slice(0, 14);
-
-  const filteredThreads = useMemo(() => {
-    const q = threadSearch.trim().toLowerCase();
-    if (!q) return threads;
-    return threads.filter(
-      (t) =>
-        (t.title ?? '').toLowerCase().includes(q) ||
-        t.channel.toLowerCase().includes(q) ||
-        t.thread_id.toLowerCase().includes(q),
-    );
-  }, [threads, threadSearch]);
-
-  const toggleProjectTree = (projectId: string) => {
-    setExpandedProjectIds((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
-  };
-
   const swarmStats = useMemo(() => {
     const byProject = new Map<string, { active: number; attention: number }>();
     let activeTotal = 0;
@@ -376,6 +384,49 @@ export function Sidebar({
     }
     return { byProject, activeTotal };
   }, [swarms]);
+
+  const archivedIds = useMemo(
+    () => new Set(Object.keys(projectRadar?.archived ?? {})),
+    [projectRadar?.archived],
+  );
+
+  const { active: sortedActiveProjects, archived: sortedArchivedProjects } = useMemo(
+    () =>
+      sortProjectsActiveFirst(filteredProjects, {
+        archivedIds,
+        swarmByProject: swarmStats.byProject,
+        taskByProject: projectTaskCounts,
+        busyProjectIds,
+      }),
+    [filteredProjects, archivedIds, swarmStats.byProject, projectTaskCounts, busyProjectIds],
+  );
+
+  const visibleProjects =
+    showAllProjects || projectSearch.trim().length > 0
+      ? sortedActiveProjects
+      : sortedActiveProjects.slice(0, 14);
+
+  const archiveSuggestions = useMemo(
+    () => (projectRadar?.archive_suggestions ?? []).slice(0, 2),
+    [projectRadar?.archive_suggestions],
+  );
+
+  const filteredThreads = useMemo(() => {
+    const q = threadSearch.trim().toLowerCase();
+    const base = !q
+      ? threads
+      : threads.filter(
+          (t) =>
+            (t.title ?? '').toLowerCase().includes(q) ||
+            t.channel.toLowerCase().includes(q) ||
+            t.thread_id.toLowerCase().includes(q),
+        );
+    return sortThreadsActiveFirst(base, busy.threads);
+  }, [threads, threadSearch, busy.threads]);
+
+  const toggleProjectTree = (projectId: string) => {
+    setExpandedProjectIds((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
+  };
 
   const tools: {
     id: Exclude<
@@ -1141,12 +1192,62 @@ export function Sidebar({
                 </div>
               )}
 
-              {visibleProjects.length === 0 ? (
+              {visibleProjects.length === 0 && sortedArchivedProjects.length === 0 ? (
                 <p className="px-2 py-2 font-mono text-2xs text-[var(--lb-text-dim)]">
                   {tr('noProjects')}
                 </p>
               ) : (
                 <div className="space-y-0.5">
+                  {archiveSuggestions.length > 0 && onToggleProjectArchive && (
+                    <div className="mb-1.5 space-y-1 rounded-xl border border-[color:var(--lb-accent)]/25 bg-[color:var(--lb-accent)]/6 p-2">
+                      <span className="block font-mono text-2xs font-semibold uppercase tracking-[0.1em] lb-text-accent">
+                        {tr('readyToArchive')}
+                      </span>
+                      {archiveSuggestions.map((sug) => (
+                        <div
+                          key={sug.project_id}
+                          className="flex items-center justify-between gap-1.5 text-2xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectProject(sug.project_id);
+                              onCloseMobile();
+                            }}
+                            className="min-w-0 flex-1 truncate text-left font-medium lb-text hover:lb-text-accent"
+                            title={sug.reason}
+                          >
+                            {sug.project_name}
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setArchiveAnnouncement(tr('archivedNotice', { name: sug.project_name }));
+                                void onToggleProjectArchive(sug.project_id, true, sug.reason_code);
+                              }}
+                              className="rounded px-1.5 py-0.5 font-mono text-2xs font-semibold text-emerald-300 transition hover:bg-emerald-400/15"
+                            >
+                              {tr('archiveNow')}
+                            </button>
+                            {onDismissArchiveSuggestion && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setArchiveAnnouncement(tr('dismissedNotice', { name: sug.project_name }));
+                                  void onDismissArchiveSuggestion(sug.project_id);
+                                }}
+                                className="rounded px-1.5 py-0.5 font-mono text-2xs lb-text-dim transition hover:bg-[var(--lb-surface-hi)] hover:lb-text"
+                              >
+                                {tr('keepActive')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   {visibleProjects.map((p) => {
                     const selected = view === 'projects' && activeProjectId === p.project_id;
                     const isTreeOpen = Boolean(expandedProjectIds[p.project_id]);
@@ -1239,6 +1340,23 @@ export function Sidebar({
                               })()}
                             </span>
                           </button>
+
+                          {onToggleProjectArchive && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setArchiveAnnouncement(
+                                  tr('archivedNotice', { name: p.name || p.project_id }),
+                                );
+                                void onToggleProjectArchive(p.project_id, true, 'manual');
+                              }}
+                              title={tr('archiveProject')}
+                              aria-label={`${tr('archiveProject')}: ${p.name || p.project_id}`}
+                              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--lb-text-dim)] opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--lb-surface-hi)] hover:text-[color:var(--lb-accent)] pointer-coarse:opacity-100"
+                            >
+                              <Archive className="h-3 w-3" />
+                            </button>
+                          )}
                         </div>
 
                         {/* Nested T3 Conversations under Project */}
@@ -1358,20 +1476,78 @@ export function Sidebar({
 
                   {!showAllProjects &&
                     projectSearch.trim().length === 0 &&
-                    filteredProjects.length > visibleProjects.length && (
+                    sortedActiveProjects.length > visibleProjects.length && (
                       <button
                         type="button"
                         onClick={() => setShowAllProjects(true)}
                         className="w-full rounded-lg py-1.5 text-center font-mono text-2xs text-[var(--lb-text-dim)] transition hover:bg-[var(--lb-surface-hi)] hover:text-[color:var(--lb-gold-hi)]"
                       >
-                        {tr('showMoreProjects', { n: filteredProjects.length - visibleProjects.length })}
+                        {tr('showMoreProjects', { n: sortedActiveProjects.length - visibleProjects.length })}
                       </button>
                     )}
+
+                  {sortedArchivedProjects.length > 0 && (
+                    <details className="lb-disclosure mt-1.5 border-[var(--lb-border)]">
+                      <summary className="px-2 py-1.5 text-2xs font-medium">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ChevronRight className="lb-disclosure-chev h-3 w-3 lb-text-dim" />
+                          <Archive className="h-3 w-3 lb-text-dim" />
+                          <span>{tr('archivedSection', { n: sortedArchivedProjects.length })}</span>
+                        </span>
+                      </summary>
+                      <div className="space-y-0.5 border-t border-[var(--lb-border)] p-1">
+                        {sortedArchivedProjects.map((p) => {
+                          const selected = view === 'projects' && activeProjectId === p.project_id;
+                          return (
+                            <div
+                              key={p.project_id}
+                              className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-2xs transition ${
+                                selected
+                                  ? 'neu-active text-[color:var(--lb-gold-hi)]'
+                                  : 'text-[var(--lb-text-muted)] hover:bg-[var(--lb-surface-hi)]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectProject(p.project_id);
+                                  onCloseMobile();
+                                }}
+                                className="min-w-0 flex-1 truncate text-left"
+                              >
+                                {p.name || p.project_id}
+                              </button>
+                              {onToggleProjectArchive && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setArchiveAnnouncement(
+                                      tr('restoredNotice', { name: p.name || p.project_id }),
+                                    );
+                                    void onToggleProjectArchive(p.project_id, false);
+                                  }}
+                                  title={tr('restoreProject')}
+                                  aria-label={`${tr('restoreProject')}: ${p.name || p.project_id}`}
+                                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--lb-text-dim)] hover:text-emerald-300"
+                                >
+                                  <ArchiveRestore className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </details>
+                  )}
                 </div>
               )}
             </div>
           )}
         </section>
+
+        <p role="status" className="sr-only">
+          {archiveAnnouncement}
+        </p>
 
         {/* THEONEBOT CONVERSATIONS SECTION */}
         <section>

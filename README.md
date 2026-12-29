@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.3.0)</b></a> ·
+  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.4.0)</b></a> ·
   <a href="#core-promises">Promises</a> ·
   <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -28,14 +28,15 @@
 
 theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. Everything stays on your computer. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
 
-> **Status:** early (v0.3.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
+> **Status:** early (v0.4.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
 
 ## Core promises
 
 - **Use the subscriptions you already pay for.** Runs directly on your logged-in `claude`, `codex`, `agy` and `grok` CLIs with `$0` default API spend. Optional HTTP API keys stay in the OS Keychain and local Ollama/LM Studio models stay off until you add them.
 - **Set up accounts and team seats with clicks.** Open **Get started -> Connected accounts** to add CLI subscriptions, isolated work or QA seats (`.claude-*`), browser OAuth logins, workspace/memory sync, Keychain API keys, or local models without opening a terminal ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)).
-- **Orchestrate Swarms with Mission Control & Live Operations.** Split larger features across parallel worker nodes in isolated `git worktree` checkouts (including `.worktreeinclude` env and asset copies), follow live progress in the **Live operations** sidebar, inspect per-worker diffs, and approve merges from one view.
-- **Keep one responsive workspace across all four CLIs.** Lists terminal and dashboard sessions side by side, runs a warm Claude Code process per chat to skip cold starts, streams replies over throttled `60ms` SSE frames, and lets WhatsApp users trigger intent-matched roles without bypassing `/pin` locks.
+- **Orchestrate Swarms with Mission Control & Live Operations.** Split larger features across parallel worker nodes (up to 5 per Swarm, coordinated by a shared 6-worker FIFO pool) in isolated `git worktree` checkouts (`.worktreeinclude`), follow live progress and queues in the **Live operations** sidebar, inspect per-worker diffs, and approve merges from one view.
+- **Run 10+ parallel sessions with deterministic organization.** Admits up to 12 external sessions concurrently (10 per account/engine bucket) with a 24-slot FIFO queue, 6 warm Claude Code processes, active-first project/session/swarm sorting, reversible project archiving, and a 0-token bilingual Follow-Up Radar anchored in git/session evidence.
+- **Keep one responsive workspace across all four CLIs.** Lists terminal and dashboard sessions side by side, streams replies over throttled `60ms` SSE frames, and lets WhatsApp users trigger intent-matched roles without bypassing `/pin` locks.
 - **Pause before risky moves.** Separates tool calls into three policy tiers, executes code tasks inside isolated git worktrees reviewed by a second model family, redacts common secret formats (DLP), and holds pushes, main merges, external commands and sends in the Approvals tray until you approve.
 - **Stay local with zero telemetry.** Stores chats, FTS5 memory, approvals and quota cooldowns in SQLite on your machine, binds to loopback (`127.0.0.1`) by default, and sends zero analytics, crash reports or update checks.
 
@@ -259,7 +260,8 @@ O theONEBOT roda Claude Code, Codex, Antigravity e Grok Build em um painel local
 
 - **Use as assinaturas que você já tem.** Roda direto nas suas CLIs logadas (`claude`, `codex`, `agy` e `grok`) com custo padrão de `$0` em APIs pagas. Chaves HTTP ficam no Cofre do sistema operacional e modelos locais Ollama/LM Studio só entram se você cadastrar.
 - **Cadastre contas e perfis de equipe sem terminal.** Abra **Começar -> Contas conectadas** para adicionar novas assinaturas, perfis isolados de trabalho ou QA (`.claude-*`), fazer login OAuth pelo navegador, sincronizar projetos confiados e memórias, salvar chaves no Cofre ou detectar servidores locais ([docs/ACCOUNTS.md](docs/ACCOUNTS.md#portugu%C3%AAs)).
-- **Orquestre Swarms no Mission Control e na barra de Operações.** Divida tarefas maiores em agentes paralelos em `git worktree` isolados (copiando arquivos listados em `.worktreeinclude`), acompanhe cada etapa na barra lateral **Operações ao vivo**, revise diffs por worker e aprove o merge em um só painel.
+- **Orquestre Swarms no Mission Control e na barra de Operações.** Divida tarefas maiores em agentes paralelos (até 5 por Swarm, coordenados por um pool FIFO global de 6 workers) em `git worktree` isolados (`.worktreeinclude`), acompanhe andamento e filas na barra lateral **Operações ao vivo**, revise diffs por worker e aprove o merge em um só painel.
+- **Rode mais de 10 sessões em paralelo com organização determinística.** Suporta até 12 sessões externas simultâneas (10 por bucket de perfil/motor) com fila FIFO de 24 posições, 6 processos aquecidos do Claude Code, ordenação ativos-primeiro, arquivamento reversível de projetos e Radar de Follow-up de 0 tokens com busca fuzzy bilíngue ancorada em evidências reais.
 - **Painel ágil em 4 CLIs.** Lista conversas criadas no painel e no terminal, mantém o processo do Claude Code aquecido por conversa para pular espera de boot, entrega streaming ao vivo em quadros de `60ms` e classifica mensagens ou áudios do WhatsApp sem ignorar travas de `/pin`.
 - **Trava humana antes de ações arriscadas.** Separa ações em três camadas de política, executa tarefas de código em `git worktree` isolado com revisão por outra família de modelo, mascara segredos (DLP) e segura `git push`, merge na `main`, comandos externos e envios na bandeja **Aprovações** até você liberar.
 - **Privacidade local real.** Histórico, memória FTS5, aprovações e cooldowns ficam no SQLite da sua máquina (`127.0.0.1` por padrão), sem telemetria, analytics, relatório automático de erro nem checagem de atualização.

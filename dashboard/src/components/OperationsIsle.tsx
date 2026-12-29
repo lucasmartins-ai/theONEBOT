@@ -164,6 +164,94 @@ function SwarmWorkerLiveRow({
   );
 }
 
+interface MappedDirectTask {
+  task_id: string;
+  title: string;
+  detail: string;
+  project_id: string | null;
+  thread_id: string | null;
+  source: string;
+  session_id: string | null;
+  started_at: number;
+  queued: boolean;
+}
+
+function mapDirectTask(
+  tk: TaskItem,
+  places: Record<string, TaskPlace>,
+  threads: ThreadSummary[],
+  turnSteps: Record<string, { tool: string; target?: string | null }[]>,
+  fallbackLabel: string,
+): MappedDirectTask {
+  const pl = places[tk.task_id];
+  const thTitle =
+    (pl?.threadId && threads.find((th) => th.thread_id === pl.threadId)?.title) || null;
+  const last = turnSteps[tk.task_id]?.at(-1);
+  const baseDetail = last
+    ? `${verbFor(last.tool).now}${last.target ? ` ${last.target}` : ''}`
+    : tk.project_id || fallbackLabel;
+  const sourceHint = tk.assigned_slot || pl?.source;
+  return {
+    task_id: tk.task_id,
+    title: thTitle || cleanTaskObjective(tk.objective),
+    detail:
+      sourceHint && !baseDetail.includes(sourceHint) ? `${sourceHint} · ${baseDetail}` : baseDetail,
+    project_id: tk.project_id ?? pl?.projectId ?? null,
+    thread_id: pl?.threadId ?? null,
+    source: pl?.source ?? tk.assigned_slot ?? 'agent',
+    session_id: pl?.sessionId ?? null,
+    started_at: tk.created_at,
+    queued: tk.status === 'QUEUED',
+  };
+}
+
+function DirectTaskRow({
+  tk,
+  nowSec,
+  queuedBadgeLabel,
+  onOpenThread,
+  onOpenSession,
+  onOpenProject,
+}: {
+  tk: MappedDirectTask;
+  nowSec: number;
+  queuedBadgeLabel: string;
+  onOpenThread: (threadId: string) => void;
+  onOpenSession: (projectId: string, source: string, sessionId: string) => void;
+  onOpenProject: (projectId: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (tk.thread_id) onOpenThread(tk.thread_id);
+        else if (tk.project_id && tk.session_id)
+          onOpenSession(tk.project_id, tk.source, tk.session_id);
+        else if (tk.project_id) onOpenProject(tk.project_id);
+      }}
+      className="neu-card flex w-full items-start gap-2.5 rounded-[var(--lb-radius-btn)] p-2.5 text-left transition hover:border-[color:var(--lb-accent)]/45"
+    >
+      <RingEmblem className="mt-0.5 h-6 w-6 shrink-0" state={tk.queued ? 'idle' : 'thinking'} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-xs font-semibold lb-text">{tk.title}</span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {tk.queued && (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                {queuedBadgeLabel}
+              </span>
+            )}
+            <span className="font-mono text-2xs lb-text-accent tabular-nums">
+              {formatElapsed(Math.max(0, nowSec - tk.started_at))}
+            </span>
+          </span>
+        </div>
+        <p className="mt-0.5 truncate font-mono text-2xs lb-text-muted">{tk.detail}</p>
+      </div>
+    </button>
+  );
+}
+
 const LiveOnlyDirectTaskRow = memo(function LiveOnlyDirectTaskRow({
   taskId,
   place,
@@ -285,9 +373,10 @@ export function OperationsIsle({
     return () => mq.removeEventListener('change', update);
   }, []);
 
-  // Active swarm worker nodes + task index (to avoid duplicating swarm tasks in direct tasks list).
-  const { activeSwarmWorkers, swarmTaskIds } = useMemo(() => {
+  // Active + queued swarm worker nodes + task index (to avoid duplicating swarm tasks in direct tasks list).
+  const { activeSwarmWorkers, queuedSwarmWorkers, swarmTaskIds } = useMemo(() => {
     const workers: { swarm: SwarmListItem; node: SwarmNodePreview }[] = [];
+    const queuedWorkers: { swarm: SwarmListItem; node: SwarmNodePreview }[] = [];
     const taskIds = new Set<string>();
     for (const s of swarms) {
       if (s.status !== 'PLANNING') {
@@ -295,55 +384,43 @@ export function OperationsIsle({
       }
       for (const n of s.nodes ?? []) {
         taskIds.add(n.task_id);
-        if (
-          s.status === 'RUNNING' &&
-          (n.stage === 'coding' || n.stage === 'verifying' || n.stage === 'reviewing')
-        ) {
-          workers.push({ swarm: s, node: n });
+        if (s.status === 'RUNNING') {
+          if (n.stage === 'coding' || n.stage === 'verifying' || n.stage === 'reviewing') {
+            workers.push({ swarm: s, node: n });
+          } else if (n.stage === 'queued') {
+            queuedWorkers.push({ swarm: s, node: n });
+          }
         }
       }
     }
-    return { activeSwarmWorkers: workers, swarmTaskIds: taskIds };
+    return { activeSwarmWorkers: workers, queuedSwarmWorkers: queuedWorkers, swarmTaskIds: taskIds };
   }, [swarms]);
 
-  const { activeDirectTasks, liveOnlyIds } = useMemo(() => {
-    const running = tasks.filter(
+  const { activeDirectTasks, queuedDirectTasks, liveOnlyIds } = useMemo(() => {
+    const directCandidates = tasks.filter(
       (tk) =>
-        tk.status === 'RUNNING' &&
+        (tk.status === 'RUNNING' || tk.status === 'QUEUED') &&
         tk.role !== 'script' &&
         !tk.parent_task_id &&
         !swarmTaskIds.has(tk.task_id),
     );
-    const knownIds = new Set(running.map((r) => r.task_id));
-    const liveIds = writingTaskIds.filter(
-      (id) => !knownIds.has(id) && !swarmTaskIds.has(id),
-    );
+    const knownIds = new Set(directCandidates.map((r) => r.task_id));
+    const liveIds = writingTaskIds.filter((id) => !knownIds.has(id) && !swarmTaskIds.has(id));
 
-    const mappedTasks = running.map((tk) => {
-      const pl = places[tk.task_id];
-      const thTitle =
-        (pl?.threadId && threads.find((th) => th.thread_id === pl.threadId)?.title) || null;
-      const last = turnSteps[tk.task_id]?.at(-1);
-      const baseDetail = last
-        ? `${verbFor(last.tool).now}${last.target ? ` ${last.target}` : ''}`
-        : tk.project_id || t('opsDirectChat');
-      const sourceHint = tk.assigned_slot || pl?.source;
-      return {
-        task_id: tk.task_id,
-        title: thTitle || cleanTaskObjective(tk.objective),
-        detail: sourceHint && !baseDetail.includes(sourceHint) ? `${sourceHint} · ${baseDetail}` : baseDetail,
-        project_id: tk.project_id ?? pl?.projectId ?? null,
-        thread_id: pl?.threadId ?? null,
-        source: pl?.source ?? tk.assigned_slot ?? 'agent',
-        session_id: pl?.sessionId ?? null,
-        started_at: tk.created_at,
-      };
-    });
+    const running = directCandidates
+      .filter((tk) => tk.status === 'RUNNING')
+      .map((tk) => mapDirectTask(tk, places, threads, turnSteps, t('opsDirectChat')));
+    const queued = directCandidates
+      .filter((tk) => tk.status === 'QUEUED')
+      .sort((a, b) => a.created_at - b.created_at)
+      .map((tk) => mapDirectTask(tk, places, threads, turnSteps, t('opsDirectChat')));
 
-    return { activeDirectTasks: mappedTasks, liveOnlyIds: liveIds };
+    return { activeDirectTasks: running, queuedDirectTasks: queued, liveOnlyIds: liveIds };
   }, [tasks, swarmTaskIds, writingTaskIds, threads, places, turnSteps, t]);
 
   const activeCount = activeSwarmWorkers.length + activeDirectTasks.length + liveOnlyIds.length;
+  const queuedCount = queuedSwarmWorkers.length + queuedDirectTasks.length;
+  const totalInFlight = activeCount + queuedCount;
   const needsCount = approvals.length + swarmAttention.length;
 
   // Modal accessibility on < 1280px drawer mode: focus entrance, Escape & trigger restoration.
@@ -450,13 +527,13 @@ export function OperationsIsle({
   useEffect(() => {
     if (!open) return;
     setNowSec(Math.floor(Date.now() / 1000));
-    if (activeCount === 0 && !hasRecent) return;
-    const ms = activeCount > 0 ? 1_000 : 30_000;
+    if (totalInFlight === 0 && !hasRecent) return;
+    const ms = totalInFlight > 0 ? 1_000 : 30_000;
     const timer = window.setInterval(() => {
       setNowSec(Math.floor(Date.now() / 1000));
     }, ms);
     return () => window.clearInterval(timer);
-  }, [open, activeCount, hasRecent]);
+  }, [open, totalInFlight, hasRecent]);
 
   if (!open) return null;
 
@@ -519,8 +596,12 @@ export function OperationsIsle({
               <h2 className="truncate text-sm font-semibold lb-text">{t('opsTitle')}</h2>
             </div>
             <p className="mt-0.5 truncate font-mono text-2xs lb-text-dim" aria-live="polite">
-              {activeCount > 0 ? t('opsActiveCount', { n: activeCount }) : t('opsIdle')} ·{' '}
-              {t('opsSubtitle')}
+              {activeCount > 0
+                ? `${t('opsActiveCount', { n: activeCount })}${queuedCount > 0 ? ` · ${t('opsQueuedCount', { n: queuedCount })}` : ''}`
+                : queuedCount > 0
+                  ? t('opsQueuedCount', { n: queuedCount })
+                  : t('opsIdle')}{' '}
+              · {t('opsSubtitle')}
             </p>
           </div>
           <button
@@ -544,7 +625,7 @@ export function OperationsIsle({
           {(
             [
               ['all', t('opsTabAll')],
-              ['active', t('opsTabActive', { n: activeCount })],
+              ['active', t('opsTabActive', { n: totalInFlight })],
               ['needs', t('opsTabNeedsYou', { n: needsCount })],
             ] as const
           ).map(([key, label]) => (
@@ -564,7 +645,7 @@ export function OperationsIsle({
       </div>
 
       <div className="lb-ops-scroll flex-1 space-y-4 px-3 py-3">
-        {needsCount === 0 && activeCount === 0 && recentOps.length === 0 && (
+        {needsCount === 0 && totalInFlight === 0 && recentOps.length === 0 && (
           <div className="neu-well rounded-[var(--lb-radius-card)] p-4 text-center">
             <Bot className="mx-auto h-6 w-6 lb-text-accent opacity-75" />
             <p className="mt-2 text-xs leading-relaxed lb-text-muted">{t('opsEmpty')}</p>
@@ -693,66 +774,87 @@ export function OperationsIsle({
         )}
 
         {showActive && (
-          <section className="space-y-2">
-            <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.12em] lb-text-dim">
-              {t('opsSectionWorking')} ({activeCount})
-            </h3>
+          <>
+            <section className="space-y-2">
+              <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.12em] lb-text-dim">
+                {t('opsSectionWorking')} ({activeCount})
+              </h3>
 
-            {activeCount === 0 ? (
-              <p className="px-1 font-mono text-2xs lb-text-dim">{t('opsIdle')}</p>
-            ) : (
-              <div className="space-y-1.5">
-                {activeSwarmWorkers.map(({ swarm, node }) => (
-                  <SwarmWorkerLiveRow
-                    key={`${swarm.swarm_id}:${node.node_key}`}
-                    swarm={swarm}
-                    node={node}
-                    nowSec={nowSec}
-                    onSelect={() => onOpenSwarm(swarm.swarm_id, swarm.project_id, node.node_key, 'live')}
-                  />
-                ))}
+              {activeCount === 0 ? (
+                queuedCount === 0 ? (
+                  <p className="px-1 font-mono text-2xs lb-text-dim">{t('opsIdle')}</p>
+                ) : null
+              ) : (
+                <div className="space-y-1.5">
+                  {activeSwarmWorkers.map(({ swarm, node }) => (
+                    <SwarmWorkerLiveRow
+                      key={`${swarm.swarm_id}:${node.node_key}`}
+                      swarm={swarm}
+                      node={node}
+                      nowSec={nowSec}
+                      onSelect={() => onOpenSwarm(swarm.swarm_id, swarm.project_id, node.node_key, 'live')}
+                    />
+                  ))}
 
-                {activeDirectTasks.map((tk) => (
-                  <button
-                    key={tk.task_id}
-                    type="button"
-                    onClick={() => {
-                      if (tk.thread_id) onOpenThread(tk.thread_id);
-                      else if (tk.project_id && tk.session_id)
-                        onOpenSession(tk.project_id, tk.source, tk.session_id);
-                      else if (tk.project_id) onOpenProject(tk.project_id);
-                    }}
-                    className="neu-card flex w-full items-start gap-2.5 rounded-[var(--lb-radius-btn)] p-2.5 text-left transition hover:border-[color:var(--lb-accent)]/45"
-                  >
-                    <RingEmblem className="mt-0.5 h-6 w-6 shrink-0" state="thinking" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-semibold lb-text">{tk.title}</span>
-                        <span className="shrink-0 font-mono text-2xs lb-text-accent tabular-nums">
-                          {formatElapsed(Math.max(0, nowSec - tk.started_at))}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 truncate font-mono text-2xs lb-text-muted">{tk.detail}</p>
-                    </div>
-                  </button>
-                ))}
+                  {activeDirectTasks.map((tk) => (
+                    <DirectTaskRow
+                      key={tk.task_id}
+                      tk={tk}
+                      nowSec={nowSec}
+                      queuedBadgeLabel={t('opsQueuedBadge')}
+                      onOpenThread={onOpenThread}
+                      onOpenSession={onOpenSession}
+                      onOpenProject={onOpenProject}
+                    />
+                  ))}
 
-                {liveOnlyIds.map((taskId) => (
-                  <LiveOnlyDirectTaskRow
-                    key={taskId}
-                    taskId={taskId}
-                    place={places[taskId]}
-                    threads={threads}
-                    nowSec={nowSec}
-                    directChatLabel={t('opsDirectChat')}
-                    onOpenThread={onOpenThread}
-                    onOpenSession={onOpenSession}
-                    onOpenProject={onOpenProject}
-                  />
-                ))}
-              </div>
+                  {liveOnlyIds.map((taskId) => (
+                    <LiveOnlyDirectTaskRow
+                      key={taskId}
+                      taskId={taskId}
+                      place={places[taskId]}
+                      threads={threads}
+                      nowSec={nowSec}
+                      directChatLabel={t('opsDirectChat')}
+                      onOpenThread={onOpenThread}
+                      onOpenSession={onOpenSession}
+                      onOpenProject={onOpenProject}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {queuedCount > 0 && (
+              <section className="space-y-2">
+                <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.12em] lb-text-dim">
+                  {t('opsSectionQueued')} ({queuedCount})
+                </h3>
+                <div className="space-y-1.5">
+                  {queuedDirectTasks.map((tk) => (
+                    <DirectTaskRow
+                      key={tk.task_id}
+                      tk={tk}
+                      nowSec={nowSec}
+                      queuedBadgeLabel={t('opsQueuedBadge')}
+                      onOpenThread={onOpenThread}
+                      onOpenSession={onOpenSession}
+                      onOpenProject={onOpenProject}
+                    />
+                  ))}
+                  {queuedSwarmWorkers.map(({ swarm, node }) => (
+                    <SwarmWorkerLiveRow
+                      key={`q:${swarm.swarm_id}:${node.node_key}`}
+                      swarm={swarm}
+                      node={node}
+                      nowSec={nowSec}
+                      onSelect={() => onOpenSwarm(swarm.swarm_id, swarm.project_id, node.node_key, 'live')}
+                    />
+                  ))}
+                </div>
+              </section>
             )}
-          </section>
+          </>
         )}
 
         {showRecent && recentOps.length > 0 && (

@@ -2,7 +2,7 @@
 //! (`~/.agents/HARNESS.md`, `~/.agents/skills`, `lcc`, `rtk`) and external CLI/IDE projects & sessions (`claude-code`,
 //! `antigravity`, `codex-cli`, `grok-build`) powering the T3 Code-style Projects Cockpit.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +20,7 @@ use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 const INDEX_CACHE_TTL: Duration = Duration::from_secs(30);
 const INDEX_STALE_MAX_AGE: Duration = Duration::from_secs(120);
@@ -35,7 +35,13 @@ const MAX_TRANSCRIPT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TRANSCRIPT_MESSAGES: usize = 120;
 const MAX_MESSAGE_CHARS: usize = 16_000;
 const MAX_DISCOVERED_PROJECTS: usize = 60;
-const MAX_CONCURRENT_EXTERNAL_TURNS: usize = 4;
+pub const DEFAULT_MAX_CONCURRENT_EXTERNAL_TURNS: usize = 12;
+pub const DEFAULT_MAX_EXTERNAL_TURNS_PER_BUCKET: usize = 10;
+pub const DEFAULT_MAX_QUEUED_EXTERNAL_TURNS: usize = 24;
+const MAX_EXTERNAL_BUCKETS: usize = 32;
+const SWAP_PRESSURE_PAUSE_MIB: u64 = 32 * 1024;
+const SWAP_GUARD_MIN_ACTIVE: usize = 6;
+const SWAP_CHECK_TTL: Duration = Duration::from_secs(10);
 /// Kill an external session only after this long with no output (it is still
 /// working while it streams). Before 2026-12-10 this was a 600s wall clock,
 /// which killed long but healthy Claude Code runs mid-task.
@@ -371,7 +377,7 @@ static INDEX_CACHE: OnceLock<Mutex<Option<CachedIndex>>> = OnceLock::new();
 static INDEX_REBUILD_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 static INDEX_GENERATION: AtomicU64 = AtomicU64::new(1);
 static INDEX_REFRESHING: AtomicBool = AtomicBool::new(false);
-static EXTERNAL_TURN_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static EXTERNAL_TURN_POOL: OnceLock<ExternalTurnPool> = OnceLock::new();
 
 struct RefreshFlagGuard;
 impl Drop for RefreshFlagGuard {
@@ -388,14 +394,514 @@ fn index_rebuild_lock() -> &'static AsyncMutex<()> {
     INDEX_REBUILD_LOCK.get_or_init(|| AsyncMutex::new(()))
 }
 
-fn external_turn_semaphore() -> Arc<Semaphore> {
-    Arc::clone(
-        EXTERNAL_TURN_SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_EXTERNAL_TURNS))),
-    )
+#[derive(Debug)]
+pub struct ExternalTurnPermit {
+    _global: OwnedSemaphorePermit,
+    _bucket: OwnedSemaphorePermit,
+    bucket_key: String,
 }
 
-pub fn try_acquire_external_turn_permit() -> Option<OwnedSemaphorePermit> {
-    external_turn_semaphore().try_acquire_owned().ok()
+impl ExternalTurnPermit {
+    pub fn bucket_key(&self) -> &str {
+        &self.bucket_key
+    }
+}
+
+#[derive(Debug)]
+pub struct ExternalTurnQueueTicket {
+    _slot: OwnedSemaphorePermit,
+    seq: u64,
+    bucket_key: String,
+    queues: Arc<Mutex<PoolQueueState>>,
+    global_notify: Arc<Notify>,
+}
+
+impl ExternalTurnQueueTicket {
+    pub fn bucket_key(&self) -> &str {
+        &self.bucket_key
+    }
+}
+
+impl Drop for ExternalTurnQueueTicket {
+    fn drop(&mut self) {
+        let bucket_notify = {
+            let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            q.global_waiters.remove(&self.seq);
+            if let Some(b) = q.buckets.get_mut(&self.bucket_key) {
+                b.waiters.remove(&self.seq);
+                Some(Arc::clone(&b.notify))
+            } else {
+                None
+            }
+        };
+        if let Some(n) = bucket_notify {
+            n.notify_waiters();
+        }
+        self.global_notify.notify_waiters();
+    }
+}
+
+#[derive(Debug)]
+pub enum ExternalTurnAdmission {
+    Immediate(ExternalTurnPermit),
+    Queued(ExternalTurnQueueTicket),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExternalTurnCapacity {
+    pub max_concurrent: usize,
+    pub max_per_bucket: usize,
+    pub max_queued: usize,
+    pub active: usize,
+    pub queued: usize,
+    pub available: usize,
+}
+
+#[derive(Debug)]
+struct BucketQueueState {
+    sem: Arc<Semaphore>,
+    waiters: BTreeSet<u64>,
+    notify: Arc<Notify>,
+}
+
+#[derive(Debug, Default)]
+struct PoolQueueState {
+    next_seq: u64,
+    buckets: HashMap<String, BucketQueueState>,
+    global_waiters: BTreeSet<u64>,
+}
+
+pub(crate) struct ExternalTurnPool {
+    global: Arc<Semaphore>,
+    queue: Arc<Semaphore>,
+    queues: Arc<Mutex<PoolQueueState>>,
+    global_notify: Arc<Notify>,
+    swap_cache: Mutex<Option<(Instant, Option<u64>)>>,
+    max_concurrent: usize,
+    max_per_bucket: usize,
+    max_queued: usize,
+}
+
+impl ExternalTurnPool {
+    pub(crate) fn new(max_concurrent: usize, max_per_bucket: usize, max_queued: usize) -> Self {
+        let max_concurrent = max_concurrent.clamp(1, 64);
+        let max_per_bucket = max_per_bucket.clamp(1, max_concurrent);
+        let max_queued = max_queued.clamp(1, 128);
+        Self {
+            global: Arc::new(Semaphore::new(max_concurrent)),
+            queue: Arc::new(Semaphore::new(max_queued)),
+            queues: Arc::new(Mutex::new(PoolQueueState::default())),
+            global_notify: Arc::new(Notify::new()),
+            swap_cache: Mutex::new(None),
+            max_concurrent,
+            max_per_bucket,
+            max_queued,
+        }
+    }
+
+    fn from_env() -> Self {
+        let read_clamped = |var: &str, default: usize, min: usize, max: usize| -> usize {
+            if cfg!(test) {
+                return default.clamp(min, max);
+            }
+            std::env::var(var)
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map_or(default, |v| v.clamp(min, max))
+        };
+        let max_concurrent = read_clamped(
+            "NEXUS_MAX_CONCURRENT_EXTERNAL_TURNS",
+            DEFAULT_MAX_CONCURRENT_EXTERNAL_TURNS,
+            4,
+            24,
+        );
+        let max_per_bucket = read_clamped(
+            "NEXUS_MAX_EXTERNAL_TURNS_PER_BUCKET",
+            DEFAULT_MAX_EXTERNAL_TURNS_PER_BUCKET,
+            2,
+            20,
+        )
+        .min(max_concurrent);
+        let max_queued = read_clamped(
+            "NEXUS_MAX_QUEUED_EXTERNAL_TURNS",
+            DEFAULT_MAX_QUEUED_EXTERNAL_TURNS,
+            4,
+            64,
+        );
+        Self::new(max_concurrent, max_per_bucket, max_queued)
+    }
+
+    fn resolve_bucket_locked(
+        q: &mut PoolQueueState,
+        bucket_key: &str,
+        max_per_bucket: usize,
+    ) -> (String, Arc<Semaphore>, bool) {
+        if let Some(existing) = q.buckets.get(bucket_key) {
+            return (
+                bucket_key.to_owned(),
+                Arc::clone(&existing.sem),
+                !existing.waiters.is_empty(),
+            );
+        }
+        // If this profile previously spilled into its source fallback and that fallback
+        // still has active permits or waiters, stay on fallback until it drains.
+        let fallback = bucket_key.split(':').next().unwrap_or("default");
+        if fallback != bucket_key
+            && let Some(fb) = q.buckets.get(fallback)
+            && (!fb.waiters.is_empty()
+                || fb.sem.available_permits() < max_per_bucket
+                || Arc::strong_count(&fb.sem) > 1)
+        {
+            return (
+                fallback.to_owned(),
+                Arc::clone(&fb.sem),
+                !fb.waiters.is_empty(),
+            );
+        }
+        if q.buckets.len() >= MAX_EXTERNAL_BUCKETS {
+            // Recycle completely idle buckets before collapsing new profiles onto fallback.
+            q.buckets.retain(|_, b| {
+                !(b.waiters.is_empty()
+                    && b.sem.available_permits() == max_per_bucket
+                    && Arc::strong_count(&b.sem) == 1)
+            });
+        }
+        let resolved = if q.buckets.len() >= MAX_EXTERNAL_BUCKETS {
+            fallback.to_owned()
+        } else {
+            bucket_key.to_owned()
+        };
+        let entry = q.buckets.entry(resolved.clone()).or_insert_with(|| BucketQueueState {
+            sem: Arc::new(Semaphore::new(max_per_bucket)),
+            waiters: BTreeSet::new(),
+            notify: Arc::new(Notify::new()),
+        });
+        (resolved, Arc::clone(&entry.sem), !entry.waiters.is_empty())
+    }
+
+    /// Always acquires `bucket -> global` and respects pending queue waiters so a
+    /// fast arrival can never jump ahead of an admitted queued turn during SQLite I/O.
+    pub(crate) fn try_acquire(&self, bucket_key: &str) -> Option<ExternalTurnPermit> {
+        let (resolved, bucket_sem, has_bucket_waiters, has_global_waiters) = {
+            let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            let (resolved, sem, has_bw) =
+                Self::resolve_bucket_locked(&mut q, bucket_key, self.max_per_bucket);
+            (resolved, sem, has_bw, !q.global_waiters.is_empty())
+        };
+        if has_bucket_waiters || has_global_waiters {
+            return None;
+        }
+        let bucket = bucket_sem.try_acquire_owned().ok()?;
+        let global = self.global.clone().try_acquire_owned().ok()?;
+        Some(ExternalTurnPermit {
+            _global: global,
+            _bucket: bucket,
+            bucket_key: resolved,
+        })
+    }
+
+    /// Atomically tries immediate execution (`bucket -> global`) or enqueues a
+    /// strictly ordered FIFO ticket under one `queues` lock acquisition (zero TOCTOU).
+    pub(crate) fn admit(&self, bucket_key: &str) -> Option<ExternalTurnAdmission> {
+        let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let (resolved, bucket_sem, has_bucket_waiters) =
+            Self::resolve_bucket_locked(&mut q, bucket_key, self.max_per_bucket);
+        let has_global_waiters = !q.global_waiters.is_empty();
+
+        if !has_bucket_waiters
+            && !has_global_waiters
+            && let Ok(bucket) = Arc::clone(&bucket_sem).try_acquire_owned()
+            && let Ok(global) = Arc::clone(&self.global).try_acquire_owned()
+        {
+            return Some(ExternalTurnAdmission::Immediate(ExternalTurnPermit {
+                _global: global,
+                _bucket: bucket,
+                bucket_key: resolved,
+            }));
+        }
+
+        let slot = self.queue.clone().try_acquire_owned().ok()?;
+        let seq = q.next_seq;
+        q.next_seq = q.next_seq.saturating_add(1);
+        if let Some(b) = q.buckets.get_mut(&resolved) {
+            b.waiters.insert(seq);
+        }
+        if has_global_waiters || self.global.available_permits() == 0 {
+            q.global_waiters.insert(seq);
+        }
+        Some(ExternalTurnAdmission::Queued(ExternalTurnQueueTicket {
+            _slot: slot,
+            seq,
+            bucket_key: resolved,
+            queues: Arc::clone(&self.queues),
+            global_notify: Arc::clone(&self.global_notify),
+        }))
+    }
+
+    /// Waits in strict admission-sequence FIFO order (`bucket -> swap -> global`),
+    /// re-evaluating swap pressure after acquiring `global` and dropping permits cleanly on abort.
+    pub(crate) async fn acquire_queued(
+        &self,
+        ticket: ExternalTurnQueueTicket,
+    ) -> Option<ExternalTurnPermit> {
+        let (bucket_sem, bucket_notify) = {
+            let q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            let b = q.buckets.get(&ticket.bucket_key)?;
+            (Arc::clone(&b.sem), Arc::clone(&b.notify))
+        };
+
+        loop {
+            let notified = bucket_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let is_head = {
+                let q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+                q.buckets
+                    .get(&ticket.bucket_key)
+                    .is_none_or(|b| b.waiters.first().copied() == Some(ticket.seq))
+            };
+            if is_head {
+                break;
+            }
+            notified.await;
+        }
+
+        let bucket = bucket_sem.acquire_owned().await.ok()?;
+
+        // Move ticket from per-bucket queue to global waiter queue before waking
+        // the next queued turn in this bucket.
+        {
+            let b_notify = {
+                let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+                q.global_waiters.insert(ticket.seq);
+                if let Some(b) = q.buckets.get_mut(&ticket.bucket_key) {
+                    b.waiters.remove(&ticket.seq);
+                    Some(Arc::clone(&b.notify))
+                } else {
+                    None
+                }
+            };
+            if let Some(n) = b_notify {
+                n.notify_waiters();
+            }
+            self.global_notify.notify_waiters();
+        }
+
+        let global = loop {
+            loop {
+                let notified = self.global_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let is_head = {
+                    let q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+                    q.global_waiters.first().copied() == Some(ticket.seq)
+                };
+                if is_head {
+                    break;
+                }
+                notified.await;
+            }
+            self.wait_for_swap_headroom_if_busy().await;
+            let wait_started = Instant::now();
+            let candidate = self.global.clone().acquire_owned().await.ok()?;
+            if self.swap_pressure_high_since(Some(wait_started)).await {
+                drop(candidate);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+            break candidate;
+        };
+
+        let bucket_key = ticket.bucket_key.clone();
+        drop(ticket);
+        Some(ExternalTurnPermit {
+            _global: global,
+            _bucket: bucket,
+            bucket_key,
+        })
+    }
+
+    pub(crate) fn capacity(&self) -> ExternalTurnCapacity {
+        let available = self.global.available_permits().min(self.max_concurrent);
+        let active = self.max_concurrent.saturating_sub(available);
+        let queue_avail = self.queue.available_permits().min(self.max_queued);
+        let queued = self.max_queued.saturating_sub(queue_avail);
+        ExternalTurnCapacity {
+            max_concurrent: self.max_concurrent,
+            max_per_bucket: self.max_per_bucket,
+            max_queued: self.max_queued,
+            active,
+            queued,
+            available,
+        }
+    }
+
+    async fn swap_pressure_high_since(&self, min_ts: Option<Instant>) -> bool {
+        if cfg!(test) || !cfg!(target_os = "macos") {
+            return false;
+        }
+        let active = self
+            .max_concurrent
+            .saturating_sub(self.global.available_permits().min(self.max_concurrent));
+        if active < SWAP_GUARD_MIN_ACTIVE {
+            return false;
+        }
+        self.cached_swap_used_mib_since(min_ts)
+            .await
+            .is_some_and(|used_mib| used_mib >= SWAP_PRESSURE_PAUSE_MIB)
+    }
+
+    async fn wait_for_swap_headroom_if_busy(&self) {
+        if cfg!(test) || !cfg!(target_os = "macos") {
+            return;
+        }
+        while self.swap_pressure_high_since(None).await {
+            tracing::warn!(
+                max_concurrent = self.max_concurrent,
+                "pausing queued external turn spawn while macOS swap exceeds threshold"
+            );
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+
+    async fn cached_swap_used_mib_since(&self, min_ts: Option<Instant>) -> Option<u64> {
+        if let Ok(guard) = self.swap_cache.lock()
+            && let Some((ts, val)) = *guard
+            && ts.elapsed() < SWAP_CHECK_TTL
+            && min_ts.is_none_or(|m| ts >= m)
+        {
+            return val;
+        }
+        let probed = probe_macos_swap_used_mib().await;
+        if let Ok(mut guard) = self.swap_cache.lock() {
+            *guard = Some((Instant::now(), probed));
+        }
+        probed
+    }
+}
+
+async fn probe_macos_swap_used_mib() -> Option<u64> {
+    let mut cmd = Command::new("sysctl");
+    cmd.args(["-n", "vm.swapusage"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let child = cmd.spawn().ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(1), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_macos_swap_used_mib(&text)
+}
+
+fn parse_macos_swap_used_mib(raw: &str) -> Option<u64> {
+    let idx = raw.find("used")?;
+    let after_used = raw[idx + "used".len()..].trim_start();
+    let after_eq = after_used.strip_prefix('=')?.trim_start();
+    let token = after_eq.split_whitespace().next()?;
+    let mut split = token.len();
+    for (i, ch) in token.char_indices() {
+        if !(ch.is_ascii_digit() || ch == '.' || ch == ',') {
+            split = i;
+            break;
+        }
+    }
+    let num_str = token[..split].replace(',', ".");
+    let unit = token[split..].trim();
+    let value: f64 = num_str.parse().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let mib = if unit.eq_ignore_ascii_case("M") || unit.eq_ignore_ascii_case("Mi") || unit.is_empty()
+    {
+        value
+    } else if unit.eq_ignore_ascii_case("G") || unit.eq_ignore_ascii_case("Gi") {
+        value * 1024.0
+    } else if unit.eq_ignore_ascii_case("K") || unit.eq_ignore_ascii_case("Ki") {
+        value / 1024.0
+    } else if unit.eq_ignore_ascii_case("B") {
+        value / (1024.0 * 1024.0)
+    } else {
+        return None;
+    };
+    Some(mib.round() as u64)
+}
+
+fn external_turn_pool() -> &'static ExternalTurnPool {
+    EXTERNAL_TURN_POOL.get_or_init(ExternalTurnPool::from_env)
+}
+
+pub fn external_turn_bucket_key(
+    source: &str,
+    index: &WorkspaceIndex,
+    session_id: Option<&str>,
+    requested_profile: Option<&str>,
+) -> String {
+    if source != "claude-code" {
+        return source.to_owned();
+    }
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(prof) = index
+            .sessions
+            .iter()
+            .find(|s| s.source == "claude-code" && s.session_id == sid)
+            .and_then(|s| s.profile.as_deref())
+    {
+        return format!("claude-code:{prof}");
+    }
+    if let Some(req) = requested_profile.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(norm) = normalize_claude_profile(req)
+    {
+        return format!("claude-code:{norm}");
+    }
+    if session_id.is_none_or(|s| s.trim().is_empty())
+        && let Some(extra) = index
+            .claude_profiles
+            .iter()
+            .find(|p| p.id != CLAUDE_DEFAULT_PROFILE)
+    {
+        return format!("claude-code:{}", extra.id);
+    }
+    format!("claude-code:{CLAUDE_DEFAULT_PROFILE}")
+}
+
+pub async fn lookup_claude_session_profile(session_id: &str) -> Option<String> {
+    if !is_valid_session_id(session_id) {
+        return None;
+    }
+    let home = home_dir()?;
+    let sid = session_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (cfg_dir, _, _) = find_claude_session_location(&home, &sid)?;
+        let dir_name = cfg_dir.file_name()?.to_str()?;
+        Some(claude_profile_id(dir_name))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub fn admit_external_turn(bucket_key: &str) -> Option<ExternalTurnAdmission> {
+    external_turn_pool().admit(bucket_key)
+}
+
+pub fn try_acquire_external_turn_permit(bucket_key: &str) -> Option<ExternalTurnPermit> {
+    external_turn_pool().try_acquire(bucket_key)
+}
+
+pub async fn acquire_external_turn_permit_queued(
+    ticket: ExternalTurnQueueTicket,
+) -> Option<ExternalTurnPermit> {
+    external_turn_pool().acquire_queued(ticket).await
+}
+
+pub fn external_turn_capacity() -> ExternalTurnCapacity {
+    external_turn_pool().capacity()
 }
 
 pub fn invalidate_workspace_cache() {
@@ -4023,7 +4529,7 @@ pub async fn run_external_session_turn_with_progress_and_permit<F>(
     repo_path: &str,
     session_id: Option<&str>,
     message: &str,
-    preacquired_permit: Option<OwnedSemaphorePermit>,
+    preacquired_permit: Option<ExternalTurnPermit>,
     add_dir: Option<&Path>,
     claude: &ClaudeOverrides,
     mut on_progress: F,
@@ -4065,12 +4571,25 @@ where
 
     let _permit = match preacquired_permit {
         Some(p) => p,
-        None => external_turn_semaphore().try_acquire_owned().map_err(|_| {
-            tr!(
-                "{MAX_CONCURRENT_EXTERNAL_TURNS} external sessions are already running in parallel; wait a moment",
-                "já existem {MAX_CONCURRENT_EXTERNAL_TURNS} sessões externas executando em paralelo; aguarde um instante"
-            )
-        })?,
+        None => {
+            let bucket = if source == "claude-code" {
+                let prof = claude
+                    .profile
+                    .as_deref()
+                    .and_then(|p| normalize_claude_profile(p).ok())
+                    .unwrap_or_else(|| CLAUDE_DEFAULT_PROFILE.to_owned());
+                format!("claude-code:{prof}")
+            } else {
+                source.to_owned()
+            };
+            let max_concurrent = external_turn_capacity().max_concurrent;
+            try_acquire_external_turn_permit(&bucket).ok_or_else(|| {
+                tr!(
+                    "{max_concurrent} external sessions are already running in parallel; wait a moment",
+                    "já existem {max_concurrent} sessões externas executando em paralelo; aguarde um instante"
+                )
+            })?
+        }
     };
 
     let extra_dirs = [
@@ -6067,5 +6586,200 @@ mod tests {
         let ids_partial = collect_antigravity_cli_ids_matching(&tmp, &partial).unwrap();
         assert!(ids_partial.contains(s1));
         assert!(!ids_partial.contains(s2));
+    }
+
+    #[test]
+    fn external_turn_pool_allows_ten_plus_concurrent_and_isolates_buckets() {
+        let pool = ExternalTurnPool::new(12, 10, 24);
+        let mut dev_permits = Vec::new();
+        for _ in 0..10 {
+            dev_permits.push(pool.try_acquire("claude-code:dev").unwrap());
+        }
+        assert_eq!(pool.capacity().active, 10);
+        // 11th session in the same bucket fails immediately without starving other buckets.
+        assert!(pool.try_acquire("claude-code:dev").is_none());
+
+        let mkt = pool.try_acquire("claude-code:marketing").unwrap();
+        let agy = pool.try_acquire("antigravity").unwrap();
+        assert_eq!(mkt.bucket_key(), "claude-code:marketing");
+        assert_eq!(agy.bucket_key(), "antigravity");
+        assert_eq!(pool.capacity().active, 12);
+        assert_eq!(pool.capacity().available, 0);
+        // Global cap now saturated across all buckets.
+        assert!(pool.try_acquire("codex-cli").is_none());
+
+        drop(agy);
+        assert_eq!(pool.capacity().active, 11);
+        assert_eq!(pool.capacity().available, 1);
+        let codex = pool.try_acquire("codex-cli").unwrap();
+        assert_eq!(codex.bucket_key(), "codex-cli");
+    }
+
+    #[tokio::test]
+    async fn external_turn_pool_queues_fifo_unblocks_and_is_abort_safe() {
+        let pool = Arc::new(ExternalTurnPool::new(2, 1, 2));
+        let p_dev = match pool.admit("claude-code:dev").unwrap() {
+            ExternalTurnAdmission::Immediate(p) => p,
+            ExternalTurnAdmission::Queued(_) => panic!("expected immediate dev permit"),
+        };
+        let p_mkt = match pool.admit("claude-code:marketing").unwrap() {
+            ExternalTurnAdmission::Immediate(p) => p,
+            ExternalTurnAdmission::Queued(_) => panic!("expected immediate mkt permit"),
+        };
+        assert!(pool.try_acquire("claude-code:dev").is_none());
+
+        let ticket1 = match pool.admit("claude-code:dev").unwrap() {
+            ExternalTurnAdmission::Queued(t) => t,
+            ExternalTurnAdmission::Immediate(_) => panic!("expected queued ticket1"),
+        };
+        let ticket2 = match pool.admit("claude-code:pm").unwrap() {
+            ExternalTurnAdmission::Queued(t) => t,
+            ExternalTurnAdmission::Immediate(_) => panic!("expected queued ticket2"),
+        };
+        assert_eq!(ticket1.bucket_key(), "claude-code:dev");
+        assert_eq!(pool.capacity().queued, 2);
+        // Queue capacity enforced cleanly.
+        assert!(pool.admit("antigravity").is_none());
+
+        let pool_c = Arc::clone(&pool);
+        let waiter = tokio::spawn(async move { pool_c.acquire_queued(ticket1).await.unwrap() });
+        let pool_abort = Arc::clone(&pool);
+        let aborted_waiter = tokio::spawn(async move { pool_abort.acquire_queued(ticket2).await });
+
+        tokio::task::yield_now().await;
+        aborted_waiter.abort();
+        let _ = aborted_waiter.await;
+        assert_eq!(pool.capacity().queued, 1);
+
+        // Dropping dev frees both its bucket and one global permit so queued dev wakes up.
+        drop(p_dev);
+        let resumed = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.bucket_key(), "claude-code:dev");
+        assert_eq!(pool.capacity().queued, 0);
+        drop(resumed);
+        drop(p_mkt);
+        assert_eq!(pool.capacity().active, 0);
+        assert_eq!(pool.capacity().available, 2);
+    }
+
+    #[tokio::test]
+    async fn external_turn_pool_preserves_fifo_from_admission_and_recycles_idle_buckets() {
+        // Strict admission FIFO: a newcomer arriving after a permit drops cannot
+        // steal the slot from an already-admitted ticket even before acquire_queued runs.
+        let fifo_pool = Arc::new(ExternalTurnPool::new(1, 1, 4));
+        let p1 = match fifo_pool.admit("claude-code:dev").unwrap() {
+            ExternalTurnAdmission::Immediate(p) => p,
+            ExternalTurnAdmission::Queued(_) => panic!("expected immediate"),
+        };
+        let t_first = match fifo_pool.admit("claude-code:dev").unwrap() {
+            ExternalTurnAdmission::Queued(t) => t,
+            ExternalTurnAdmission::Immediate(_) => panic!("expected queued first"),
+        };
+        drop(p1);
+        // New arrival sees pending waiter `t_first` and must enqueue behind it rather than stealing.
+        assert!(fifo_pool.try_acquire("claude-code:dev").is_none());
+        let t_second = match fifo_pool.admit("claude-code:dev").unwrap() {
+            ExternalTurnAdmission::Queued(t) => t,
+            ExternalTurnAdmission::Immediate(_) => panic!("expected queued second"),
+        };
+        assert_eq!(fifo_pool.capacity().queued, 2);
+
+        let done_order = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let ord2 = Arc::clone(&done_order);
+        let p_b = Arc::clone(&fifo_pool);
+        let h2 = tokio::spawn(async move {
+            let p = p_b.acquire_queued(t_second).await.unwrap();
+            ord2.lock().unwrap().push(2);
+            p
+        });
+        tokio::task::yield_now().await;
+        // Start first waiter AFTER second waiter registered, proving admission `seq` breaks ties FIFO.
+        let p_a = Arc::clone(&fifo_pool);
+        let p_res_a = p_a.acquire_queued(t_first).await.unwrap();
+        done_order.lock().unwrap().push(1);
+        drop(p_res_a);
+        let p_res_b = tokio::time::timeout(Duration::from_secs(2), h2)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(p_res_b);
+        assert_eq!(*done_order.lock().unwrap(), vec![1, 2]);
+
+        // Idle bucket recycling: fill MAX_EXTERNAL_BUCKETS idle keys, then add another key.
+        let recycle_pool = ExternalTurnPool::new(4, 2, 4);
+        for i in 0..MAX_EXTERNAL_BUCKETS {
+            let p = recycle_pool.try_acquire(&format!("claude-code:p{i}")).unwrap();
+            drop(p);
+        }
+        let fresh = recycle_pool.try_acquire("claude-code:brand_new").unwrap();
+        assert_eq!(fresh.bucket_key(), "claude-code:brand_new");
+    }
+
+    #[test]
+    fn parse_macos_swap_used_mib_handles_units_and_locales() {
+        assert_eq!(
+            parse_macos_swap_used_mib("total = 5120.00M  used = 3736.25M  free = 1383.75M  (encrypted)"),
+            Some(3736)
+        );
+        assert_eq!(
+            parse_macos_swap_used_mib("total = 40.00G  used = 32,50G  free = 7,50G"),
+            Some(33_280)
+        );
+        assert_eq!(
+            parse_macos_swap_used_mib("total = 1024.00M  used = 512.00K  free = 1023.50M"),
+            Some(1)
+        );
+        assert_eq!(parse_macos_swap_used_mib("total = 0.00M free = 0.00M"), None);
+    }
+
+    #[test]
+    fn external_turn_bucket_key_routes_profiles_and_sources() {
+        let idx = WorkspaceIndex {
+            claude_profiles: vec![
+                ClaudeProfileInfo {
+                    id: "dev".into(),
+                    dir_name: "~/.claude".into(),
+                },
+                ClaudeProfileInfo {
+                    id: "marketing".into(),
+                    dir_name: "~/.claude-marketing".into(),
+                },
+            ],
+            sessions: vec![ExternalSession {
+                source: "claude-code".into(),
+                session_id: "sid-mkt".into(),
+                project_id: "p1".into(),
+                project: "p1".into(),
+                repo_path: "/tmp/p1".into(),
+                title: "t".into(),
+                updated_at: 1,
+                size_bytes: 1,
+                message_count: None,
+                resumable: true,
+                profile: Some("marketing".into()),
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            external_turn_bucket_key("antigravity", &idx, None, None),
+            "antigravity"
+        );
+        assert_eq!(
+            external_turn_bucket_key("claude-code", &idx, Some("sid-mkt"), Some("dev")),
+            "claude-code:marketing"
+        );
+        assert_eq!(
+            external_turn_bucket_key("claude-code", &idx, None, Some("dev")),
+            "claude-code:dev"
+        );
+        // Matches resolve_claude_config_dir_for preference for extra profiles when profile omitted.
+        assert_eq!(
+            external_turn_bucket_key("claude-code", &idx, None, None),
+            "claude-code:marketing"
+        );
     }
 }

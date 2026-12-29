@@ -22,6 +22,7 @@ import {
   type ExternalSession,
   type ExternalSource,
   type ExternalTranscript,
+  type FollowUpSuggestionItem,
   type LedgerEvent,
   type ProjectInfo,
   type TaskDiff,
@@ -40,6 +41,7 @@ import { ToNewest } from '../../live/ToNewest';
 import { useLiveTurnForTask, type LiveTurn } from '../../live/liveTurns';
 import { useStickToBottom } from '../../live/useStickToBottom';
 import { archetypeForSource, type Mood } from '../../mascot/crew';
+import { sortSessionsActiveFirst } from '../../utils/projectRadar';
 import type { UiMode } from '../../utils/uiMode';
 import { fmtAgo, fmtIsoShort, getSourceMeta, SOURCE_META, STATUS_STYLE } from './projectHelpers';
 
@@ -198,6 +200,10 @@ interface ProjectSessionsPaneProps {
   uiMode?: UiMode;
   listResetTick?: number;
   pendingDispatch?: PendingExternalDispatch | null;
+  prefillDraft?: { id: number; text: string } | null;
+  followUps?: FollowUpSuggestionItem[];
+  onRunFollowUp?: (item: FollowUpSuggestionItem) => void;
+  onConsumePrefillDraft?: () => void;
   onConsumePendingDispatch?: () => void;
   onSelectSession: (session: { source: string; sessionId: string } | null) => void;
   onChangeDraftSource: (source: ExternalSource) => void;
@@ -215,6 +221,10 @@ export function ProjectSessionsPane({
   uiMode = 'advanced',
   listResetTick = 0,
   pendingDispatch = null,
+  prefillDraft = null,
+  followUps = [],
+  onRunFollowUp,
+  onConsumePrefillDraft,
   onConsumePendingDispatch,
   onSelectSession,
   onChangeDraftSource,
@@ -971,6 +981,17 @@ export function ProjectSessionsPane({
     await launchSend(text, target, null);
   };
 
+  const lastPrefillIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!prefillDraft || lastPrefillIdRef.current === prefillDraft.id) return;
+    lastPrefillIdRef.current = prefillDraft.id;
+    setSubTab('conversations');
+    setMobileShowChat(true);
+    setDraftMsg(prefillDraft.text);
+    onConsumePrefillDraft?.();
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, [prefillDraft, onConsumePrefillDraft]);
+
   const lastDispatchedIdRef = useRef<number | null>(null);
   useEffect(() => {
     if (!pendingDispatch || lastDispatchedIdRef.current === pendingDispatch.id) return;
@@ -1119,9 +1140,18 @@ export function ProjectSessionsPane({
     }
   };
 
+  const busySessionKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of activeTurns) {
+      if (t.session_id) set.add(`${t.source}:${t.session_id}`);
+      if (t.handed_off_from) set.add(`${t.source}:${t.handed_off_from}`);
+    }
+    return set;
+  }, [activeTurns]);
+
   const filteredProjectSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
-    return projectSessions.filter((s) => {
+    const filtered = projectSessions.filter((s) => {
       if (!isSimple && sessionFilter !== 'all' && s.source !== sessionFilter) return false;
       if (
         !isSimple &&
@@ -1138,7 +1168,8 @@ export function ProjectSessionsPane({
         (s.profile ?? '').toLowerCase().includes(q)
       );
     });
-  }, [projectSessions, sessionFilter, profileFilter, sessionSearch, isSimple]);
+    return sortSessionsActiveFirst(filtered, busySessionKeys);
+  }, [projectSessions, sessionFilter, profileFilter, sessionSearch, isSimple, busySessionKeys]);
 
   const selectedTask = projectTasks.find((tk) => tk.task_id === selectedTaskId) ?? null;
   const activeSourceId = selectedSession ? selectedSession.source : isSimple ? 'claude-code' : draftSource;
@@ -1530,6 +1561,48 @@ export function ProjectSessionsPane({
                             );
                           },
                         )}
+                      </div>
+                    )}
+
+                    {followUps.length > 0 && (
+                      <div className="mt-4 text-left">
+                        <p className="mb-2 font-mono text-2xs font-semibold uppercase tracking-[0.1em] lb-text-accent">
+                          {t('projectFollowUpsTitle')}
+                        </p>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {followUps.slice(0, 3).map((fu) => (
+                            <button
+                              key={fu.suggestion_id}
+                              type="button"
+                              onClick={() => {
+                                if (onRunFollowUp && fu.recommended_mode !== 'chat') {
+                                  onRunFollowUp(fu);
+                                } else {
+                                  setDraftMsg(fu.action_prompt);
+                                  composerRef.current?.focus();
+                                }
+                              }}
+                              className="neu-card flex flex-col justify-between gap-1.5 rounded-xl border border-[color:var(--lb-accent)]/25 p-3 text-left transition hover:border-[color:var(--lb-accent)]/55"
+                            >
+                              <span className="line-clamp-1 text-xs font-semibold lb-text">
+                                {fu.title}
+                              </span>
+                              <span className="line-clamp-2 text-2xs lb-text-muted">
+                                {fu.reason}
+                              </span>
+                              <span className="flex flex-wrap gap-1">
+                                {fu.evidence.slice(0, 2).map((ev) => (
+                                  <span
+                                    key={ev}
+                                    className="rounded bg-[var(--lb-surface-hi)] px-1.5 py-0.5 font-mono text-[10px] lb-text-dim"
+                                  >
+                                    {ev}
+                                  </span>
+                                ))}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
 

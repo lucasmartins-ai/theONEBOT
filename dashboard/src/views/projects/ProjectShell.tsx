@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   MessageSquarePlus,
   Terminal,
 } from 'lucide-react';
 import type {
+  ArchiveSuggestionItem,
   ClaudeProfileInfo,
   ExternalSession,
   ExternalSource,
+  FollowUpSuggestionItem,
   ProjectInfo,
   TaskItem,
 } from '../../api/client';
@@ -33,6 +37,7 @@ export interface ProjectFocusTarget {
   swarmId?: string | null;
   nodeKey?: string | null;
   inspectorTab?: InspectorTab;
+  draftPrompt?: string | null;
 }
 
 function loadAutonomy(projectId: string): SwarmAutonomyMode {
@@ -56,6 +61,12 @@ interface ProjectShellProps {
   uiMode?: UiMode;
   listResetTick?: number;
   focusTarget?: ProjectFocusTarget | null;
+  isArchived?: boolean;
+  archiveSuggestion?: ArchiveSuggestionItem | null;
+  followUps?: FollowUpSuggestionItem[];
+  onToggleProjectArchive?: (projectId: string, archived: boolean, reason?: string) => void | Promise<void>;
+  onDismissArchiveSuggestion?: (projectId: string) => void | Promise<void>;
+  onRunFollowUp?: (item: FollowUpSuggestionItem) => void;
   onSelectProject: (projectId: string | null) => void;
   onSelectSession: (session: { source: string; sessionId: string } | null) => void;
   onChangeDraftSource: (source: ExternalSource) => void;
@@ -82,6 +93,12 @@ export function ProjectShell({
   uiMode = 'advanced',
   listResetTick = 0,
   focusTarget = null,
+  isArchived = false,
+  archiveSuggestion = null,
+  followUps = [],
+  onToggleProjectArchive,
+  onDismissArchiveSuggestion,
+  onRunFollowUp,
   onSelectProject,
   onSelectSession,
   onChangeDraftSource,
@@ -103,6 +120,7 @@ export function ProjectShell({
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('live');
   const [pendingDispatch, setPendingDispatch] = useState<PendingExternalDispatch | null>(null);
+  const [prefillDraft, setPrefillDraft] = useState<{ id: number; text: string } | null>(null);
 
   const projectSwarms = useProjectSwarms(project.project_id);
 
@@ -111,6 +129,7 @@ export function ProjectShell({
     setSelectedSwarmId(null);
     setSelectedNodeKey(null);
     setSwarmComposerOpen(false);
+    setPrefillDraft(null);
     setTab('cockpit');
   }, [project.project_id]);
 
@@ -131,6 +150,9 @@ export function ProjectShell({
     if (focusTarget.swarmId !== undefined) setSelectedSwarmId(focusTarget.swarmId);
     if (focusTarget.nodeKey !== undefined) setSelectedNodeKey(focusTarget.nodeKey);
     if (focusTarget.inspectorTab) setInspectorTab(focusTarget.inspectorTab);
+    if (focusTarget.draftPrompt) {
+      setPrefillDraft({ id: focusTarget.seq, text: focusTarget.draftPrompt });
+    }
     if (focusTarget.swarmId) void swarmStore.loadSwarm(focusTarget.swarmId).catch(() => {});
   }, [focusTarget, isSimple]);
 
@@ -300,6 +322,23 @@ export function ProjectShell({
               >
                 <MessageSquarePlus className="h-4 w-4" />
               </button>
+              {onToggleProjectArchive && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onToggleProjectArchive(
+                      project.project_id,
+                      !isArchived,
+                      archiveSuggestion?.reason_code ?? 'manual',
+                    )
+                  }
+                  title={isArchived ? tp('restoreProject') : tp('archiveProject')}
+                  aria-label={isArchived ? tp('restoreProject') : tp('archiveProject')}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)] hover:lb-text-accent"
+                >
+                  {isArchived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -331,6 +370,39 @@ export function ProjectShell({
 
       <AttentionStrip projectId={project.project_id} onFocusItem={handleFocusAttention} />
 
+      {archiveSuggestion && onToggleProjectArchive && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[color:var(--lb-accent)]/25 bg-[color:var(--lb-accent)]/8 px-3 py-2 text-xs sm:px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <Archive className="h-3.5 w-3.5 shrink-0 lb-text-accent" />
+            <span className="truncate font-medium lb-text">{tp('archivePromptShell')}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                void onToggleProjectArchive(
+                  project.project_id,
+                  true,
+                  archiveSuggestion.reason_code,
+                )
+              }
+              className="neu-btn rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold text-emerald-300"
+            >
+              {tp('archiveNow')}
+            </button>
+            {onDismissArchiveSuggestion && (
+              <button
+                type="button"
+                onClick={() => void onDismissArchiveSuggestion(project.project_id)}
+                className="rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text-muted hover:bg-[var(--lb-surface-hi)]"
+              >
+                {tp('keepActive')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className={showComposer ? 'shrink-0' : 'hidden'}>
         <ProjectComposer
           project={project}
@@ -358,6 +430,10 @@ export function ProjectShell({
             uiMode={uiMode}
             listResetTick={listResetTick}
             pendingDispatch={isSimple ? null : pendingDispatch}
+            prefillDraft={prefillDraft}
+            followUps={followUps}
+            onRunFollowUp={onRunFollowUp}
+            onConsumePrefillDraft={() => setPrefillDraft(null)}
             onConsumePendingDispatch={() => setPendingDispatch(null)}
             onSelectSession={onSelectSession}
             onChangeDraftSource={onChangeDraftSource}

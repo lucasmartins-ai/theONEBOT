@@ -52,6 +52,18 @@ pub fn build_http_router(state: DaemonState) -> Router {
         .route("/api/v1/tasks/{id}/diff", get(task_diff))
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/api/v1/projects", get(list_projects))
+        .route(
+            "/api/v1/projects/radar",
+            get(crate::project_radar::http_project_radar),
+        )
+        .route(
+            "/api/v1/projects/{id}/archive",
+            post(crate::project_radar::http_set_project_archive),
+        )
+        .route(
+            "/api/v1/projects/{id}/archive-suggestion/dismiss",
+            post(crate::project_radar::http_dismiss_archive_suggestion),
+        )
         .route("/api/v1/projects/{id}/sessions", get(list_project_sessions))
         .route(
             "/api/v1/projects/{id}/rules",
@@ -1023,8 +1035,11 @@ async fn cancel_task(
         .ok()
         .flatten()
         .and_then(|t| t.parent_task_id);
-    let aborted_live = st.code_runners.abort(&id);
+    let aborted_pre = st.code_runners.abort(&id);
     let cancelled = st.orchestrator.cancel_child(&id).await.map_err(internal)?;
+    // Re-check `abort` after cancelling SQLite so a request racing between
+    // `insert_task` and `start_external_turn` still aborts its queued ticket immediately.
+    let aborted_live = aborted_pre || st.code_runners.abort(&id);
     if cancelled > 0
         && let Some(pid) = parent_id.as_deref()
     {
@@ -2495,6 +2510,7 @@ async fn list_active_external_turns(State(st): State<DaemonState>) -> Json<Value
     Json(json!({
         "active": active,
         "recent": recent,
+        "capacity": crate::sessions::external_turn_capacity(),
     }))
 }
 
@@ -2571,7 +2587,8 @@ async fn send_external_session(
             StatusCode::ACCEPTED,
             Json(json!({
                 "task_id": launched.task_id,
-                "status": "RUNNING",
+                "status": if launched.queued { "QUEUED" } else { "RUNNING" },
+                "queued": launched.queued,
                 "source": launched.source,
                 "session_id": launched.session_id,
                 "handed_off_from": launched.handed_off_from,

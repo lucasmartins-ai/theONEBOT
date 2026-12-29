@@ -82,6 +82,7 @@ export function verbFor(tool: string): Verb {
 
 /** Big headline for the current moment, in plain language of the current UI language. */
 export function headlineFor(stage: string, last: TurnStep | undefined): string {
+  if (stage === 'queued') return translate(agentWatchMsg, 'queuedSlot');
   if (stage === 'starting') return translate(agentWatchMsg, 'starting');
   if (stage === 'responding') return translate(agentWatchMsg, 'responding');
   if (!last) return translate(agentWatchMsg, 'thinking');
