@@ -129,6 +129,57 @@ literal_enum! {
         FeedPublished => "FEED_PUBLISHED",
         LibraryUpdated => "LIBRARY_UPDATED",
         LearningUpdated => "LEARNING_UPDATED",
+        SwarmPlanned => "SWARM_PLANNED",
+        SwarmStage => "SWARM_STAGE",
+        SwarmMessage => "SWARM_MESSAGE",
+        SwarmSteer => "SWARM_STEER",
+    }
+}
+
+literal_enum! {
+    /// `swarms.status`.
+    SwarmStatus {
+        Planning => "PLANNING",
+        AwaitingPlan => "AWAITING_PLAN",
+        Running => "RUNNING",
+        Paused => "PAUSED",
+        Done => "DONE",
+        Failed => "FAILED",
+        Cancelled => "CANCELLED",
+    }
+}
+
+literal_enum! {
+    /// `swarms.autonomy_mode`.
+    SwarmAutonomyMode {
+        Assisted => "assisted",
+        Auto => "auto",
+    }
+}
+
+literal_enum! {
+    /// `swarm_nodes.stage`.
+    SwarmNodeStage {
+        Queued => "queued",
+        Coding => "coding",
+        Verifying => "verifying",
+        Reviewing => "reviewing",
+        AwaitingMerge => "awaiting_merge",
+        Done => "done",
+        Failed => "failed",
+        Blocked => "blocked",
+    }
+}
+
+literal_enum! {
+    /// `swarm_messages.kind`.
+    SwarmMessageKind {
+        Plan => "plan",
+        Handoff => "handoff",
+        Steer => "steer",
+        Blocker => "blocker",
+        Review => "review",
+        Summary => "summary",
     }
 }
 
@@ -323,5 +374,9 @@ mod tests {
         check(LibraryStatus::ALL);
         check(LearningKind::ALL);
         check(ThreadKind::ALL);
+        check(SwarmStatus::ALL);
+        check(SwarmAutonomyMode::ALL);
+        check(SwarmNodeStage::ALL);
+        check(SwarmMessageKind::ALL);
     }
 }

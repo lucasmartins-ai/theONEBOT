@@ -1,10 +1,11 @@
 //! `nexus-daemon` library: HTTP API, authenticated Unix Socket IPC server,
 //! cron watchdog loop and sidecar supervisor.
 
+pub mod accounts_api;
 pub mod agent;
-mod claude_live;
 pub mod assets;
 pub mod bots;
+mod claude_live;
 pub mod companion;
 pub mod external_resume;
 pub mod handoff;
@@ -17,12 +18,15 @@ pub mod preferences;
 pub mod progress;
 pub mod pty_hub;
 pub mod remote;
+pub mod rules_api;
 pub mod self_heal;
 pub mod sessions;
 pub mod state;
 pub mod supervisor;
+pub mod swarm_api;
 pub mod tools;
 pub mod voice;
+pub mod wa_router;
 
 #[cfg(test)]
 mod tests {
@@ -142,6 +146,12 @@ chain = ["gemini-sub"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -150,6 +160,7 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -315,6 +326,12 @@ chain = ["gemini-sub"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -323,6 +340,7 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -492,11 +510,15 @@ chain = ["gemini-sub"]
             .await;
             assert!(!stream.contains("content-encoding"), "{stream}");
             assert!(stream.contains("TASK_CREATED"), "{stream}");
-            assert!(stream.contains(&format!("\"replay\":{replayed}")), "{stream}");
+            assert!(
+                stream.contains(&format!("\"replay\":{replayed}")),
+                "{stream}"
+            );
         }
         // Stored after the client connected, so it is news despite its old timestamp.
         let ticket = state.stream_tickets.issue("stream").unwrap();
-        let first_connection = format!("GET /api/v1/stream?ticket={ticket} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let first_connection =
+            format!("GET /api/v1/stream?ticket={ticket} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         let (stream, ()) = tokio::join!(http_raw(addr, &first_connection), async {
             tokio::time::sleep(std::time::Duration::from_millis(700)).await;
             sqlx::query(
@@ -741,9 +763,15 @@ chain = ["gemini-sub"]
             orchestrator: DagOrchestrator::new(
                 ledger.clone(),
                 Arc::clone(&router),
-                WorktreeManager::new(worktrees_root),
+                WorktreeManager::new(worktrees_root.clone()),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(worktrees_root),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -752,6 +780,7 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects,
             ledger: ledger.clone(),
@@ -773,7 +802,11 @@ chain = ["gemini-sub"]
             .handle_whatsapp_text("/code ghost fix bug")
             .await
             .unwrap();
-        assert!(r_bad_code.reply.contains("Unknown project"), "{}", r_bad_code.reply);
+        assert!(
+            r_bad_code.reply.contains("Unknown project"),
+            "{}",
+            r_bad_code.reply
+        );
 
         // 2. `/diff` with no arg picks latest worktree task and shows the patch.
         let r_diff = state.handle_whatsapp_text("/diff").await.unwrap();
@@ -782,13 +815,23 @@ chain = ["gemini-sub"]
         assert!(r_diff.reply.contains("v2_changed"), "{}", r_diff.reply);
 
         // 3. `/crons list` + `/cron run demo-ping` executes the script cron and returns output.
-        let r_crons = state.handle_whatsapp_text("/crons list ping").await.unwrap();
+        let r_crons = state
+            .handle_whatsapp_text("/crons list ping")
+            .await
+            .unwrap();
         assert!(r_crons.reply.contains("demo-ping"), "{}", r_crons.reply);
 
-        let r_cron_run = state.handle_whatsapp_text("/cron run demo-ping").await.unwrap();
+        let r_cron_run = state
+            .handle_whatsapp_text("/cron run demo-ping")
+            .await
+            .unwrap();
         assert!(r_cron_run.zero_token);
         assert!(r_cron_run.reply.contains("DONE"), "{}", r_cron_run.reply);
-        assert!(r_cron_run.reply.contains("CRON_PING_OK"), "{}", r_cron_run.reply);
+        assert!(
+            r_cron_run.reply.contains("CRON_PING_OK"),
+            "{}",
+            r_cron_run.reply
+        );
 
         // 4. `/pty new demo`, `/pty list`, `/pty send`, `/pty read`, `/sh`, catastrophic block, `/pty kill`.
         let r_pty_reserved = state
@@ -812,7 +855,11 @@ chain = ["gemini-sub"]
         );
 
         let r_pty_list = state.handle_whatsapp_text("/pty list").await.unwrap();
-        assert!(r_pty_list.reply.contains("pty_demo"), "{}", r_pty_list.reply);
+        assert!(
+            r_pty_list.reply.contains("pty_demo"),
+            "{}",
+            r_pty_list.reply
+        );
 
         let r_pty_send = state
             .handle_whatsapp_text("/pty send pty_demo echo PTY_HELLO_42")
@@ -824,7 +871,10 @@ chain = ["gemini-sub"]
             r_pty_send.reply
         );
 
-        let r_pty_read = state.handle_whatsapp_text("/pty read pty_demo").await.unwrap();
+        let r_pty_read = state
+            .handle_whatsapp_text("/pty read pty_demo")
+            .await
+            .unwrap();
         assert!(
             r_pty_read.reply.contains("PTY_HELLO_42"),
             "{}",
@@ -844,7 +894,10 @@ chain = ["gemini-sub"]
             .unwrap();
         assert!(r_sh_ok.reply.contains("WA_SH_OK"), "{}", r_sh_ok.reply);
 
-        let r_kill = state.handle_whatsapp_text("/pty kill pty_demo").await.unwrap();
+        let r_kill = state
+            .handle_whatsapp_text("/pty kill pty_demo")
+            .await
+            .unwrap();
         assert!(r_kill.reply.contains("closed"), "{}", r_kill.reply);
         state.pty_hub.kill_all();
     }
@@ -934,6 +987,12 @@ chain = ["gemini-sub"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -942,6 +1001,7 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger,
@@ -1010,7 +1070,8 @@ chain = ["gemini-sub"]
 
     #[cfg(unix)]
     #[test]
-    fn persistent_dashboard_token_reuses_valid_file_rotates_insecure_or_corrupt_and_rejects_symlink() {
+    fn persistent_dashboard_token_reuses_valid_file_rotates_insecure_or_corrupt_and_rejects_symlink()
+     {
         let tmp = tempfile::tempdir().unwrap();
         let token_path = tmp.path().join(".daemon-token");
 
@@ -1116,6 +1177,12 @@ chain = ["gemini-sub"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -1124,7 +1191,20 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
-            remote: crate::remote::RemoteAccess::in_memory(),
+            config_dir: cfg_dir,
+            remote: crate::remote::RemoteAccess::in_memory_with_whois(|ip| {
+                match ip.to_string().as_str() {
+                    "100.64.0.10" => Ok(crate::remote::WhoisPeer {
+                        login_name: "owner@example.com".to_owned(),
+                        addresses: vec![ip],
+                    }),
+                    "100.64.0.20" => Ok(crate::remote::WhoisPeer {
+                        login_name: "other@example.com".to_owned(),
+                        addresses: vec![ip],
+                    }),
+                    _ => Err("peer not found".to_owned()),
+                }
+            }),
             projects: ProjectsConfig::default(),
             ledger,
             router,
@@ -1223,6 +1303,32 @@ chain = ["gemini-sub"]
         .await;
         assert!(r_bad_origin.starts_with("HTTP/1.1 403"), "{r_bad_origin}");
 
+        // 5b. Peer IP whose whois owner differs from Tailscale-User-Login -> 401.
+        let r_whois_mismatch = raw(
+            addr,
+            &format!(
+                "POST /api/v1/auth/tailscale/{proxy_secret} HTTP/1.1\r\nHost: 127.0.0.1:4747\r\nX-Theonebot-Auth: tailscale\r\nSec-Fetch-Site: same-origin\r\nOrigin: https://my-mac.tail.ts.net:4747\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.20\r\nX-Forwarded-Host: my-mac.tail.ts.net:4747\r\nTailscale-User-Login: owner@example.com\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            r_whois_mismatch.starts_with("HTTP/1.1 401"),
+            "{r_whois_mismatch}"
+        );
+
+        // 5c. Unknown tailnet IP rejected by whois -> 401.
+        let r_whois_unknown = raw(
+            addr,
+            &format!(
+                "POST /api/v1/auth/tailscale/{proxy_secret} HTTP/1.1\r\nHost: 127.0.0.1:4747\r\nX-Theonebot-Auth: tailscale\r\nSec-Fetch-Site: same-origin\r\nOrigin: https://my-mac.tail.ts.net:4747\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.99\r\nX-Forwarded-Host: my-mac.tail.ts.net:4747\r\nTailscale-User-Login: owner@example.com\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            r_whois_unknown.starts_with("HTTP/1.1 401"),
+            "{r_whois_unknown}"
+        );
+
         // 6. Valid Tailscale Serve request -> 200 with Cache-Control: no-store and scoped `tsess_*` token.
         let r_ok = raw(
             addr,
@@ -1233,7 +1339,8 @@ chain = ["gemini-sub"]
         .await;
         assert!(r_ok.starts_with("HTTP/1.1 200 OK"), "{r_ok}");
         assert!(
-            r_ok.to_ascii_lowercase().contains("cache-control: no-store"),
+            r_ok.to_ascii_lowercase()
+                .contains("cache-control: no-store"),
             "{r_ok}"
         );
         let body = r_ok.split("\r\n\r\n").nth(1).unwrap();
@@ -1252,7 +1359,10 @@ chain = ["gemini-sub"]
             ),
         )
         .await;
-        assert!(r_ipc_rejected.starts_with("HTTP/1.1 401"), "{r_ipc_rejected}");
+        assert!(
+            r_ipc_rejected.starts_with("HTTP/1.1 401"),
+            "{r_ipc_rejected}"
+        );
 
         // Returned scoped Tailscale session token authenticates protected routes.
         let r_slots = raw(
@@ -1351,6 +1461,12 @@ chain = ["slow-sub"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -1359,6 +1475,7 @@ chain = ["slow-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger,
@@ -1487,12 +1604,16 @@ chain = ["slow-sub"]
         }
         let (rh, mut wh) = UnixStream::connect(&sock).await.unwrap().into_split();
         let mut r = BufReader::new(rh).lines();
-        wh.write_all(format!("{hello}\n{slow_1}\n").as_bytes()).await.unwrap();
+        wh.write_all(format!("{hello}\n{slow_1}\n").as_bytes())
+            .await
+            .unwrap();
         while !busy() {
             tokio::time::sleep(pause).await;
         }
         tokio::time::sleep(pause).await;
-        wh.write_all(format!("{slow_2}\n").as_bytes()).await.unwrap();
+        wh.write_all(format!("{slow_2}\n").as_bytes())
+            .await
+            .unwrap();
         let first = loop {
             let line = r.next_line().await.unwrap().unwrap();
             if line.contains("slow_") {
@@ -1618,6 +1739,12 @@ chain = ["mock-a"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -1626,6 +1753,7 @@ chain = ["mock-a"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -1857,9 +1985,15 @@ chain = ["gemini-sub"]
             orchestrator: DagOrchestrator::new(
                 ledger.clone(),
                 Arc::clone(&router),
-                WorktreeManager::new(worktrees_root),
+                WorktreeManager::new(worktrees_root.clone()),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(worktrees_root),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -1868,6 +2002,7 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -1896,7 +2031,12 @@ chain = ["gemini-sub"]
         );
         assert!(!wt.worktree_path.exists());
         assert_eq!(
-            ledger.get_task("tsk_merge_live").await.unwrap().unwrap().status,
+            ledger
+                .get_task("tsk_merge_live")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Done
         );
         assert_eq!(
@@ -1983,6 +2123,12 @@ chain = ["pool-one"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -1991,6 +2137,7 @@ chain = ["pool-one"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -2004,15 +2151,29 @@ chain = ["pool-one"]
         };
 
         // Scoped `/auto` grant + `/goal` + `/dilution` via WhatsApp slash commands.
-        let grant_res = state.handle_whatsapp_text("/auto browser.* 30m").await.unwrap();
+        let grant_res = state
+            .handle_whatsapp_text("/auto browser.* 30m")
+            .await
+            .unwrap();
         assert!(grant_res.zero_token);
         assert!(grant_res.reply.contains("browser.*"), "{}", grant_res.reply);
-        let goal_res = state.handle_whatsapp_text("/goal Monitorar deploy prod").await.unwrap();
+        let goal_res = state
+            .handle_whatsapp_text("/goal Monitorar deploy prod")
+            .await
+            .unwrap();
         assert!(goal_res.zero_token);
-        assert!(goal_res.reply.contains("Autonomous goal"), "{}", goal_res.reply);
+        assert!(
+            goal_res.reply.contains("Autonomous goal"),
+            "{}",
+            goal_res.reply
+        );
         let dil_res = state.handle_whatsapp_text("/dilution").await.unwrap();
         assert!(dil_res.zero_token);
-        assert!(dil_res.reply.contains("antigravity-gemini"), "{}", dil_res.reply);
+        assert!(
+            dil_res.reply.contains("antigravity-gemini"),
+            "{}",
+            dil_res.reply
+        );
 
         // Verify HTTP `/api/v1/slots`, `/api/v1/goals`, `/api/v1/triggers`.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2049,7 +2210,10 @@ chain = ["pool-one"]
             s.read_to_end(&mut buf).await.unwrap();
             let resp = String::from_utf8_lossy(&buf).into_owned();
             let (head, body_part) = resp.split_once("\r\n\r\n").unwrap();
-            (head.to_owned(), serde_json::from_str(body_part).unwrap_or(Value::Null))
+            (
+                head.to_owned(),
+                serde_json::from_str(body_part).unwrap_or(Value::Null),
+            )
         }
 
         let (head, slots_v) = req_json(addr, token.expose(), "GET", "/api/v1/slots", None).await;
@@ -2065,7 +2229,8 @@ chain = ["pool-one"]
         assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
         assert_eq!(goals_v["goals"].as_array().unwrap().len(), 1);
 
-        let create_trg = r#"{"name":"ci-hook","kind":"webhook","action_prompt":"Analyze CI alert"}"#;
+        let create_trg =
+            r#"{"name":"ci-hook","kind":"webhook","action_prompt":"Analyze CI alert"}"#;
         let (head, trg_v) = req_json(
             addr,
             token.expose(),
@@ -2195,6 +2360,12 @@ chain = ["mock-q"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -2203,6 +2374,7 @@ chain = ["mock-q"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -2301,10 +2473,7 @@ chain = ["mock-q"]
             .await
             .expect("expected WhatsApp completion notification")
             .unwrap();
-        assert!(
-            notif.contains("Retomado após liberação de cota"),
-            "{notif}"
-        );
+        assert!(notif.contains("Retomado após liberação de cota"), "{notif}");
     }
 
     #[cfg(unix)]
@@ -2460,6 +2629,12 @@ chain = ["mock-d"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -2468,6 +2643,7 @@ chain = ["mock-d"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -2536,11 +2712,21 @@ chain = ["mock-d"]
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(
-            ledger.get_task(&children[0].task_id).await.unwrap().unwrap().status,
+            ledger
+                .get_task(&children[0].task_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Done
         );
         assert_eq!(
-            ledger.get_task(&parent_out.task_id).await.unwrap().unwrap().status,
+            ledger
+                .get_task(&parent_out.task_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Done
         );
 
@@ -2569,7 +2755,9 @@ chain = ["mock-d"]
             "{wa_notifs:?}"
         );
         assert!(
-            !wa_notifs.iter().any(|n| n.contains("CHILD_APPROVED_PAYLOAD")),
+            !wa_notifs
+                .iter()
+                .any(|n| n.contains("CHILD_APPROVED_PAYLOAD")),
             "child must hand off to parent without duplicate WhatsApp completion: {wa_notifs:?}"
         );
 
@@ -2594,7 +2782,9 @@ chain = ["mock-d"]
         .await
         .unwrap();
         assert!(parent_b.waiting_children);
-        let apr_b = parent_b.waiting_approval_id.expect("approval_id for flow B");
+        let apr_b = parent_b
+            .waiting_approval_id
+            .expect("approval_id for flow B");
         let children_b = ledger.list_child_tasks(&parent_b.task_id).await.unwrap();
         assert_eq!(children_b.len(), 1);
 
@@ -2614,7 +2804,12 @@ chain = ["mock-d"]
             .any(|f| f["task_id"] == children_b[0].task_id.as_str() && f["phase"] == "failed");
         assert!(closed, "a refused turn must close on screen");
         assert_eq!(
-            ledger.get_task(&children_b[0].task_id).await.unwrap().unwrap().status,
+            ledger
+                .get_task(&children_b[0].task_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Cancelled
         );
 
@@ -2626,7 +2821,12 @@ chain = ["mock-d"]
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(
-            ledger.get_task(&parent_b.task_id).await.unwrap().unwrap().status,
+            ledger
+                .get_task(&parent_b.task_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Done
         );
         let reject_prompt = std::fs::read_to_string(&reject_resume_log).unwrap();
@@ -2754,6 +2954,12 @@ chain = ["mock-p"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -2762,6 +2968,7 @@ chain = ["mock-p"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -2823,8 +3030,14 @@ chain = ["mock-p"]
             TaskStatus::Done
         );
         let combined_prompt = std::fs::read_to_string(&parent_final_log).unwrap();
-        assert!(combined_prompt.contains("FAST_REPORT_A"), "{combined_prompt}");
-        assert!(combined_prompt.contains("SLOW_APPROVED_B"), "{combined_prompt}");
+        assert!(
+            combined_prompt.contains("FAST_REPORT_A"),
+            "{combined_prompt}"
+        );
+        assert!(
+            combined_prompt.contains("SLOW_APPROVED_B"),
+            "{combined_prompt}"
+        );
     }
 
     #[tokio::test]
@@ -2897,6 +3110,12 @@ chain = ["mock-p"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -2905,6 +3124,7 @@ chain = ["mock-p"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -2954,8 +3174,9 @@ chain = ["mock-p"]
             }
             s.write_all(req.as_bytes()).await.unwrap();
             let mut buf = Vec::new();
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), s.read_to_end(&mut buf))
-                .await;
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(5), s.read_to_end(&mut buf))
+                    .await;
             String::from_utf8_lossy(&buf).into_owned()
         }
 
@@ -2972,7 +3193,14 @@ chain = ["mock-p"]
         );
 
         // 2. GET preferences returns Signet Liquid default, PUT validates and persists custom preset.
-        let get_def = http_call(addr, "GET", "/api/v1/preferences", Some(token.expose()), None).await;
+        let get_def = http_call(
+            addr,
+            "GET",
+            "/api/v1/preferences",
+            Some(token.expose()),
+            None,
+        )
+        .await;
         assert!(get_def.starts_with("HTTP/1.1 200 OK"), "{get_def}");
         assert!(get_def.contains("signet-liquid"), "{get_def}");
 
@@ -2982,13 +3210,15 @@ chain = ["mock-p"]
         };
         payload.active_config.surface = crate::preferences::SurfaceEngine::Retro;
         payload.active_config.overlay = crate::preferences::OverlayEngine::LiquidGlass;
-        payload.custom_presets.push(crate::preferences::CustomPreset {
-            id: "my-retro-glass".into(),
-            name: "Meu Retro Glass".into(),
-            tagline: Some("Signal Deck".into()),
-            config: payload.active_config.clone(),
-            updated_at: 0,
-        });
+        payload
+            .custom_presets
+            .push(crate::preferences::CustomPreset {
+                id: "my-retro-glass".into(),
+                name: "Meu Retro Glass".into(),
+                tagline: Some("Signal Deck".into()),
+                config: payload.active_config.clone(),
+                updated_at: 0,
+            });
         let put_ok = http_call(
             addr,
             "PUT",
@@ -3015,14 +3245,27 @@ chain = ["mock-p"]
         // The owner's language: English until chosen, stored, announced to the sidecar.
         let lang_url = "/api/v1/language";
         let bearer = Some(token.expose());
-        assert!(http_call(addr, "GET", lang_url, None, None).await.starts_with("HTTP/1.1 401"));
+        assert!(
+            http_call(addr, "GET", lang_url, None, None)
+                .await
+                .starts_with("HTTP/1.1 401")
+        );
         let lang_def = http_call(addr, "GET", lang_url, bearer, None).await;
-        assert!(lang_def.contains(r#""chosen":false"#) && lang_def.contains(r#""language":"en""#), "{lang_def}");
+        assert!(
+            lang_def.contains(r#""chosen":false"#) && lang_def.contains(r#""language":"en""#),
+            "{lang_def}"
+        );
         let lang_bad = http_call(addr, "PUT", lang_url, bearer, Some(r#"{"language":"xx"}"#)).await;
         assert!(lang_bad.starts_with("HTTP/1.1 422"), "{lang_bad}");
         let lang_pt = http_call(addr, "PUT", lang_url, bearer, Some(r#"{"language":"pt"}"#)).await;
-        assert!(lang_pt.contains(r#""chosen":true"#) && lang_pt.contains(r#""language":"pt""#), "{lang_pt}");
-        assert_eq!(nexus_protocol::lang::current(), nexus_protocol::lang::Lang::Pt);
+        assert!(
+            lang_pt.contains(r#""chosen":true"#) && lang_pt.contains(r#""language":"pt""#),
+            "{lang_pt}"
+        );
+        assert_eq!(
+            nexus_protocol::lang::current(),
+            nexus_protocol::lang::Lang::Pt
+        );
         assert_eq!(
             crate::preferences::load_language(&ledger).await.unwrap(),
             Some(nexus_protocol::lang::Lang::Pt)
@@ -3037,10 +3280,16 @@ chain = ["mock-p"]
         assert_eq!(announced, Some(json!("pt")));
         // The same WhatsApp command answers in the chosen language, then in English again.
         let help_pt = state.handle_whatsapp_text("/help").await.unwrap().reply;
-        assert!(help_pt.contains("/projects — listar projetos configurados"), "{help_pt}");
+        assert!(
+            help_pt.contains("/projects — listar projetos configurados"),
+            "{help_pt}"
+        );
         http_call(addr, "PUT", lang_url, bearer, Some(r#"{"language":"en"}"#)).await;
         let help_en = state.handle_whatsapp_text("/help").await.unwrap().reply;
-        assert!(help_en.contains("/projects — list configured projects"), "{help_en}");
+        assert!(
+            help_en.contains("/projects — list configured projects"),
+            "{help_en}"
+        );
 
         // 3. Telemetry endpoint returns real aggregated cache_read_tokens and normalized ratio (1500/2000 = 0.75).
         let tel = http_call(
@@ -3096,7 +3345,8 @@ chain = ["mock-p"]
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn wa_readonly_shell_runs_autonomously_tier2_does_not_duplicate_and_bare_approve_resumes() {
+    async fn wa_readonly_shell_runs_autonomously_tier2_does_not_duplicate_and_bare_approve_resumes()
+    {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -3219,6 +3469,12 @@ chain = ["mock-wa"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -3227,6 +3483,7 @@ chain = ["mock-wa"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -3258,13 +3515,21 @@ chain = ["mock-wa"]
 
         // Without the macOS sandbox even `echo` waits for a yes (step 2); after it, the
         // conversation goes on to step 3 and stops there again.
-        let steps = || std::fs::read_to_string(&counter_file).unwrap().trim().to_owned();
+        let steps = || {
+            std::fs::read_to_string(&counter_file)
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
         if !cfg!(target_os = "macos") {
             assert_eq!(steps(), "2");
             let yes = state.handle_whatsapp_text("/approve").await.unwrap();
             assert!(yes.reply.contains("APPROVED"), "{}", yes.reply);
             let wait = std::time::Duration::from_secs(5);
-            let next = tokio::time::timeout(wait, outbound_rx.recv()).await.unwrap().unwrap();
+            let next = tokio::time::timeout(wait, outbound_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
             assert!(next.contains("MUTATION_GATED_OK"), "{next}");
         }
         // On macOS steps 1 & 2 ran without approval.
@@ -3302,11 +3567,19 @@ chain = ["mock-wa"]
             .handle_whatsapp_text("/approve all exceto 999999")
             .await
             .unwrap();
-        assert!(bad_bulk.reply.contains("no extra arguments"), "{}", bad_bulk.reply);
+        assert!(
+            bad_bulk.reply.contains("no extra arguments"),
+            "{}",
+            bad_bulk.reply
+        );
 
         // 2. `/approvals` lists both pending items without deciding them.
         let listed = state.handle_whatsapp_text("/approvals").await.unwrap();
-        assert!(listed.reply.contains("shell.exec_outside_worktree"), "{}", listed.reply);
+        assert!(
+            listed.reply.contains("shell.exec_outside_worktree"),
+            "{}",
+            listed.reply
+        );
 
         // 3. Bare `/approve` (no hex code!) approves ONLY this thread's pending approval
         //    and leaves the unrelated thread's approval untouched!
@@ -3325,7 +3598,9 @@ chain = ["mock-wa"]
         // Bare `/approve` now refuses to blindly approve the unrelated thread's approval.
         let refused_other = state.handle_whatsapp_text("/approve").await.unwrap();
         assert!(
-            refused_other.reply.contains("Nothing pending in this conversation")
+            refused_other
+                .reply
+                .contains("Nothing pending in this conversation")
                 && refused_other.reply.contains("999999"),
             "{}",
             refused_other.reply
@@ -3383,8 +3658,10 @@ chain = ["mock-wa"]
             .expect("assistant message task_id");
         let evs = ledger.events_for_task(&task_id).await.unwrap();
         assert!(
-            evs.iter().any(|e| e.event_type == nexus_protocol::EventType::ThoughtSummary
-                && e.payload_json.contains("assistant_message_persisted")),
+            evs.iter().any(
+                |e| e.event_type == nexus_protocol::EventType::ThoughtSummary
+                    && e.payload_json.contains("assistant_message_persisted")
+            ),
             "{evs:?}"
         );
 
@@ -3393,8 +3670,15 @@ chain = ["mock-wa"]
         let wa2 = state.handle_whatsapp_text("Segunda rodada").await.unwrap();
         assert!(wa2.reply.contains("Approval needed"), "{:?}", wa2.reply);
         assert!(outbound_rx.try_recv().is_err());
-        let sess_reply = state.handle_whatsapp_text("/approve session").await.unwrap();
-        assert!(sess_reply.reply.contains("allowed for 30m"), "{}", sess_reply.reply);
+        let sess_reply = state
+            .handle_whatsapp_text("/approve session")
+            .await
+            .unwrap();
+        assert!(
+            sess_reply.reply.contains("allowed for 30m"),
+            "{}",
+            sess_reply.reply
+        );
         let grants = ledger
             .list_active_grants(&wa2.thread_id, crate::state::now_secs())
             .await
@@ -3436,7 +3720,10 @@ chain = ["mock-wa"]
         std::os::unix::fs::symlink(&secret_file, &harmless_link).unwrap();
         let sym_out = shell(format!("cat {}", harmless_link.display())).await;
         assert!(
-            matches!(sym_out, crate::tools::ToolExecOutcome::ApprovalRequired { .. }),
+            matches!(
+                sym_out,
+                crate::tools::ToolExecOutcome::ApprovalRequired { .. }
+            ),
             "symlink to .env must require approval, got: {sym_out:?}"
         );
 
@@ -3452,7 +3739,10 @@ chain = ["mock-wa"]
         ] {
             let thread = wa2.thread_id.as_str();
             ledger.clear_autonomy_grants(thread).await.unwrap();
-            ledger.add_autonomy_grant(scope, thread, scope, None).await.unwrap();
+            ledger
+                .add_autonomy_grant(scope, thread, scope, None)
+                .await
+                .unwrap();
             let ctx = crate::tools::ToolContext {
                 task_id: "tsk_sym".into(),
                 root_task_id: "tsk_sym".into(),
@@ -3462,10 +3752,15 @@ chain = ["mock-wa"]
                 goal_id: None,
                 notify_whatsapp: false,
             };
-            let args = json!({ "command": format!("grep -r A {}", folder.display()), "cwd": home_dir });
+            let args =
+                json!({ "command": format!("grep -r A {}", folder.display()), "cwd": home_dir });
             let out = crate::tools::execute_tool(&state, &ctx, "shell.exec", &args, false).await;
             let out = format!("{out:?}");
-            assert_eq!((out.contains("PLAIN"), out.contains("CANARY")), (plain, canary), "{scope}: {out}");
+            assert_eq!(
+                (out.contains("PLAIN"), out.contains("CANARY")),
+                (plain, canary),
+                "{scope}: {out}"
+            );
         }
         ledger.clear_autonomy_grants(&wa2.thread_id).await.unwrap();
 
@@ -3535,10 +3830,22 @@ chain = ["mock-wa"]
 
         // 7. What goes on after the conversation ends asks first and shows all of its text.
         for (name, args) in [
-            ("goal.create", json!({ "title": "t", "description": "HIDDEN_ORDER" })),
-            ("cron.create", json!({ "name": "c", "schedule_expr": "every 1h", "prompt_template": "HIDDEN_ORDER" })),
-            ("trigger.create", json!({ "name": "w", "action_prompt": "HIDDEN_ORDER" })),
-            ("session.handoff", json!({ "project_id": "p", "objective": "o", "approvals": ["HIDDEN_ORDER"] })),
+            (
+                "goal.create",
+                json!({ "title": "t", "description": "HIDDEN_ORDER" }),
+            ),
+            (
+                "cron.create",
+                json!({ "name": "c", "schedule_expr": "every 1h", "prompt_template": "HIDDEN_ORDER" }),
+            ),
+            (
+                "trigger.create",
+                json!({ "name": "w", "action_prompt": "HIDDEN_ORDER" }),
+            ),
+            (
+                "session.handoff",
+                json!({ "project_id": "p", "objective": "o", "approvals": ["HIDDEN_ORDER"] }),
+            ),
         ] {
             let ctx = crate::tools::ToolContext {
                 task_id: "tsk_auto".into(),
@@ -3551,7 +3858,10 @@ chain = ["mock-wa"]
             };
             match crate::tools::execute_tool(&state, &ctx, name, &args, false).await {
                 crate::tools::ToolExecOutcome::ApprovalRequired { args_redacted, .. } => {
-                    assert!(args_redacted.contains("HIDDEN_ORDER"), "{name}: {args_redacted}");
+                    assert!(
+                        args_redacted.contains("HIDDEN_ORDER"),
+                        "{name}: {args_redacted}"
+                    );
                 }
                 other => panic!("{name} must ask first, got: {other:?}"),
             }
@@ -3570,7 +3880,12 @@ chain = ["mock-wa"]
         let approve_more = r#"{"decision":"APPROVED","grant_session":true}"#;
         for (method, path, body, status) in [
             ("GET", "/api/v1/threads", "", "200"),
-            ("PATCH", "/api/v1/threads/thr_x", r#"{"autonomy_mode":"auto"}"#, "403"),
+            (
+                "PATCH",
+                "/api/v1/threads/thr_x",
+                r#"{"autonomy_mode":"auto"}"#,
+                "403",
+            ),
             ("POST", "/api/v1/ideas/x/act", "{}", "403"),
             ("POST", "/api/v1/approvals/apr_x", approve_more, "403"),
             ("POST", "/api/v1/approvals/apr_x", approve, "409"),
@@ -3584,7 +3899,10 @@ chain = ["mock-wa"]
             s.write_all(request.as_bytes()).await.unwrap();
             let mut reply = String::new();
             s.read_to_string(&mut reply).await.unwrap();
-            assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{method} {path} {body}: {reply}");
+            assert!(
+                reply.starts_with(&format!("HTTP/1.1 {status}")),
+                "{method} {path} {body}: {reply}"
+            );
         }
         server.abort();
     }
@@ -3678,6 +3996,12 @@ chain = ["claude-resume"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -3686,6 +4010,7 @@ chain = ["claude-resume"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -3743,7 +4068,12 @@ chain = ["claude-resume"]
                 restarts,
                 updated_at: 1,
             };
-            p.record_step(1, "fs.write", Some("CHANGELOG.md"), crate::progress::StepOutcome::Ok);
+            p.record_step(
+                1,
+                "fs.write",
+                Some("CHANGELOG.md"),
+                crate::progress::StepOutcome::Ok,
+            );
             let path = crate::progress::loop_progress_path(&state.artifacts_dir, tid).unwrap();
             crate::progress::save(&path, &state.dlp, &p).unwrap();
             path
@@ -3767,21 +4097,34 @@ chain = ["claude-resume"]
             Ps::InProgress,
         );
         mk_progress("tsk_resume_child", "tsk_resume_child", 0, 1, Ps::InProgress);
-        mk_progress("tsk_resume_approval", "tsk_resume_approval", 0, 0, Ps::WaitingApproval);
+        mk_progress(
+            "tsk_resume_approval",
+            "tsk_resume_approval",
+            0,
+            0,
+            Ps::WaitingApproval,
+        );
         let foreign_path = mk_progress("tsk_resume_foreign", "tsk_resume_ok", 0, 0, Ps::InProgress);
         let foreign_real =
-            crate::progress::loop_progress_path(&state.artifacts_dir, "tsk_resume_foreign").unwrap();
+            crate::progress::loop_progress_path(&state.artifacts_dir, "tsk_resume_foreign")
+                .unwrap();
         std::fs::create_dir_all(foreign_real.parent().unwrap()).unwrap();
         std::fs::rename(&foreign_path, &foreign_real).unwrap();
         // `mk_progress` wrote the foreign file at tsk_resume_ok's path; rewrite it.
         mk_progress("tsk_resume_ok", "tsk_resume_ok", 0, 0, Ps::InProgress);
 
-        let n = crate::agent::resume_interrupted_loops_at_boot(&state, crate::state::now_secs()).await;
+        let n =
+            crate::agent::resume_interrupted_loops_at_boot(&state, crate::state::now_secs()).await;
         assert_eq!(n, 1);
 
         let mut status = TaskStatus::Running;
         for _ in 0..100 {
-            status = ledger.get_task("tsk_resume_ok").await.unwrap().unwrap().status;
+            status = ledger
+                .get_task("tsk_resume_ok")
+                .await
+                .unwrap()
+                .unwrap()
+                .status;
             if status != TaskStatus::Running {
                 break;
             }
@@ -3798,11 +4141,21 @@ chain = ["claude-resume"]
         let spent = crate::progress::load(&spent_path).unwrap();
         assert_eq!(spent.status, crate::progress::ProgressStatus::Blocked);
         assert_eq!(
-            ledger.get_task("tsk_resume_spent").await.unwrap().unwrap().status,
+            ledger
+                .get_task("tsk_resume_spent")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Failed
         );
         assert_eq!(
-            ledger.get_task("tsk_no_progress").await.unwrap().unwrap().status,
+            ledger
+                .get_task("tsk_no_progress")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Running
         );
         for tid in ["tsk_resume_child", "tsk_resume_approval"] {
@@ -3813,14 +4166,25 @@ chain = ["claude-resume"]
             );
         }
         assert_eq!(
-            ledger.get_task("tsk_resume_foreign").await.unwrap().unwrap().status,
+            ledger
+                .get_task("tsk_resume_foreign")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
             TaskStatus::Running
         );
         let msgs = ledger.thread_messages_since(&thread, 0).await.unwrap();
         // The resume prompt (internal instructions) is never saved as a user turn.
         assert!(!msgs.iter().any(|m| m.content.contains("Automatic resume")));
-        assert!(msgs.iter().any(|m| m.content.contains("Retomei e terminei")));
-        assert!(msgs.iter().any(|m| m.content.contains("I am not resuming it again")));
+        assert!(
+            msgs.iter()
+                .any(|m| m.content.contains("Retomei e terminei"))
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| m.content.contains("I am not resuming it again"))
+        );
     }
 
     #[tokio::test]
@@ -3875,6 +4239,12 @@ chain = ["claude-resume"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -3883,6 +4253,7 @@ chain = ["claude-resume"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -3904,7 +4275,8 @@ chain = ["claude-resume"]
             goal_id: None,
             notify_whatsapp: false,
         };
-        let args = serde_json::json!({ "project_id": "no-such-project-xyz", "objective": "Tarefa nova" });
+        let args =
+            serde_json::json!({ "project_id": "no-such-project-xyz", "objective": "Tarefa nova" });
         let handoffs = crate::handoff::handoffs_dir(&state.artifacts_dir);
 
         // Unknown project: launch fails and the brief is not left behind.
@@ -3916,7 +4288,9 @@ chain = ["claude-resume"]
 
         // Two Claude Code turns already running: the third is refused before any write.
         for i in 0..crate::handoff::MAX_CONCURRENT_OPUS_SESSIONS {
-            let h = tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(30)).await });
+            let h = tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await
+            });
             state.code_runners.start_external_turn(
                 crate::state::ActiveExternalTurn {
                     task_id: format!("tsk_busy_{i}"),
@@ -4038,6 +4412,12 @@ chain = ["claude-live"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -4046,6 +4426,7 @@ chain = ["claude-live"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -4092,7 +4473,10 @@ chain = ["claude-live"]
         assert!(texts.len() >= 2, "expected several live frames: {frames:?}");
         assert_eq!(texts[0], "Olá,");
         assert!(texts.contains(&"Olá, tudo certo"), "{texts:?}");
-        assert!(texts.iter().all(|t| !t.contains('<')), "tool markup leaked: {texts:?}");
+        assert!(
+            texts.iter().all(|t| !t.contains('<')),
+            "tool markup leaked: {texts:?}"
+        );
         for f in &frames {
             assert_eq!(f["event_type"], "ASSISTANT_PARTIAL");
             assert_eq!(f["task_id"], outcome.task_id.as_str());
@@ -4187,6 +4571,12 @@ chain = ["claude-live"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -4195,6 +4585,7 @@ chain = ["claude-live"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -4397,6 +4788,12 @@ chain = ["mock-s"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -4405,6 +4802,7 @@ chain = ["mock-s"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -4569,6 +4967,12 @@ chain = ["mock-c"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -4577,6 +4981,7 @@ chain = ["mock-c"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -4603,7 +5008,7 @@ chain = ["mock-c"]
 
         // 2) Slash command WITH quoted_text must still execute deterministically (0-token).
         let slash = state
-            .handle_whatsapp_incoming("/status", None, None, Some("Price alert 19:07"))
+            .handle_whatsapp_incoming("/status", None, None, Some("Price alert 19:07"), false)
             .await
             .unwrap();
         assert!(slash.zero_token);
@@ -4618,6 +5023,7 @@ chain = ["mock-c"]
                 None,
                 None,
                 Some("Price alert 19:07 (1 item)"),
+                false,
             )
             .await
             .unwrap();
@@ -4625,13 +5031,26 @@ chain = ["mock-c"]
         assert!(reply.reply.contains("cron.toggle"), "{}", reply.reply);
         let p1 = std::fs::read_to_string(&prompt1_file).unwrap();
         assert!(p1.contains("<recent_whatsapp_notifications>"), "{p1}");
-        assert!(p1.contains("https://x.com/example/status/1000000000000000009"), "{p1}");
+        assert!(
+            p1.contains("https://x.com/example/status/1000000000000000009"),
+            "{p1}"
+        );
         assert!(p1.contains("<quoted_message>"), "{p1}");
         assert!(p1.contains("Price alert 19:07 (1 item)"), "{p1}");
         let p2 = std::fs::read_to_string(&prompt2_file).unwrap();
-        assert!(p2.contains("Could not parse the `<nexus_tool>` call"), "{p2}");
+        assert!(
+            p2.contains("Could not parse the `<nexus_tool>` call"),
+            "{p2}"
+        );
         // Still enabled until the owner approves.
-        assert!(ledger.get_cron_job("crn_noisy").await.unwrap().unwrap().enabled);
+        assert!(
+            ledger
+                .get_cron_job("crn_noisy")
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
 
         // 4) Bare `/approve` executes `cron.toggle` and finishes the turn in background.
         let approved = state.handle_whatsapp_text("/approve").await.unwrap();
@@ -4645,7 +5064,12 @@ chain = ["mock-c"]
             "{bg_msg}"
         );
         assert!(
-            !ledger.get_cron_job("crn_noisy").await.unwrap().unwrap().enabled,
+            !ledger
+                .get_cron_job("crn_noisy")
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled,
             "cron.toggle should have paused demo-noisy after /approve"
         );
 
@@ -4656,7 +5080,14 @@ chain = ["mock-c"]
             .unwrap();
         assert!(resumed.zero_token);
         assert!(resumed.reply.contains("resumed"), "{}", resumed.reply);
-        assert!(ledger.get_cron_job("crn_noisy").await.unwrap().unwrap().enabled);
+        assert!(
+            ledger
+                .get_cron_job("crn_noisy")
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
     }
 
     #[cfg(unix)]
@@ -4794,6 +5225,12 @@ chain = ["gemini-sub"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -4802,6 +5239,7 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(health_dir.clone(), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -4877,11 +5315,9 @@ chain = ["gemini-sub"]
         assert_eq!(det_json["scheduler"]["failing"], 1);
         let issues = det_json["issues"].as_array().unwrap();
         assert!(
-            issues
-                .iter()
-                .any(|i| i["name"] == "instagram-dm-check"
-                    && i["failure_kind"] == "auth_manual"
-                    && i["summary"].as_str().unwrap_or("").contains("Instagram")),
+            issues.iter().any(|i| i["name"] == "instagram-dm-check"
+                && i["failure_kind"] == "auth_manual"
+                && i["summary"].as_str().unwrap_or("").contains("Instagram")),
             "{det_json}"
         );
 
@@ -4900,7 +5336,13 @@ chain = ["gemini-sub"]
         assert!(health_dir.join("heartbeat.json").is_file());
         assert!(health_dir.join("daemon-events.jsonl").is_file());
         assert_eq!(
-            ledger.get_cron_job("crn_stuck").await.unwrap().unwrap().last_status.as_deref(),
+            ledger
+                .get_cron_job("crn_stuck")
+                .await
+                .unwrap()
+                .unwrap()
+                .last_status
+                .as_deref(),
             Some("INTERRUPTED")
         );
 
@@ -4983,6 +5425,12 @@ chain = ["mock"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -4991,6 +5439,7 @@ chain = ["mock"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -5044,11 +5493,9 @@ chain = ["mock"]
                 .and_then(|l| l.split_whitespace().nth(1))
                 .and_then(|c| c.parse().ok())
                 .unwrap_or(0);
-            let body_str = out
-                .split_once("\r\n\r\n")
-                .map(|(_, b)| b)
-                .unwrap_or("{}");
-            let json_v = serde_json::from_str(body_str).unwrap_or_else(|_| json!({ "raw": body_str }));
+            let body_str = out.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("{}");
+            let json_v =
+                serde_json::from_str(body_str).unwrap_or_else(|_| json!({ "raw": body_str }));
             (status, json_v)
         }
 
@@ -5105,7 +5552,11 @@ print(json.dumps({
         assert_eq!(harvest.harvested_sources, 1);
         assert_eq!(harvest.urgent_signals.len(), 2);
         assert_eq!(harvest.urgent_signals[0], "2 invoices due today");
-        assert!(!harvest.urgent_signals[1].contains("passphrase"), "{:?}", harvest.urgent_signals);
+        assert!(
+            !harvest.urgent_signals[1].contains("passphrase"),
+            "{:?}",
+            harvest.urgent_signals
+        );
         let (_, mirrored) = send_http(
             addr,
             "GET",
@@ -5231,14 +5682,8 @@ print(json.dumps({"sources": {"inbox": {"status": "ok", "fingerprint": "b1", "su
             }
         }
 
-        let (st_lrn, lrn_v) = send_http(
-            addr,
-            "GET",
-            "/api/v1/learnings",
-            Some(token.expose()),
-            None,
-        )
-        .await;
+        let (st_lrn, lrn_v) =
+            send_http(addr, "GET", "/api/v1/learnings", Some(token.expose()), None).await;
         assert_eq!(st_lrn, 200);
         assert!(
             lrn_v["learnings"]
@@ -5341,6 +5786,12 @@ chain = ["gemini-sub"]
                 WorktreeManager::new(tmp.path().join("worktrees")),
                 dlp.clone(),
             ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
             pty_hub: crate::pty_hub::PtyHub::new(),
             code_runners: crate::state::CodeRunnerHub::new(),
             browser,
@@ -5349,6 +5800,7 @@ chain = ["gemini-sub"]
             self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
             stream_tickets: crate::state::TicketStore::new(),
             tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
             remote: crate::remote::RemoteAccess::in_memory(),
             projects: ProjectsConfig::default(),
             ledger: ledger.clone(),
@@ -5554,5 +6006,953 @@ chain = ["gemini-sub"]
                 .any(|e| e.payload_json.contains("resume budget spent")),
             "exhausted budget must be reported honestly"
         );
+    }
+
+    #[tokio::test]
+    async fn daemon_restart_parks_and_immediately_resumes_checkpointed_claude_turn() {
+        use crate::external_resume::{
+            ExternalResumeCheckpoint, checkpoint_for_running_turn, park_active_turns_for_restart,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            r#"
+[slots.gemini-sub]
+kind = "cli_sub"
+driver = "gemini-cli"
+model_family = "gemini"
+model = "default"
+binary = "gemini"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 3
+default_task_budget_usd = 0.0
+[roles.chat]
+strategy = "subscription_first"
+chain = ["gemini-sub"]
+"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+        let router = Arc::new(router);
+        let policies = PoliciesConfig::default();
+        let dlp = DlpRedactor::new(policies.dlp.clone());
+        let policy = PolicyEngine::new(policies.clone());
+        let token = generate_ipc_token();
+        let (outbound_tx, _) = broadcast::channel(16);
+        let (_tx_shut, rx_shut) = watch::channel(false);
+        let browser = nexus_pc::BrowserRouter::new(
+            None,
+            None,
+            &tmp.path().join("sidecars/browser-ts/server.ts"),
+            &tmp.path().join("sockets/browser.sock"),
+            policy.clone(),
+            dlp.clone(),
+        )
+        .unwrap();
+        let state = DaemonState {
+            memory: MemoryEngine::new(
+                ledger.clone(),
+                tmp.path().join("mem"),
+                MemoryConfig::default(),
+            ),
+            policy,
+            watchdog: CronWatchdog::new(ledger.clone(), Arc::clone(&router), dlp.clone()),
+            orchestrator: DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
+            pty_hub: crate::pty_hub::PtyHub::new(),
+            code_runners: crate::state::CodeRunnerHub::new(),
+            browser,
+            mcp: crate::mcp::McpBridge::default(),
+            artifacts_dir: tmp.path().join("artifacts"),
+            self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
+            stream_tickets: crate::state::TicketStore::new(),
+            tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
+            remote: crate::remote::RemoteAccess::in_memory(),
+            projects: ProjectsConfig::default(),
+            ledger: ledger.clone(),
+            router,
+            dlp,
+            policies,
+            ipc_token: token.clone(),
+            dashboard_token: token,
+            outbound_tx,
+            shutdown: rx_shut,
+        };
+
+        let now = crate::state::now_secs();
+        let tid = "tsk_restart_run";
+        let done_tid = "tsk_restart_done";
+        for (id, status) in [(tid, TaskStatus::Running), (done_tid, TaskStatus::Done)] {
+            ledger
+                .insert_task(&NewTask {
+                    task_id: id,
+                    root_task_id: id,
+                    parent_task_id: None,
+                    role: "coder",
+                    objective: "[claude-code] proj · restart task",
+                    status,
+                    sensitivity: Sensitivity::Standard,
+                })
+                .await
+                .unwrap();
+        }
+
+        let progress = crate::external_resume::progress_path_for(
+            &crate::external_resume::progress_dir(&state.artifacts_dir),
+            tid,
+        )
+        .unwrap();
+        let progress =
+            crate::external_resume::seed_progress_file(&progress, tid, "restart task").unwrap();
+        let init_cp = checkpoint_for_running_turn(
+            None,
+            "claude-code",
+            "proj",
+            "/nonexistent-nexus-test-repo",
+            "3c4d5e6f-0000-4000-8000-000000000003",
+            None,
+            false,
+            Some(&progress),
+            now - 10,
+            Some("claude-opus-5-6"),
+            Some("xhigh"),
+        );
+        let init_raw = serde_json::to_string(&init_cp).unwrap();
+        assert!(
+            ledger
+                .set_running_task_checkpoint(tid, &init_raw)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !ledger
+                .set_running_task_checkpoint(done_tid, &init_raw)
+                .await
+                .unwrap()
+        );
+
+        assert_eq!(
+            crate::agent::fail_orphaned_tasks_at_boot(&state, now).await,
+            0
+        );
+        assert_eq!(
+            ledger.get_task(tid).await.unwrap().unwrap().status,
+            TaskStatus::Running
+        );
+
+        assert_eq!(
+            park_active_turns_for_restart(&state, &[tid.to_owned(), done_tid.to_owned()], now)
+                .await,
+            1
+        );
+        let parked = ledger.get_task(tid).await.unwrap().unwrap();
+        assert_eq!(parked.status, TaskStatus::SuspendedQuota);
+        assert_eq!(parked.resume_at, Some(now));
+        let cp1 =
+            ExternalResumeCheckpoint::parse(parked.checkpoint_json.as_deref().unwrap()).unwrap();
+        assert_eq!(cp1.attempts_done(), 1);
+        assert_eq!(cp1.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(cp1.effort.as_deref(), Some("xhigh"));
+        assert_eq!(
+            ledger.get_task(done_tid).await.unwrap().unwrap().status,
+            TaskStatus::Done
+        );
+        let note = std::fs::read_to_string(&progress).unwrap();
+        assert!(
+            note.contains("daemon restarting; automatic resume scheduled"),
+            "{note}"
+        );
+
+        assert_eq!(
+            crate::agent::sweep_recoverable_agents_at(&state, now).await,
+            1
+        );
+
+        let tid2 = "tsk_restart_second";
+        ledger
+            .insert_task(&NewTask {
+                task_id: tid2,
+                root_task_id: tid2,
+                parent_task_id: None,
+                role: "coder",
+                objective: "[claude-code] proj · second restart",
+                status: TaskStatus::Running,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+        let raw1 = serde_json::to_string(&cp1).unwrap();
+        assert!(
+            ledger
+                .set_running_task_checkpoint(tid2, &raw1)
+                .await
+                .unwrap()
+        );
+        let now2 = now + 10;
+        assert_eq!(
+            park_active_turns_for_restart(&state, &[tid2.to_owned()], now2).await,
+            1
+        );
+        let parked2 = ledger.get_task(tid2).await.unwrap().unwrap();
+        assert_eq!(parked2.status, TaskStatus::SuspendedQuota);
+        assert!(parked2.resume_at.unwrap() > now2);
+        let cp2 =
+            ExternalResumeCheckpoint::parse(parked2.checkpoint_json.as_deref().unwrap()).unwrap();
+        assert_eq!(cp2.attempts_done(), 2);
+
+        // Finalizing turns (`begin_finalize_external_turn`) are excluded from abort-time parking.
+        let noop_fin = tokio::spawn(std::future::pending::<()>());
+        let noop_act = tokio::spawn(std::future::pending::<()>());
+        let mk_turn = |id: &str| crate::state::ActiveExternalTurn {
+            task_id: id.to_owned(),
+            source: "claude-code".to_owned(),
+            project_id: "proj".to_owned(),
+            session_id: None,
+            handed_off_from: None,
+            prompt_snippet: "test".to_owned(),
+            stage: "running".to_owned(),
+            last_tool: None,
+            steps: Vec::new(),
+            steps_dropped: 0,
+            partial_reply: None,
+            started_at: now2,
+            updated_at: now2,
+        };
+        state
+            .code_runners
+            .start_external_turn(mk_turn("tsk_fin"), noop_fin.abort_handle());
+        state
+            .code_runners
+            .start_external_turn(mk_turn("tsk_act"), noop_act.abort_handle());
+        assert!(state.code_runners.begin_finalize_external_turn("tsk_fin"));
+        let abortable = state.code_runners.abort_all_external_ids();
+        assert_eq!(abortable, vec!["tsk_act".to_owned()]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn whatsapp_smart_routing_recruits_roles_avoids_warm_slot_leak_and_respects_pin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let triage_bin = tmp.path().join("mock-triage.sh");
+        let arch_bin = tmp.path().join("mock-arch.sh");
+        std::fs::write(
+            &triage_bin,
+            "#!/bin/sh\nprintf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"TRIAGE_OK\"}}\\n'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &arch_bin,
+            "#!/bin/sh\nprintf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ARCH_OK\"}}\\n'\n",
+        )
+        .unwrap();
+        for p in [&triage_bin, &arch_bin] {
+            let mut perms = std::fs::metadata(p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(p, perms).unwrap();
+        }
+
+        let cfg_dir = tmp.path().join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            format!(
+                r#"
+[slots.triage-slot]
+kind = "cli_sub"
+driver = "antigravity-cli"
+model_family = "gemini"
+model = "gemini-4-hydrogen-medium"
+binary = "{}"
+
+[slots.arch-slot]
+kind = "cli_sub"
+driver = "antigravity-cli"
+model_family = "gemini"
+model = "gemini-4-neon-xhigh"
+binary = "{}"
+
+[slots.codex-rev]
+kind = "cli_sub"
+driver = "codex-cli"
+model_family = "openai"
+model = "gpt-6.2-sol"
+binary = "{}"
+"#,
+                triage_bin.display(),
+                arch_bin.display(),
+                arch_bin.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 3
+default_task_budget_usd = 0.0
+
+[roles.triage]
+strategy = "subscription_first"
+chain = ["triage-slot", "arch-slot"]
+
+[roles.chat]
+strategy = "subscription_first"
+chain = ["arch-slot", "triage-slot"]
+
+[roles.architect]
+strategy = "subscription_first"
+chain = ["arch-slot", "triage-slot"]
+
+[roles.reviewer]
+strategy = "different_family_than_author"
+chain = ["codex-rev", "arch-slot"]
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+        let router = Arc::new(router);
+        let policies = PoliciesConfig::default();
+        let dlp = DlpRedactor::new(policies.dlp.clone());
+        let policy = PolicyEngine::new(policies.clone());
+        let token = generate_ipc_token();
+        let (outbound_tx, _) = broadcast::channel(16);
+        let (tx_shut, rx_shut) = watch::channel(false);
+        let browser = nexus_pc::BrowserRouter::new(
+            None,
+            None,
+            &tmp.path().join("sidecars/browser-ts/server.ts"),
+            &tmp.path().join("sockets/browser.sock"),
+            policy.clone(),
+            dlp.clone(),
+        )
+        .unwrap();
+
+        let state = DaemonState {
+            memory: MemoryEngine::new(
+                ledger.clone(),
+                tmp.path().join("mem"),
+                MemoryConfig::default(),
+            ),
+            policy,
+            watchdog: CronWatchdog::new(ledger.clone(), Arc::clone(&router), dlp.clone()),
+            orchestrator: DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ),
+            swarm_runner: Arc::new(nexus_orchestrator::SwarmRunner::new(DagOrchestrator::new(
+                ledger.clone(),
+                Arc::clone(&router),
+                WorktreeManager::new(tmp.path().join("worktrees")),
+                dlp.clone(),
+            ))),
+            pty_hub: crate::pty_hub::PtyHub::new(),
+            code_runners: crate::state::CodeRunnerHub::new(),
+            browser,
+            mcp: crate::mcp::McpBridge::default(),
+            artifacts_dir: tmp.path().join("artifacts"),
+            self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
+            stream_tickets: crate::state::TicketStore::new(),
+            tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
+            remote: crate::remote::RemoteAccess::in_memory(),
+            projects: ProjectsConfig::default(),
+            ledger: ledger.clone(),
+            router,
+            dlp,
+            policies,
+            ipc_token: token.clone(),
+            dashboard_token: token.clone(),
+            outbound_tx,
+            shutdown: rx_shut.clone(),
+        };
+
+        let sock = tmp.path().join("sockets/nexus.sock");
+        let sock_c = sock.clone();
+        let srv = tokio::spawn(async move { serve_ipc(&sock_c, state, rx_shut).await });
+        for _ in 0..40 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        let s = UnixStream::connect(&sock).await.unwrap();
+        let (rh, mut wh) = s.into_split();
+        let mut r = BufReader::new(rh);
+        let hello = json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "ipc.hello",
+            "params": { "token": token.expose(), "client": "test-wa" }
+        });
+        wh.write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+        let mut line = String::new();
+        r.read_line(&mut line).await.unwrap();
+        assert!(line.contains("\"ok\":true"), "{line}");
+
+        let req_hi = json!({
+            "jsonrpc": "2.0",
+            "id": "2",
+            "method": "whatsapp.incoming",
+            "params": { "text": "oi" }
+        });
+        wh.write_all(format!("{req_hi}\n").as_bytes())
+            .await
+            .unwrap();
+        line.clear();
+        r.read_line(&mut line).await.unwrap();
+        let v_hi: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            v_hi["result"]["route_role"].as_str(),
+            Some("triage"),
+            "{line}"
+        );
+        assert_eq!(
+            v_hi["result"]["slot_id"].as_str(),
+            Some("triage-slot"),
+            "{line}"
+        );
+
+        let req_arch = json!({
+            "jsonrpc": "2.0",
+            "id": "3",
+            "method": "whatsapp.incoming",
+            "params": {
+                "text": "[Áudio]: vamos reestruturar a arquitetura do orquestrador",
+                "is_audio": true
+            }
+        });
+        wh.write_all(format!("{req_arch}\n").as_bytes())
+            .await
+            .unwrap();
+        line.clear();
+        r.read_line(&mut line).await.unwrap();
+        let v_arch: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            v_arch["result"]["route_role"].as_str(),
+            Some("architect"),
+            "{line}"
+        );
+        assert_eq!(
+            v_arch["result"]["slot_id"].as_str(),
+            Some("arch-slot"),
+            "{line}"
+        );
+
+        let recent = ledger.recent_tasks(5).await.unwrap();
+        let arch_task = recent.iter().find(|t| t.role == "architect").unwrap();
+        let evs = ledger.events_for_task(&arch_task.task_id).await.unwrap();
+        let created = evs
+            .iter()
+            .find(|e| e.event_type == nexus_protocol::EventType::TaskCreated)
+            .unwrap();
+        assert!(
+            created.payload_json.contains("\"is_audio\":true"),
+            "{}",
+            created.payload_json
+        );
+
+        let req_route = json!({
+            "jsonrpc": "2.0",
+            "id": "4",
+            "method": "whatsapp.incoming",
+            "params": { "text": "/route revisa esse diff em auth.rs" }
+        });
+        wh.write_all(format!("{req_route}\n").as_bytes())
+            .await
+            .unwrap();
+        line.clear();
+        r.read_line(&mut line).await.unwrap();
+        let v_route: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v_route["result"]["zero_token"].as_bool(), Some(true));
+        let route_reply = v_route["result"]["reply"].as_str().unwrap();
+        assert!(route_reply.contains("reviewer"), "{route_reply}");
+        assert!(route_reply.contains("codex-rev"), "{route_reply}");
+
+        let req_pin = json!({
+            "jsonrpc": "2.0",
+            "id": "5",
+            "method": "whatsapp.incoming",
+            "params": { "text": "/pin triage-slot" }
+        });
+        wh.write_all(format!("{req_pin}\n").as_bytes())
+            .await
+            .unwrap();
+        line.clear();
+        r.read_line(&mut line).await.unwrap();
+        assert!(line.contains("triage-slot"), "{line}");
+
+        let req_pinned_turn = json!({
+            "jsonrpc": "2.0",
+            "id": "6",
+            "method": "whatsapp.incoming",
+            "params": { "text": "vamos desenhar a arquitetura do swarm" }
+        });
+        wh.write_all(format!("{req_pinned_turn}\n").as_bytes())
+            .await
+            .unwrap();
+        line.clear();
+        r.read_line(&mut line).await.unwrap();
+        let v_pinned: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            v_pinned["result"]["route_role"].as_str(),
+            Some("chat"),
+            "{line}"
+        );
+        assert_eq!(
+            v_pinned["result"]["slot_id"].as_str(),
+            Some("triage-slot"),
+            "{line}"
+        );
+
+        let req_route_pinned = json!({
+            "jsonrpc": "2.0",
+            "id": "7",
+            "method": "whatsapp.incoming",
+            "params": { "text": "/route arquiteta o swarm" }
+        });
+        wh.write_all(format!("{req_route_pinned}\n").as_bytes())
+            .await
+            .unwrap();
+        line.clear();
+        r.read_line(&mut line).await.unwrap();
+        let v_rp: Value = serde_json::from_str(&line).unwrap();
+        let rp_reply = v_rp["result"]["reply"].as_str().unwrap();
+        assert!(rp_reply.contains("pinned"), "{rp_reply}");
+        assert!(rp_reply.contains("triage-slot"), "{rp_reply}");
+
+        let _ = tx_shut.send(true);
+        let _ = srv.await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn swarm_and_rules_http_routes_enforce_auth_confinement_and_lifecycle() {
+        use std::collections::BTreeMap;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target_parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("target");
+        let confined_tmp = tempfile::Builder::new()
+            .prefix("nexus_rules_http_")
+            .tempdir_in(&target_parent)
+            .unwrap();
+        let repo_in_home = confined_tmp.path().join("demo_repo");
+        std::fs::create_dir_all(&repo_in_home).unwrap();
+        for args in [
+            &["init"][..],
+            &["config", "user.email", "test@nexus.local"],
+            &["config", "user.name", "Nexus Test"],
+        ] {
+            assert!(
+                tokio::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo_in_home)
+                    .args(args)
+                    .status()
+                    .await
+                    .unwrap()
+                    .success()
+            );
+        }
+        let mut seed_lines = String::from("# Project Rules\n");
+        for i in 1..=82 {
+            seed_lines.push_str(&format!("- Rule line {i}\n"));
+        }
+        std::fs::write(repo_in_home.join("AGENTS.md"), &seed_lines).unwrap();
+        for args in [&["add", "AGENTS.md"][..], &["commit", "-m", "initial"]] {
+            assert!(
+                tokio::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&repo_in_home)
+                    .args(args)
+                    .status()
+                    .await
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let escape_repo = tmp.path().join("outside_home_repo");
+        std::fs::create_dir_all(&escape_repo).unwrap();
+
+        let script_claude = tmp.path().join("fake-claude-http");
+        std::fs::write(
+            &script_claude,
+            "#!/bin/sh\ncat >/dev/null\necho 'changed' >> README.md\nprintf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}\\n'\n",
+        )
+        .unwrap();
+        let mut p = std::fs::metadata(&script_claude).unwrap().permissions();
+        p.set_mode(0o755);
+        std::fs::set_permissions(&script_claude, p).unwrap();
+
+        let cfg_dir = tmp.path().join("cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            format!(
+                "[slots.claude-sub]\nkind = \"cli_sub\"\ndriver = \"claude-code\"\nmodel_family = \"claude\"\nmodel = \"default\"\nbinary = \"{}\"\n",
+                script_claude.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            "[global]\nmax_delegation_depth = 2\nmax_review_rounds = 2\ndefault_task_budget_usd = 0.0\n[roles.coder]\nstrategy = \"subscription_first\"\nchain = [\"claude-sub\"]\n[roles.reviewer]\nstrategy = \"different_family_than_author\"\nchain = [\"claude-sub\"]\n",
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+        let router = Arc::new(router);
+
+        let policies = PoliciesConfig::default();
+        let dlp = DlpRedactor::new(policies.dlp.clone());
+        let policy = PolicyEngine::new(policies.clone());
+        let token = generate_ipc_token();
+        let (outbound_tx, _) = broadcast::channel(16);
+        let (tx_shut, mut rx_shut) = watch::channel(false);
+        let browser = nexus_pc::BrowserRouter::new(
+            None,
+            None,
+            &tmp.path().join("sidecars/browser-ts/server.ts"),
+            &tmp.path().join("sockets/browser.sock"),
+            policy.clone(),
+            dlp.clone(),
+        )
+        .unwrap();
+
+        let mut projects = BTreeMap::new();
+        projects.insert(
+            "demo".to_owned(),
+            nexus_protocol::ProjectSpec {
+                repo_path: repo_in_home.to_string_lossy().into_owned(),
+                test_cmd: Some("git status --short".into()),
+                lint_cmd: None,
+                role_overrides: BTreeMap::new(),
+            },
+        );
+        projects.insert(
+            "outside".to_owned(),
+            nexus_protocol::ProjectSpec {
+                repo_path: escape_repo.to_string_lossy().into_owned(),
+                test_cmd: None,
+                lint_cmd: None,
+                role_overrides: BTreeMap::new(),
+            },
+        );
+
+        let orch = DagOrchestrator::new(
+            ledger.clone(),
+            Arc::clone(&router),
+            WorktreeManager::new(tmp.path().join("worktrees")),
+            dlp.clone(),
+        );
+        let code_runners = crate::state::CodeRunnerHub::new();
+        let swarm_live = Arc::new(crate::state::DaemonSwarmLiveSink::new(
+            ledger.clone(),
+            code_runners.clone(),
+            dlp.clone(),
+        ));
+        let swarm_runner =
+            Arc::new(nexus_orchestrator::SwarmRunner::new(orch.clone()).with_live_sink(swarm_live));
+
+        let state = DaemonState {
+            memory: MemoryEngine::new(
+                ledger.clone(),
+                tmp.path().join("mem"),
+                MemoryConfig::default(),
+            ),
+            policy,
+            watchdog: CronWatchdog::new(ledger.clone(), Arc::clone(&router), dlp.clone()),
+            orchestrator: orch,
+            swarm_runner,
+            pty_hub: crate::pty_hub::PtyHub::new(),
+            code_runners,
+            browser,
+            mcp: crate::mcp::McpBridge::default(),
+            artifacts_dir: tmp.path().join("artifacts"),
+            self_heal: crate::self_heal::SelfHealHub::new(tmp.path().join("health"), false),
+            stream_tickets: crate::state::TicketStore::new(),
+            tailscale_sessions: crate::state::TailscaleSessionStore::new(),
+            config_dir: cfg_dir,
+            remote: crate::remote::RemoteAccess::in_memory(),
+            projects: ProjectsConfig { projects },
+            ledger: ledger.clone(),
+            router,
+            dlp,
+            policies,
+            ipc_token: token.clone(),
+            dashboard_token: token.clone(),
+            outbound_tx,
+            shutdown: rx_shut.clone(),
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = crate::http::build_http_router(state);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = rx_shut.changed().await;
+                })
+                .await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let auth = format!("Bearer {}", token.expose());
+
+        let r_unauth = client
+            .get(format!("{base}/api/v1/projects/demo/rules"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let r_unauth_sw = client
+            .get(format!("{base}/api/v1/projects/demo/swarms"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_unauth_sw.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let r_unauth_all_sw = client
+            .get(format!("{base}/api/v1/swarms"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_unauth_all_sw.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let r_out = client
+            .get(format!("{base}/api/v1/projects/outside/rules"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_rules = client
+            .get(format!("{base}/api/v1/projects/demo/rules"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_rules.status(), reqwest::StatusCode::OK);
+        let v_rules: Value = serde_json::from_str(&r_rules.text().await.unwrap()).unwrap();
+        assert_eq!(v_rules["filename"], "AGENTS.md");
+        assert_eq!(v_rules["over_80_lines"], true);
+
+        let r_secret = client
+            .post(format!("{base}/api/v1/projects/demo/rules"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(concat!(
+                r#"{"rule":"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/"#,
+                r#"K7MDENG/bPxRfiCYEXAMPLEKEY"}"#
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_secret.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let r_append = client
+            .post(format!("{base}/api/v1/projects/demo/rules"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"rule":"- Always run tests before merge."}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_append.status(), reqwest::StatusCode::OK);
+        assert!(
+            std::fs::read_to_string(repo_in_home.join("AGENTS.md"))
+                .unwrap()
+                .contains("Always run tests before merge.")
+        );
+
+        let shared_rules = repo_in_home.join("SHARED_RULES.md");
+        std::fs::write(&shared_rules, "# Shared\n").unwrap();
+        std::fs::set_permissions(&shared_rules, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let claude_md = repo_in_home.join("CLAUDE.md");
+        std::os::unix::fs::symlink(&shared_rules, &claude_md).unwrap();
+        let r_sym = client
+            .post(format!("{base}/api/v1/projects/demo/rules"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"rule":"- Follow shared rule.","target":"CLAUDE.md"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_sym.status(), reqwest::StatusCode::OK);
+        assert!(
+            std::fs::symlink_metadata(&claude_md)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::metadata(&shared_rules)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(
+            std::fs::read_to_string(&shared_rules)
+                .unwrap()
+                .contains("Follow shared rule.")
+        );
+        std::fs::write(&shared_rules, "x".repeat(128 * 1024 - 4)).unwrap();
+        let r_too_big = client
+            .post(format!("{base}/api/v1/projects/demo/rules"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"rule":"- Would overflow 128 KiB limit.","target":"CLAUDE.md"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_too_big.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            std::fs::metadata(&shared_rules).unwrap().len(),
+            128 * 1024 - 4
+        );
+
+        let r_sw_out = client
+            .post(format!("{base}/api/v1/projects/outside/swarms"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"goal":"Escape HOME","autonomy_mode":"assisted","max_concurrency":2}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_sw_out.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let r_sw_pem = client
+            .post(format!("{base}/api/v1/projects/demo/swarms"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(concat!(
+                r#"{"goal":"Use -----BEGIN RSA "#,
+                r#"PRIVATE KEY-----\nMIIEowIBAAKCAQEAtEst1234\n-----END RSA "#,
+                r#"PRIVATE KEY-----","autonomy_mode":"assisted","max_concurrency":2}"#
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_sw_pem.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let r_create = client
+            .post(format!("{base}/api/v1/projects/demo/swarms"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(r#"{"goal":"Implement demo feature","autonomy_mode":"assisted","max_concurrency":2}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_create.status(), reqwest::StatusCode::OK);
+        let v_sw: Value = serde_json::from_str(&r_create.text().await.unwrap()).unwrap();
+        let swarm_id = v_sw["swarm"]["swarm_id"].as_str().unwrap().to_owned();
+        assert_eq!(v_sw["swarm"]["status"], "AWAITING_PLAN");
+        assert_eq!(v_sw["attention"][0]["kind"], "awaiting_plan");
+
+        let r_bypass_resume = client
+            .post(format!("{base}/api/v1/swarms/{swarm_id}/resume"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bypass_resume.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let r_list = client
+            .get(format!("{base}/api/v1/projects/demo/swarms"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_list.status(), reqwest::StatusCode::OK);
+        let v_list: Value = serde_json::from_str(&r_list.text().await.unwrap()).unwrap();
+        assert_eq!(v_list["swarms"][0]["swarm_id"], swarm_id);
+
+        let r_all = client
+            .get(format!("{base}/api/v1/swarms"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_all.status(), reqwest::StatusCode::OK);
+        let v_all: Value = serde_json::from_str(&r_all.text().await.unwrap()).unwrap();
+        assert_eq!(v_all["swarms"][0]["swarm_id"], swarm_id);
+        assert!(!v_all["swarms"][0]["nodes"].as_array().unwrap().is_empty());
+
+        let r_cancel = client
+            .post(format!("{base}/api/v1/swarms/{swarm_id}/cancel"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cancel.status(), reqwest::StatusCode::OK);
+        let v_canc: Value = serde_json::from_str(&r_cancel.text().await.unwrap()).unwrap();
+        assert_eq!(v_canc["swarm"]["status"], "CANCELLED");
+        assert_eq!(v_canc["attention"].as_array().unwrap().len(), 0);
+
+        let root_tid = v_sw["swarm"]["root_task_id"].as_str().unwrap();
+        let evs = ledger.events_for_task(root_tid).await.unwrap();
+        assert!(
+            evs.iter()
+                .any(|e| e.event_type == nexus_protocol::EventType::SwarmPlanned)
+        );
+        assert!(
+            evs.iter()
+                .any(|e| e.event_type == nexus_protocol::EventType::SwarmStage)
+        );
+
+        let _ = tx_shut.send(true);
+        let _ = srv.await;
     }
 }

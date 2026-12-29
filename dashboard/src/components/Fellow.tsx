@@ -36,23 +36,42 @@ export function Fellow({
     const S = Math.round(size * Math.min(3, window.devicePixelRatio || 1));
     if (cv.width !== S) cv.width = cv.height = S;
     let alive = true;
+    let loaded = false;
     let timer = 0;
     const paint = (frame: FellowFrame) => drawFellow(ctx, S, archetype, h, frame, portrait);
     const live = () => {
+      window.clearTimeout(timer);
+      timer = 0;
+      if (!alive || !loaded || document.hidden) return;
       paint(mood);
       if (mood !== 'idle') return;
       timer = window.setTimeout(
         () => {
+          if (!alive || document.hidden) return;
           if (!calm()) paint('blink');
           timer = window.setTimeout(live, 140);
         },
         2600 + Math.random() * 4400,
       );
     };
-    void loadFellow(archetype).then((ok) => ok && alive && live());
+    const onVis = () => {
+      if (document.hidden) {
+        window.clearTimeout(timer);
+        timer = 0;
+      } else {
+        live();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    void loadFellow(archetype).then((ok) => {
+      if (!ok || !alive) return;
+      loaded = true;
+      live();
+    });
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, [archetype, h, mood, size, portrait]);
 

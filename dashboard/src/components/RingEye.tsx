@@ -166,18 +166,28 @@ export function RingEye({
     const ctx = cv?.getContext('2d');
     const engine = engineRef.current;
     if (!ctx || !engine) return;
-    engine.setState(state, 0);
-    if (actTarget) engine.actTarget = actTarget;
-    engine.pose.text = text;
-    engine.pose.quota = quota;
-    engine.step(0, 0, false, style.restless, null);
-    ctx.clearRect(0, 0, px, px);
-    if (style.mode === 'terminal') drawTerminal(ctx, px, engine.pose, style, px / size);
-    else if (style.mode === 'ink') {
-      drawInkStill(ctx, px, state);
-      if (!inkReady) void loadInk('stills').then((img) => img && setInkReady(true));
-    } else if (style.mode === 'eye') drawPixelEye(ctx, px, engine.pose, style);
-    else drawForge(ctx, px, engine.pose, style, px / size);
+    const redraw = () => {
+      if (document.hidden) return false;
+      engine.setState(state, 0);
+      if (actTarget) engine.actTarget = actTarget;
+      engine.pose.text = text;
+      engine.pose.quota = quota;
+      engine.step(0, 0, false, style.restless, null);
+      ctx.clearRect(0, 0, px, px);
+      if (style.mode === 'terminal') drawTerminal(ctx, px, engine.pose, style, px / size);
+      else if (style.mode === 'ink') {
+        drawInkStill(ctx, px, state);
+        if (!inkReady) void loadInk('stills').then((img) => img && setInkReady(true));
+      } else if (style.mode === 'eye') drawPixelEye(ctx, px, engine.pose, style);
+      else drawForge(ctx, px, engine.pose, style, px / size);
+      return true;
+    };
+    if (redraw()) return;
+    const onVis = () => {
+      if (redraw()) document.removeEventListener('visibilitychange', onVis);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
   }, [animate, state, text, quota, style, px, size, actTarget, inkReady]);
 
   return (

@@ -33,6 +33,10 @@ pub(crate) struct LiveKey {
     pub repo_path: String,
     pub config_dir: Option<PathBuf>,
     pub add_dir: Option<PathBuf>,
+    /// `--model` / `--effort` the process was started with: a turn asking for
+    /// another model or effort never reuses it.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// Size and mtime (ns) of the session's `.jsonl` file.
@@ -184,7 +188,10 @@ mod tests {
             lines,
             stderr_task: tokio::spawn(async { String::new() }),
             guard,
-            fingerprint: SessionFingerprint { len: 10, mtime_ns: 1 },
+            fingerprint: SessionFingerprint {
+                len: 10,
+                mtime_ns: 1,
+            },
             idle_since: Instant::now(),
         }
     }
@@ -195,6 +202,8 @@ mod tests {
             repo_path: "/r".into(),
             config_dir: None,
             add_dir: None,
+            model: None,
+            effort: None,
         }
     }
 
@@ -209,14 +218,20 @@ mod tests {
 
     #[tokio::test]
     async fn reuse_requires_same_fingerprint_and_live_process() {
-        let fp = SessionFingerprint { len: 10, mtime_ns: 1 };
+        let fp = SessionFingerprint {
+            len: 10,
+            mtime_ns: 1,
+        };
         put(key("pool-a"), spawn_sleeper().await);
         assert!(take(&key("pool-a"), Some(fp)).is_some());
         // Taken out: a second caller finds nothing.
         assert!(take(&key("pool-a"), Some(fp)).is_none());
 
         put(key("pool-b"), spawn_sleeper().await);
-        let moved = SessionFingerprint { len: 11, mtime_ns: 2 };
+        let moved = SessionFingerprint {
+            len: 11,
+            mtime_ns: 2,
+        };
         assert!(take(&key("pool-b"), Some(moved)).is_none());
         // A stale entry is dropped, not kept for later.
         assert!(take(&key("pool-b"), Some(fp)).is_none());
@@ -226,6 +241,33 @@ mod tests {
         let _ = dead.child.wait().await;
         put(key("pool-c"), dead);
         assert!(take(&key("pool-c"), Some(fp)).is_none());
+    }
+
+    #[tokio::test]
+    async fn model_or_effort_change_never_reuses_a_process() {
+        let fp = SessionFingerprint {
+            len: 10,
+            mtime_ns: 1,
+        };
+        let opus_xhigh = LiveKey {
+            model: Some("claude-opus-5-6".into()),
+            effort: Some("xhigh".into()),
+            ..key("pool-iso")
+        };
+        put(opus_xhigh.clone(), spawn_sleeper().await);
+        // Same session, default model/effort: not served by the Opus process.
+        assert!(take(&key("pool-iso"), Some(fp)).is_none());
+        let other_effort = LiveKey {
+            effort: Some("high".into()),
+            ..opus_xhigh.clone()
+        };
+        assert!(take(&other_effort, Some(fp)).is_none());
+        let other_model = LiveKey {
+            model: Some("claude-sonnet-5-5".into()),
+            ..opus_xhigh.clone()
+        };
+        assert!(take(&other_model, Some(fp)).is_none());
+        assert!(take(&opus_xhigh, Some(fp)).is_some());
     }
 
     #[tokio::test]

@@ -15,9 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use nexus_harness::WorktreeManager;
-use nexus_ledger::{
-    NewCompanionLearning, NewGoal, NewLibraryItem, NewThread, NewTrigger,
-};
+use nexus_ledger::{NewCompanionLearning, NewGoal, NewLibraryItem, NewThread, NewTrigger};
 use nexus_memory::{content_hash, prune_output, search_memory};
 use nexus_orchestrator::TaskCheckpoint;
 use nexus_protocol::lang::{self, pick};
@@ -55,6 +53,52 @@ pub fn build_http_router(state: DaemonState) -> Router {
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/api/v1/projects", get(list_projects))
         .route("/api/v1/projects/{id}/sessions", get(list_project_sessions))
+        .route(
+            "/api/v1/projects/{id}/rules",
+            get(crate::rules_api::get_project_rules).post(crate::rules_api::append_project_rule),
+        )
+        .route("/api/v1/swarms", get(crate::swarm_api::list_all_swarms))
+        .route(
+            "/api/v1/projects/{id}/swarms",
+            get(crate::swarm_api::list_project_swarms).post(crate::swarm_api::create_project_swarm),
+        )
+        .route("/api/v1/swarms/{id}", get(crate::swarm_api::get_swarm))
+        .route(
+            "/api/v1/swarms/{id}/plan/approve",
+            post(crate::swarm_api::approve_swarm_plan),
+        )
+        .route(
+            "/api/v1/swarms/{id}/nodes/{key}/steer",
+            post(crate::swarm_api::steer_swarm_node),
+        )
+        .route(
+            "/api/v1/swarms/{id}/nodes/{key}/retry",
+            post(crate::swarm_api::retry_swarm_node),
+        )
+        .route(
+            "/api/v1/swarms/{id}/nodes/{key}/cancel",
+            post(crate::swarm_api::cancel_swarm_node),
+        )
+        .route(
+            "/api/v1/swarms/{id}/nodes/{key}/merge",
+            post(crate::swarm_api::merge_swarm_node),
+        )
+        .route(
+            "/api/v1/swarms/{id}/pause",
+            post(crate::swarm_api::pause_swarm),
+        )
+        .route(
+            "/api/v1/swarms/{id}/resume",
+            post(crate::swarm_api::resume_swarm),
+        )
+        .route(
+            "/api/v1/swarms/{id}/cancel",
+            post(crate::swarm_api::cancel_swarm),
+        )
+        .route(
+            "/api/v1/swarms/{id}/cleanup-worktrees",
+            post(crate::swarm_api::cleanup_swarm_worktrees),
+        )
         .route("/api/v1/harness", get(get_harness))
         .route("/api/v1/sessions/external", get(list_external_sessions))
         .route(
@@ -110,7 +154,10 @@ pub fn build_http_router(state: DaemonState) -> Router {
                 .delete(delete_library)
                 .layer(DefaultBodyLimit::max(256 * 1024)),
         )
-        .route("/api/v1/learnings", get(list_learnings).post(create_learning))
+        .route(
+            "/api/v1/learnings",
+            get(list_learnings).post(create_learning),
+        )
         .route(
             "/api/v1/learnings/{id}",
             patch(patch_learning).delete(delete_learning),
@@ -159,7 +206,35 @@ pub fn build_http_router(state: DaemonState) -> Router {
         )
         // First-run checklist and remote access (admin routes check the
         // master token themselves; see `remote::require_master`).
-        .route("/api/v1/onboarding/status", get(crate::onboarding::http_status))
+        .route(
+            "/api/v1/onboarding/status",
+            get(crate::onboarding::http_status),
+        )
+        .route(
+            "/api/v1/accounts",
+            get(crate::accounts_api::http_list_accounts)
+                .post(crate::accounts_api::http_create_account),
+        )
+        .route(
+            "/api/v1/accounts/discover-local",
+            post(crate::accounts_api::http_discover_local),
+        )
+        .route(
+            "/api/v1/accounts/{id}",
+            delete(crate::accounts_api::http_delete_account),
+        )
+        .route(
+            "/api/v1/accounts/{id}/check",
+            post(crate::accounts_api::http_check_account),
+        )
+        .route(
+            "/api/v1/accounts/{id}/login",
+            post(crate::accounts_api::http_login_account),
+        )
+        .route(
+            "/api/v1/accounts/{id}/sync-projects",
+            post(crate::accounts_api::http_sync_account_projects),
+        )
         .route("/api/v1/remote/status", get(crate::remote::http_status))
         .route(
             "/api/v1/remote/tailscale/enable",
@@ -174,8 +249,14 @@ pub fn build_http_router(state: DaemonState) -> Router {
             "/api/v1/remote/devices/{id}",
             delete(crate::remote::http_revoke_device),
         )
-        .route("/api/v1/remote/lan/enable", post(crate::remote::http_lan_enable))
-        .route("/api/v1/remote/lan/disable", post(crate::remote::http_lan_disable))
+        .route(
+            "/api/v1/remote/lan/enable",
+            post(crate::remote::http_lan_enable),
+        )
+        .route(
+            "/api/v1/remote/lan/disable",
+            post(crate::remote::http_lan_disable),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_bearer,
@@ -243,7 +324,9 @@ pub async fn serve_http(
 /// token would need escaping: the user then pastes it on the sign-in screen.
 fn sign_in_url(addr: SocketAddr, token: &str) -> Option<String> {
     let plain = !token.is_empty()
-        && token.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
     plain.then(|| format!("http://{addr}/#token={token}"))
 }
 
@@ -259,7 +342,10 @@ fn print_sign_in_link(addr: SocketAddr, token: &str) {
     let text = match sign_in_url(addr, token) {
         Some(url) => format!(
             "\n  {}\n  {url}\n\n  {}\n",
-            pick("Open theONEBOT in your browser:", "Abra o theONEBOT no navegador:"),
+            pick(
+                "Open theONEBOT in your browser:",
+                "Abra o theONEBOT no navegador:"
+            ),
             pick(
                 "This link signs you in. Don't share it.",
                 "Este link já entra na sua conta. Não compartilhe.",
@@ -267,7 +353,10 @@ fn print_sign_in_link(addr: SocketAddr, token: &str) {
         ),
         None => format!(
             "\n  {}\n  http://{addr}/\n",
-            pick("Open theONEBOT in your browser:", "Abra o theONEBOT no navegador:"),
+            pick(
+                "Open theONEBOT in your browser:",
+                "Abra o theONEBOT no navegador:"
+            ),
         ),
     };
     let _ = writeln!(out, "{text}");
@@ -430,7 +519,31 @@ async fn auth_tailscale(
         return (StatusCode::UNAUTHORIZED, "tailscale user not authorized").into_response();
     }
 
-    let session_token = match st.tailscale_sessions.issue(login) {
+    // Confirm peer IP and identity directly with the local Tailscale daemon (`whois`)
+    // so forged proxy headers (even if the serve path secret was read locally) cannot
+    // authenticate a non-existent peer or another tailnet user.
+    let whois = match st.remote.whois_peer(peer_ip).await {
+        Ok(peer) => peer,
+        Err(reason) => {
+            tracing::warn!(%peer_ip, %reason, "tailscale auth rejected by whois");
+            return (
+                StatusCode::UNAUTHORIZED,
+                "tailscale whois verification failed",
+            )
+                .into_response();
+        }
+    };
+    if !whois.login_name.eq_ignore_ascii_case(login) {
+        tracing::warn!(
+            %peer_ip,
+            header_login = %login,
+            whois_login = %whois.login_name,
+            "tailscale auth header/whois identity mismatch"
+        );
+        return (StatusCode::UNAUTHORIZED, "tailscale identity mismatch").into_response();
+    }
+
+    let session_token = match st.tailscale_sessions.issue(&whois.login_name) {
         Ok(tok) => tok,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
@@ -440,7 +553,7 @@ async fn auth_tailscale(
         [(CACHE_CONTROL, "no-store")],
         Json(json!({
             "token": session_token,
-            "user": login,
+            "user": whois.login_name,
             "name": name,
             "via": "tailscale",
         })),
@@ -521,7 +634,9 @@ async fn health(State(st): State<DaemonState>) -> Result<Json<Value>, (StatusCod
     Ok(Json(summary))
 }
 
-async fn health_details(State(st): State<DaemonState>) -> Result<Json<Value>, (StatusCode, String)> {
+async fn health_details(
+    State(st): State<DaemonState>,
+) -> Result<Json<Value>, (StatusCode, String)> {
     let details = st
         .self_heal
         .build_health_details(&st, now_secs())
@@ -591,6 +706,8 @@ async fn event_stream(
     // events without an `id`, so they never move the ledger replay cursor.
     let live_hub = st.code_runners.clone();
     let mut live_rx = live_hub.subscribe_live();
+    let mut ev_rx = ledger.subscribe_events();
+    let mut ev_rx_open = true;
     tokio::spawn(async move {
         let live_sync = |hub: &crate::state::CodeRunnerHub| {
             Ok(SseEvent::default().event("live").data(hub.live_snapshot()))
@@ -627,6 +744,11 @@ async fn event_stream(
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     }
                     continue;
+                }
+                res = ev_rx.changed(), if ev_rx_open => {
+                    if res.is_err() {
+                        ev_rx_open = false;
+                    }
                 }
                 _ = interval.tick() => {}
             }
@@ -701,8 +823,9 @@ async fn list_slots(State(st): State<DaemonState>) -> Result<Json<Value>, (Statu
 
     let mut pool_meta: std::collections::BTreeMap<String, (usize, u32)> =
         std::collections::BTreeMap::new();
-    let mut list = Vec::with_capacity(st.router.config().accounts.slots.len());
-    for (id, spec) in &st.router.config().accounts.slots {
+    let cfg = st.router.config();
+    let mut list = Vec::with_capacity(cfg.accounts.slots.len());
+    for (id, spec) in &cfg.accounts.slots {
         let h = health.iter().find(|x| &x.slot_id == id);
         let cooldown_remaining_secs = h.and_then(|x| x.cooldown_until).map(|u| (u - now).max(0));
         let pool = spec.effective_quota_pool(id).to_owned();
@@ -932,6 +1055,7 @@ async fn list_projects(State(st): State<DaemonState>) -> Result<Json<Value>, (St
 #[derive(Deserialize)]
 struct ProjectSessionsQuery {
     source: Option<String>,
+    profile: Option<String>,
     #[serde(default = "default_proj_sess_limit")]
     limit: usize,
 }
@@ -950,13 +1074,31 @@ async fn list_project_sessions(
         return Err((StatusCode::NOT_FOUND, format!("project `{id}` not found")));
     };
     let limit = q.limit.clamp(1, 200);
-    let mut sessions = index.sessions_for_project(&id, q.source.as_deref(), limit);
+    let profile_filter = q
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut sessions: Vec<_> = index
+        .sessions
+        .iter()
+        .filter(|s| s.project_id == id)
+        .filter(|s| q.source.as_deref().is_none_or(|src| s.source == src))
+        .filter(|s| profile_filter.is_none_or(|prof| s.profile.as_deref() == Some(prof)))
+        .take(limit)
+        .cloned()
+        .collect();
     for s in &mut sessions {
-        s.title = redact_or_fallback(&st.dlp, &s.title, pick("[title redacted by DLP]", "[título redigido por DLP]"));
+        s.title = redact_or_fallback(
+            &st.dlp,
+            &s.title,
+            pick("[title redacted by DLP]", "[título redigido por DLP]"),
+        );
     }
     Ok(Json(json!({
         "project": proj,
         "sessions": sessions,
+        "claude_profiles": index.claude_profiles,
     })))
 }
 
@@ -985,7 +1127,11 @@ async fn list_threads(State(st): State<DaemonState>) -> Result<Json<Value>, (Sta
 async fn get_main_thread(
     State(st): State<DaemonState>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let t = st.ledger.get_or_create_main_thread().await.map_err(internal)?;
+    let t = st
+        .ledger
+        .get_or_create_main_thread()
+        .await
+        .map_err(internal)?;
     Ok(Json(json!({
         "thread": {
             "thread_id": t.thread_id,
@@ -1021,8 +1167,14 @@ async fn create_thread(
     }
     let kind = body.thread_kind.unwrap_or(ThreadKind::Side);
     if kind == ThreadKind::Main {
-        let main = st.ledger.get_or_create_main_thread().await.map_err(internal)?;
-        return Ok(Json(json!({ "thread_id": main.thread_id, "thread_kind": "main" })));
+        let main = st
+            .ledger
+            .get_or_create_main_thread()
+            .await
+            .map_err(internal)?;
+        return Ok(Json(
+            json!({ "thread_id": main.thread_id, "thread_kind": "main" }),
+        ));
     }
     let tid = new_id("thr");
     st.ledger
@@ -1323,7 +1475,11 @@ async fn list_approvals(
                 .payload_json
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                .and_then(|v| v.get("thread_id").and_then(Value::as_str).map(str::to_owned));
+                .and_then(|v| {
+                    v.get("thread_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
             json!({
                 "approval_id": a.approval_id,
                 "short_code": crate::state::approval_short_code(&a.approval_id),
@@ -1363,7 +1519,10 @@ async fn decide_approval(
     Json(body): Json<DecideApprovalReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     if body.grant_session && wifi.is_some() {
-        return Err((StatusCode::FORBIDDEN, "not available over Wi-Fi access".into()));
+        return Err((
+            StatusCode::FORBIDDEN,
+            "not available over Wi-Fi access".into(),
+        ));
     }
     let (updated, message) = crate::agent::decide_and_execute_approval_with_options(
         &st,
@@ -1822,6 +1981,7 @@ async fn list_crons(State(st): State<DaemonState>) -> Result<Json<Value>, (Statu
                 "name": j.name,
                 "kind": j.kind,
                 "schedule_expr": j.schedule_expr,
+                "project_id": j.project_id,
                 "role_profile": j.role_profile,
                 "enabled": j.enabled,
                 "last_status": j.last_status,
@@ -1863,7 +2023,9 @@ async fn run_cron(
                 "manual cron run finished"
             ),
             Ok(Err(e)) => tracing::warn!(cron_id = %cron_id, error = %e, "manual cron run failed"),
-            Err(e) => tracing::error!(cron_id = %cron_id, error = %e, "manual cron run task panicked"),
+            Err(e) => {
+                tracing::error!(cron_id = %cron_id, error = %e, "manual cron run task panicked")
+            }
         }
     });
     Ok((
@@ -1956,15 +2118,18 @@ async fn spawn_pty(
 
     let hub = st.pty_hub.clone();
     let sid_c = session_id.clone();
+    let task_id_c = body.task_id.clone();
     let cwd_c = cwd.clone();
-    tokio::task::spawn_blocking(move || hub.spawn_shell(&sid_c, &cwd_c))
-        .await
-        .map_err(internal)?
-        .map_err(|e| match e {
-            PtyHubError::InvalidSessionId(_) => (StatusCode::BAD_REQUEST, e.to_string()),
-            PtyHubError::MaxSessionsReached(_) => (StatusCode::TOO_MANY_REQUESTS, e.to_string()),
-            PtyHubError::Spawn(_) => internal(e),
-        })?;
+    tokio::task::spawn_blocking(move || {
+        hub.spawn_shell_for_task(&sid_c, task_id_c.as_deref(), &cwd_c)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(|e| match e {
+        PtyHubError::InvalidSessionId(_) => (StatusCode::BAD_REQUEST, e.to_string()),
+        PtyHubError::MaxSessionsReached(_) => (StatusCode::TOO_MANY_REQUESTS, e.to_string()),
+        PtyHubError::Spawn(_) => internal(e),
+    })?;
 
     Ok(Json(json!({
         "session_id": session_id,
@@ -2187,8 +2352,7 @@ async fn launch_code_task(
 async fn get_quotas() -> Result<Json<Value>, (StatusCode, String)> {
     use nexus_harness::quota_probe;
     let codex = tokio::task::spawn_blocking(|| {
-        quota_probe::default_codex_sessions_dir()
-            .and_then(|d| quota_probe::latest_codex_quota(&d))
+        quota_probe::default_codex_sessions_dir().and_then(|d| quota_probe::latest_codex_quota(&d))
     })
     .await
     .map_err(internal)?;
@@ -2201,16 +2365,64 @@ async fn get_quotas() -> Result<Json<Value>, (StatusCode, String)> {
     if let Some(w) = codex {
         quotas.push(json!({ "driver": "codex-cli", "account": null, "windows": w }));
     }
+    for (group, windows) in quota_probe::agy_groups() {
+        quotas.push(json!({ "driver": "antigravity-cli", "account": group, "windows": windows }));
+    }
     Ok(Json(json!({ "quotas": quotas })))
 }
 
-/// Measures stale Claude subscription usage now (one tiny request per account
-/// older than 10 min, at most once a minute), then returns `get_quotas`.
-async fn probe_quotas() -> Result<Json<Value>, (StatusCode, String)> {
+/// Measures stale subscription usage now (Claude: one tiny request per account
+/// older than 10 min, at most once a minute; Antigravity: `agy usage`, no
+/// quota spent), then returns `get_quotas`.
+async fn probe_quotas(State(st): State<DaemonState>) -> Result<Json<Value>, (StatusCode, String)> {
+    // `agy usage` takes ~25 s: run it detached from this request (the throttle
+    // inside keeps it to one at a time); the panel's 30 s poll picks it up.
+    tokio::spawn(async move {
+        if crate::sessions::probe_agy_quota().await {
+            reopen_agy_auth_slots(&st).await;
+        }
+    });
     let measured = crate::sessions::probe_claude_quotas().await;
     let Json(mut body) = get_quotas().await?;
     body["measured"] = json!(measured);
     Ok(Json(body))
+}
+
+/// `agy usage` just answered, so the Antigravity login is valid again: an
+/// `antigravity-cli` slot parked `OPEN` by an auth failure is closed now
+/// instead of waiting for its hourly re-probe. Quota/cooldown states are left alone.
+async fn reopen_agy_auth_slots(st: &DaemonState) {
+    let Ok(health) = st.ledger.all_slot_health().await else {
+        return;
+    };
+    let cfg = st.router.config();
+    let now = now_secs();
+    for h in health {
+        let is_agy = cfg.accounts.slots.get(&h.slot_id).is_some_and(|s| {
+            s.driver.as_deref() == Some("antigravity-cli")
+                && s.kind == nexus_protocol::ProviderKind::CliSub
+                && s.profile_dir.is_none()
+        });
+        let auth_open = h.circuit_state == nexus_protocol::CircuitState::Open
+            && h.last_error.as_deref().is_some_and(|e| {
+                e.starts_with("auth failed") && !e.to_ascii_lowercase().contains("ineligible")
+            });
+        if is_agy && auth_open {
+            match st
+                .ledger
+                .close_if_still_open(&h.slot_id, h.updated_at, now)
+                .await
+            {
+                Ok(true) => {
+                    tracing::info!(slot = %h.slot_id, "agy login valid again: auth-open slot closed")
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(slot = %h.slot_id, error = %e, "agy auth-open slot close failed")
+                }
+            }
+        }
+    }
 }
 
 async fn get_harness() -> Result<Json<Value>, (StatusCode, String)> {
@@ -2226,6 +2438,7 @@ struct ExternalSessionsQuery {
     limit: usize,
     project_id: Option<String>,
     source: Option<String>,
+    profile: Option<String>,
 }
 
 fn default_ext_limit() -> usize {
@@ -2245,6 +2458,11 @@ async fn list_external_sessions(
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let limit = q.limit.clamp(1, 500);
     let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let profile_filter = q
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let sessions: Vec<_> = index
         .sessions
         .iter()
@@ -2254,14 +2472,22 @@ async fn list_external_sessions(
                 .is_none_or(|pid| s.project_id == pid)
         })
         .filter(|s| q.source.as_deref().is_none_or(|src| s.source == src))
+        .filter(|s| profile_filter.is_none_or(|prof| s.profile.as_deref() == Some(prof)))
         .take(limit)
         .cloned()
         .map(|mut s| {
-            s.title = redact_or_fallback(&st.dlp, &s.title, pick("[title redacted by DLP]", "[título redigido por DLP]"));
+            s.title = redact_or_fallback(
+                &st.dlp,
+                &s.title,
+                pick("[title redacted by DLP]", "[título redigido por DLP]"),
+            );
             s
         })
         .collect();
-    Ok(Json(json!({ "sessions": sessions })))
+    Ok(Json(json!({
+        "sessions": sessions,
+        "claude_profiles": index.claude_profiles,
+    })))
 }
 
 async fn list_active_external_turns(State(st): State<DaemonState>) -> Json<Value> {
@@ -2305,6 +2531,13 @@ struct SendExternalSessionReq {
     background: bool,
     #[serde(default)]
     notify_whatsapp: bool,
+    /// claude-code only: optional `--model` / `--effort` / `profile` overrides.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 async fn send_external_session(
@@ -2318,6 +2551,11 @@ async fn send_external_session(
             body.session_id.as_deref(),
             &body.message,
             body.notify_whatsapp,
+            crate::sessions::ClaudeOverrides {
+                model: body.model.clone(),
+                effort: body.effort.clone(),
+                profile: body.profile.clone(),
+            },
         )
         .await
         .map_err(|e| match e {
@@ -2388,7 +2626,11 @@ async fn send_external_session(
         }
         Err(_) => Err((
             StatusCode::CONFLICT,
-            pick("the external session was cancelled before it finished", "sessão externa foi cancelada antes de concluir").to_owned(),
+            pick(
+                "the external session was cancelled before it finished",
+                "sessão externa foi cancelada antes de concluir",
+            )
+            .to_owned(),
         )),
     }
 }
@@ -2768,7 +3010,11 @@ fn learning_to_json(l: nexus_ledger::CompanionLearning) -> Value {
 async fn companion_overview(
     State(st): State<DaemonState>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let main_thread = st.ledger.get_or_create_main_thread().await.map_err(internal)?;
+    let main_thread = st
+        .ledger
+        .get_or_create_main_thread()
+        .await
+        .map_err(internal)?;
     let unread_feed_count = st.ledger.count_unread_feed().await.unwrap_or(0);
     let feed = st
         .ledger
@@ -2786,7 +3032,11 @@ async fn companion_overview(
         .list_library_items(None, None, None, None, 24)
         .await
         .unwrap_or_default();
-    let learnings = st.ledger.list_learnings(false, 30).await.unwrap_or_default();
+    let learnings = st
+        .ledger
+        .list_learnings(false, 30)
+        .await
+        .unwrap_or_default();
     let spaces = st.ledger.list_spaces().await.unwrap_or_default();
     let pending_approvals_count = st
         .ledger
@@ -2855,7 +3105,10 @@ async fn companion_pulse(
         Some("morning" | "midday" | "evening" | "manual") => req.kind.as_deref().unwrap(),
         None => "manual",
         Some(other) => {
-            return Err((StatusCode::BAD_REQUEST, format!("invalid pulse kind `{other}`")));
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("invalid pulse kind `{other}`"),
+            ));
         }
     };
     let rep = crate::companion::run_companion_pulse(&st, kind, req.force.unwrap_or(true))
@@ -2912,15 +3165,10 @@ async fn act_idea(
             format!("unsupported action `{}`", body.action),
         ));
     }
-    let out = crate::companion::act_on_idea(
-        &st,
-        &id,
-        &action,
-        body.note.as_deref(),
-        body.snooze_hours,
-    )
-    .await
-    .map_err(internal)?;
+    let out =
+        crate::companion::act_on_idea(&st, &id, &action, body.note.as_deref(), body.snooze_hours)
+            .await
+            .map_err(internal)?;
     let Some(res) = out else {
         return Err((StatusCode::NOT_FOUND, format!("idea `{id}` not found")));
     };
@@ -2936,7 +3184,11 @@ async fn delete_idea(
     State(st): State<DaemonState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let deleted = st.ledger.delete_companion_idea(&id).await.map_err(internal)?;
+    let deleted = st
+        .ledger
+        .delete_companion_idea(&id)
+        .await
+        .map_err(internal)?;
     if !deleted {
         return Err((StatusCode::NOT_FOUND, format!("idea `{id}` not found")));
     }
@@ -3245,7 +3497,11 @@ async fn delete_library(
 async fn list_learnings(
     State(st): State<DaemonState>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let items = st.ledger.list_learnings(false, 60).await.map_err(internal)?;
+    let items = st
+        .ledger
+        .list_learnings(false, 60)
+        .await
+        .map_err(internal)?;
     Ok(Json(json!({
         "learnings": items.into_iter().map(learning_to_json).collect::<Vec<_>>(),
     })))
@@ -3422,6 +3678,9 @@ mod tests {
         assert_eq!(sign_in_url(addr, "a&b"), None);
         assert_eq!(sign_in_url(addr, ""), None);
         let v6: SocketAddr = "[::1]:4747".parse().unwrap();
-        assert_eq!(sign_in_url(v6, "ab").as_deref(), Some("http://[::1]:4747/#token=ab"));
+        assert_eq!(
+            sign_in_url(v6, "ab").as_deref(),
+            Some("http://[::1]:4747/#token=ab")
+        );
     }
 }

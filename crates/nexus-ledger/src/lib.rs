@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nexus_protocol::{
@@ -15,12 +16,18 @@ use sqlx::sqlite::{
     SqliteSynchronous,
 };
 
+pub mod swarm;
+
 pub use sqlx::Error;
+pub use swarm::{
+    NewSwarm, NewSwarmMessage, NewSwarmNode, SwarmMessageRecord, SwarmNodeRecord, SwarmRecord,
+};
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone)]
 pub struct Ledger {
     pool: SqlitePool,
+    events_tx: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -925,11 +932,24 @@ impl Ledger {
         // Databases from older builds applied migrations that no longer ship.
         migrator.set_ignore_missing(true);
         migrator.run(&pool).await?;
-        Ok(Self { pool })
+        let (events_tx, _) = tokio::sync::watch::channel(0u64);
+        Ok(Self {
+            pool,
+            events_tx: Arc::new(events_tx),
+        })
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Subscribes to immediate wakeups whenever a new row is written to `events`.
+    pub fn subscribe_events(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.events_tx.subscribe()
+    }
+
+    fn notify_events(&self) {
+        self.events_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
     pub async fn insert_task(&self, task: &NewTask<'_>) -> Result<()> {
@@ -1051,6 +1071,54 @@ impl Ledger {
             "UPDATE tasks
              SET status = ?, review_round = ?, checkpoint_json = ?, resume_at = ?, updated_at = ?
              WHERE task_id = ? AND status != 'CANCELLED'",
+        )
+        .bind(status.as_str())
+        .bind(review_round)
+        .bind(checkpoint_json)
+        .bind(resume_at)
+        .bind(now())
+        .bind(task_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Updates `checkpoint_json` on a task only while it is still `RUNNING`,
+    /// without altering `status` or `resume_at`. Safe for async callbacks
+    /// (`session_bound`) that can race with task finalization.
+    pub async fn set_running_task_checkpoint(
+        &self,
+        task_id: &str,
+        checkpoint_json: &str,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE tasks
+             SET checkpoint_json = ?, updated_at = ?
+             WHERE task_id = ? AND status = 'RUNNING'",
+        )
+        .bind(checkpoint_json)
+        .bind(now())
+        .bind(task_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Transitions a task from `RUNNING` to `status` with a resume checkpoint.
+    /// Refuses rows that already finalized (`DONE`, `FAILED`, `CANCELLED`) so
+    /// graceful shutdown never resurrects a finished turn.
+    pub async fn park_running_task_checkpoint(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+        review_round: i64,
+        checkpoint_json: &str,
+        resume_at: Option<i64>,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE tasks
+             SET status = ?, review_round = ?, checkpoint_json = ?, resume_at = ?, updated_at = ?
+             WHERE task_id = ? AND status = 'RUNNING'",
         )
         .bind(status.as_str())
         .bind(review_round)
@@ -1298,6 +1366,7 @@ impl Ledger {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.notify_events();
         Ok(true)
     }
 
@@ -1361,7 +1430,7 @@ impl Ledger {
         tokens_in: u64,
         tokens_out: u64,
     ) -> Result<i64> {
-        sqlx::query_scalar(
+        let seq_id = sqlx::query_scalar(
             "INSERT INTO events (task_id, event_type, payload_json, tokens_in, tokens_out, created_at)
              VALUES (?, ?, ?, ?, ?, ?) RETURNING seq_id",
         )
@@ -1372,7 +1441,9 @@ impl Ledger {
         .bind(clamp_i64(tokens_out))
         .bind(now())
         .fetch_one(&self.pool)
-        .await
+        .await?;
+        self.notify_events();
+        Ok(seq_id)
     }
 
     /// Returns the highest `seq_id` currently in `events` (or `0` when empty).
@@ -1550,6 +1621,30 @@ impl Ledger {
         )
         .bind(now)
         .bind(slot_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Closes a slot only if it is still the `OPEN` row the caller read
+    /// (`circuit_state = 'OPEN'` and the same `updated_at`), so a concurrent
+    /// probe, cooldown or failure written meanwhile is never overwritten.
+    /// Returns whether the row changed.
+    pub async fn close_if_still_open(
+        &self,
+        slot_id: &str,
+        seen_updated_at: i64,
+        now: i64,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE slot_health
+             SET circuit_state = 'CLOSED', failure_streak = 0, cooldown_until = NULL,
+                 last_error = NULL, updated_at = ?
+             WHERE slot_id = ? AND circuit_state = 'OPEN' AND updated_at = ?",
+        )
+        .bind(now)
+        .bind(slot_id)
+        .bind(seen_updated_at)
         .execute(&self.pool)
         .await?;
         Ok(done.rows_affected() == 1)
@@ -2474,9 +2569,7 @@ impl Ledger {
         .bind(before)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter()
-            .map(|r| r.try_get("task_id"))
-            .collect()
+        rows.iter().map(|r| r.try_get("task_id")).collect()
     }
 
     /// Marks one task from [`Self::list_stale_running_tasks`] `FAILED`, only if
@@ -3220,12 +3313,7 @@ impl Ledger {
     /// Records a proactive message pushed to the owner's WhatsApp self-chat,
     /// collapsing repeated alerts with the same normalized first-line fingerprint
     /// within a 6-hour window so spam never crowds out distinct notifications.
-    pub async fn record_whatsapp_outbound(
-        &self,
-        source: &str,
-        text: &str,
-        now: i64,
-    ) -> Result<()> {
+    pub async fn record_whatsapp_outbound(&self, source: &str, text: &str, now: i64) -> Result<()> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Ok(());
@@ -3394,7 +3482,8 @@ impl Ledger {
         let window_24h = TokenWindowTotals {
             calls: u64_col(&slot_row, "calls_24h")?.saturating_add(u64_col(&ext_row, "calls_24h")?),
             tokens_in: u64_col(&slot_row, "in_24h")?.saturating_add(u64_col(&ext_row, "in_24h")?),
-            tokens_out: u64_col(&slot_row, "out_24h")?.saturating_add(u64_col(&ext_row, "out_24h")?),
+            tokens_out: u64_col(&slot_row, "out_24h")?
+                .saturating_add(u64_col(&ext_row, "out_24h")?),
             cache_read_tokens: u64_col(&slot_row, "cache_24h")?
                 .saturating_add(u64_col(&ext_row, "cache_24h")?),
             cache_write_tokens: u64_col(&slot_row, "cache_write_24h")?
@@ -3957,12 +4046,11 @@ impl Ledger {
         let Some(src_path) = item.source_path else {
             return Ok(false);
         };
-        let existing: Option<(String, Option<String>)> = sqlx::query_as(
-            "SELECT item_id, source_hash FROM library_items WHERE source_path = ?",
-        )
-        .bind(src_path)
-        .fetch_optional(&self.pool)
-        .await?;
+        let existing: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT item_id, source_hash FROM library_items WHERE source_path = ?")
+                .bind(src_path)
+                .fetch_optional(&self.pool)
+                .await?;
 
         if let Some((eid, prev_hash)) = existing {
             if prev_hash.as_deref() == item.source_hash && item.source_hash.is_some() {
@@ -4294,7 +4382,10 @@ mod tests {
     #[tokio::test]
     async fn event_readers_skip_removed_company_event_types() {
         let (_d, ledger) = ledger().await;
-        ledger.insert_task(&root("t1", TaskStatus::Queued)).await.unwrap();
+        ledger
+            .insert_task(&root("t1", TaskStatus::Queued))
+            .await
+            .unwrap();
         // A ledger written by an older build can hold event types this build no longer knows.
         sqlx::query(
             "INSERT INTO events (task_id, event_type, payload_json, created_at)
@@ -4804,7 +4895,13 @@ mod tests {
     #[tokio::test]
     async fn ui_preferences_and_token_telemetry_persist_and_aggregate() {
         let (_dir, ledger) = ledger().await;
-        assert!(ledger.get_ui_preferences("default").await.unwrap().is_none());
+        assert!(
+            ledger
+                .get_ui_preferences("default")
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         ledger
             .upsert_ui_preferences("default", r#"{"version":1}"#, 1_700_000_100)
@@ -5031,9 +5128,23 @@ mod tests {
             .await
             .unwrap();
         assert!(ledger.set_cron_enabled("crn_toggle", false).await.unwrap());
-        assert!(!ledger.get_cron_job("crn_toggle").await.unwrap().unwrap().enabled);
+        assert!(
+            !ledger
+                .get_cron_job("crn_toggle")
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
         assert!(ledger.set_cron_enabled("crn_toggle", true).await.unwrap());
-        assert!(ledger.get_cron_job("crn_toggle").await.unwrap().unwrap().enabled);
+        assert!(
+            ledger
+                .get_cron_job("crn_toggle")
+                .await
+                .unwrap()
+                .unwrap()
+                .enabled
+        );
         assert!(!ledger.set_cron_enabled("crn_missing", false).await.unwrap());
     }
 
@@ -5113,17 +5224,38 @@ mod tests {
             .recover_orphaned_running_crons(now, &in_flight, 90)
             .await
             .unwrap();
-        assert_eq!(recovered, vec![("c_orphan".to_owned(), "orphan-job".to_owned())]);
         assert_eq!(
-            ledger.get_cron_job("c_orphan").await.unwrap().unwrap().last_status.as_deref(),
+            recovered,
+            vec![("c_orphan".to_owned(), "orphan-job".to_owned())]
+        );
+        assert_eq!(
+            ledger
+                .get_cron_job("c_orphan")
+                .await
+                .unwrap()
+                .unwrap()
+                .last_status
+                .as_deref(),
             Some("INTERRUPTED")
         );
         assert_eq!(
-            ledger.get_cron_job("c_live").await.unwrap().unwrap().last_status.as_deref(),
+            ledger
+                .get_cron_job("c_live")
+                .await
+                .unwrap()
+                .unwrap()
+                .last_status
+                .as_deref(),
             Some("RUNNING")
         );
         assert_eq!(
-            ledger.get_cron_job("c_fresh").await.unwrap().unwrap().last_status.as_deref(),
+            ledger
+                .get_cron_job("c_fresh")
+                .await
+                .unwrap()
+                .unwrap()
+                .last_status
+                .as_deref(),
             Some("RUNNING")
         );
     }
@@ -5182,15 +5314,30 @@ mod tests {
         let cleared = ledger.clear_expired_slot_cooldowns(now).await.unwrap();
         assert_eq!(cleared, vec!["s_expired".to_owned()]);
         assert_eq!(
-            ledger.slot_health("s_expired").await.unwrap().unwrap().circuit_state,
+            ledger
+                .slot_health("s_expired")
+                .await
+                .unwrap()
+                .unwrap()
+                .circuit_state,
             CircuitState::Closed
         );
         assert_eq!(
-            ledger.slot_health("s_active_cd").await.unwrap().unwrap().circuit_state,
+            ledger
+                .slot_health("s_active_cd")
+                .await
+                .unwrap()
+                .unwrap()
+                .circuit_state,
             CircuitState::Cooldown
         );
         assert_eq!(
-            ledger.slot_health("s_open").await.unwrap().unwrap().circuit_state,
+            ledger
+                .slot_health("s_open")
+                .await
+                .unwrap()
+                .unwrap()
+                .circuit_state,
             CircuitState::Open
         );
     }
@@ -5449,12 +5596,50 @@ mod tests {
         assert!(!ledger.claim_idea_for_preparing("ida_claim").await.unwrap());
 
         assert!(ledger.delete_library_item("lib_del").await.unwrap());
-        let idea = ledger.get_companion_idea("ida_claim").await.unwrap().unwrap();
+        let idea = ledger
+            .get_companion_idea("ida_claim")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(idea.library_item_id, None);
         let feed = ledger.list_feed_items(None, false, 10).await.unwrap();
         assert_eq!(feed[0].linked_library_id, None);
         let goal = ledger.get_goal("gol_del").await.unwrap().unwrap();
         assert_eq!(goal.library_item_id, None);
     }
-}
 
+    #[tokio::test]
+    async fn close_if_still_open_needs_the_same_open_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path().join("ledger.db")).await.unwrap();
+        let now = 1_700_000_500i64;
+        ledger
+            .sync_slot(
+                &SlotRow {
+                    slot_id: "s",
+                    provider_kind: ProviderKind::CliSub,
+                    model_family: "gemini",
+                    daily_cap_usd: None,
+                },
+                now - 100,
+            )
+            .await
+            .unwrap();
+        ledger
+            .record_open("s", now - 10, "auth failed")
+            .await
+            .unwrap();
+        let seen = ledger.slot_health("s").await.unwrap().unwrap().updated_at;
+        assert!(
+            !ledger
+                .close_if_still_open("s", seen - 1, now)
+                .await
+                .unwrap()
+        );
+        assert!(ledger.close_if_still_open("s", seen, now).await.unwrap());
+        let h = ledger.slot_health("s").await.unwrap().unwrap();
+        assert_eq!(h.circuit_state, CircuitState::Closed);
+        assert_eq!(h.last_error, None);
+        assert!(!ledger.close_if_still_open("s", now, now + 1).await.unwrap());
+    }
+}

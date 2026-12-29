@@ -3,10 +3,10 @@ import {
   Activity,
   ArrowUpLeft,
   CheckSquare,
-  Cpu,
   Database,
   FolderGit2,
   Gauge,
+  GitFork,
   HeartPulse,
   KeyRound,
   LayoutGrid,
@@ -15,7 +15,8 @@ import {
   MessageSquare,
   Newspaper,
   PanelLeftOpen,
-  Plus,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -35,6 +36,7 @@ import {
   tailscaleLogin,
   takePairCodeFromUrl,
   type ApprovalItem,
+  type ClaudeProfileInfo,
   type CompanionIdea,
   type CompanionLearning,
   type CronItem,
@@ -59,8 +61,10 @@ import {
 import { ApprovalsTray } from './components/ApprovalsTray';
 import { CommandPalette } from './components/CommandPalette';
 import { MascotHub, MascotHubProvider } from './components/MascotHub';
+import { OperationsIsle } from './components/OperationsIsle';
 import { approvalLine, friendlyToolLabel } from './utils/humanize';
 import { liveTurns } from './live/liveTurns';
+import { swarmStore, useAllSwarms, useGlobalSwarmAttention } from './live/swarmStore';
 import { mascotStore } from './mascot/mascotStore';
 import { LearningsSheet } from './components/LearningsSheet';
 import { MemoryDrawer } from './components/MemoryDrawer';
@@ -87,8 +91,11 @@ import { IdeasView } from './views/IdeasView';
 import { LibraryView } from './views/LibraryView';
 import { ProjectsView } from './views/ProjectsView';
 import { QuotasCronsView } from './views/QuotasCronsView';
+import { SwarmsHubView } from './views/SwarmsHubView';
 import { ThreadsView } from './views/ThreadsView';
 import { XRayView } from './views/XRayView';
+import type { ProjectFocusTarget } from './views/projects/ProjectShell';
+import type { InspectorTab } from './views/projects/WorkerInspector';
 
 // Heavy or secondary views are code-split so xterm.js and Theme Studio allocate 0 RAM until opened.
 const TerminalView = lazy(() =>
@@ -104,6 +111,7 @@ const RemoteAccessView = lazy(() => import('./views/RemoteAccessView'));
 // Message keys, not text: the label is resolved at render so it follows the language.
 const VIEW_TITLE_KEY: Record<WorkspaceView, keyof typeof appMsg.en | null> = {
   chat: 'viewChat',
+  swarms: 'viewSwarms',
   feed: null,
   ideas: null,
   goals: null,
@@ -160,11 +168,15 @@ function readSwrSnapshot(): SwrSnapshot {
   }
 }
 
-function writeSwrSnapshot(snap: SwrSnapshot): void {
+function writeSwrSnapshot(snap: SwrSnapshot, prevSerialized: string): string {
   try {
-    localStorage.setItem(SWR_CACHE_KEY, JSON.stringify(snap));
+    const serialized = JSON.stringify(snap);
+    if (serialized === prevSerialized) return prevSerialized;
+    localStorage.setItem(SWR_CACHE_KEY, serialized);
+    return serialized;
   } catch {
     // Ignore storage quota errors.
+    return prevSerialized;
   }
 }
 
@@ -172,6 +184,22 @@ function isCronScriptPayload(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object') return false;
   const p = payload as { cron_id?: unknown; kind?: unknown };
   return typeof p.cron_id === 'string' && p.kind === 'script';
+}
+
+const OPS_ISLE_STORAGE_KEY = 'theonebot_ops_isle_v1';
+
+function loadInitialOpsIsleOpen(mode: UiMode): boolean {
+  if (typeof window === 'undefined' || window.innerWidth < 1280) {
+    return false;
+  }
+  try {
+    const raw = localStorage.getItem(OPS_ISLE_STORAGE_KEY);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+  } catch {
+    // Ignore storage errors.
+  }
+  return mode === 'advanced';
 }
 
 type DomainKey =
@@ -182,6 +210,7 @@ type DomainKey =
   | 'crons'
   | 'health'
   | 'projects'
+  | 'swarms'
   | 'autonomy'
   | 'telemetry'
   | 'companion'
@@ -237,8 +266,13 @@ function AppShell({
   const pairLoginRef = useRef<Promise<{ token: string } | null> | null>(null);
   const authEpochRef = useRef(0);
 
-  const [view, setView] = useState<WorkspaceView>('chat');
   const [uiMode, setUiMode] = useState<UiMode>(() => bootstrapUiMode());
+  const [view, setView] = useState<WorkspaceView>(() =>
+    bootstrapUiMode() === 'simple' ? 'chat' : 'swarms',
+  );
+  const [opsIsleOpen, setOpsIsleOpen] = useState<boolean>(() =>
+    loadInitialOpsIsleOpen(bootstrapUiMode()),
+  );
   const { config: themeConfig, setDeviceColorMode } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
@@ -246,6 +280,46 @@ function AppShell({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [injectedSnippet, setInjectedSnippet] = useState<{ id: number; text: string } | null>(null);
   const [viewportBox, setViewportBox] = useState<{ height: number; top: number } | null>(null);
+  const [hubSwarmId, setHubSwarmId] = useState<string | null>(null);
+  const [hubNodeKey, setHubNodeKey] = useState<string | null>(null);
+  const [hubInspectorTab, setHubInspectorTab] = useState<InspectorTab>('live');
+  const [hubProjectId, setHubProjectId] = useState<string | null>(null);
+  const [hubLaunchNonce, setHubLaunchNonce] = useState(0);
+  const [projectFocusTarget, setProjectFocusTarget] = useState<ProjectFocusTarget | null>(null);
+
+  const allSwarms = useAllSwarms();
+  const globalSwarmAttention = useGlobalSwarmAttention();
+
+  const setOpsIsle = useCallback((next: boolean) => {
+    setOpsIsleOpen(next);
+    if (typeof window !== 'undefined' && window.innerWidth >= 1280) {
+      try {
+        localStorage.setItem(OPS_ISLE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }, []);
+
+  const toggleOpsIsle = useCallback(() => {
+    setOpsIsleOpen((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined' && window.innerWidth >= 1280) {
+        try {
+          localStorage.setItem(OPS_ISLE_STORAGE_KEY, next ? '1' : '0');
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const closeOpsIfNarrow = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+      setOpsIsle(false);
+    }
+  }, [setOpsIsle]);
 
   const [sseConnected, setSseConnected] = useState(false);
   const [healthDetails, setHealthDetails] = useState<HealthDetailsResponse | null>(null);
@@ -284,6 +358,7 @@ function AppShell({
   const [telemetry, setTelemetry] = useState<TokenTelemetryResponse | null>(null);
   const [mcp, setMcp] = useState<McpToolsResponse | null>(null);
   const [extSessions, setExtSessions] = useState<ExternalSession[]>([]);
+  const [claudeProfiles, setClaudeProfiles] = useState<ClaudeProfileInfo[]>([]);
   const [liveEventVersion, setLiveEventVersion] = useState(0);
 
   const [mainThreadId, setMainThreadId] = useState<string | null>(
@@ -311,6 +386,10 @@ function AppShell({
   const notifiedApprovalIdsRef = useRef<Set<string>>(new Set());
   const pendingDomainsRef = useRef<Set<DomainKey>>(new Set());
   const flushTimerRef = useRef<number | null>(null);
+  const swrTimerRef = useRef<number | null>(null);
+  const pendingSwrSnapRef = useRef<SwrSnapshot | null>(null);
+  const lastSwrJsonRef = useRef<string>('');
+  const lastHealthPollAtRef = useRef<number>(0);
 
   useEffect(() => {
     if (view === 'chat') {
@@ -490,12 +569,24 @@ function AppShell({
           jobs.push(
             Promise.all([
               api.projects(),
-              api.externalSessions(240).catch(() => ({ sessions: [] })),
+              api.externalSessions(240).catch(() => ({ sessions: [], claude_profiles: [] })),
             ]).then(([p, ext]) => {
               if (authEpochRef.current !== epoch) return;
               setProjects(p.projects);
               setExtSessions(ext.sessions);
+              if (ext.claude_profiles) {
+                setClaudeProfiles(ext.claude_profiles);
+              }
             }),
+          );
+        }
+
+        if (set.has('swarms') || set.has('projects')) {
+          jobs.push(
+            swarmStore
+              .loadAllSwarms()
+              .then(() => {})
+              .catch(() => {}),
           );
         }
 
@@ -616,10 +707,10 @@ function AppShell({
     [handleAuth401, token],
   );
 
-  // Persist compact SWR snapshot whenever primary lists update.
+  // Persist compact SWR snapshot (debounced & deduplicated) whenever primary lists update.
   useEffect(() => {
     if (!token) return;
-    writeSwrSnapshot({
+    const snap: SwrSnapshot = {
       threads: threads.slice(0, 40),
       projects: projects.slice(0, 80),
       slots,
@@ -629,8 +720,39 @@ function AppShell({
       goals: goals.slice(0, 12),
       library: libraryItems.slice(0, 15),
       mainThreadId: mainThreadId ?? undefined,
-    });
+    };
+    pendingSwrSnapRef.current = snap;
+    if (swrTimerRef.current !== null) {
+      window.clearTimeout(swrTimerRef.current);
+    }
+    swrTimerRef.current = window.setTimeout(() => {
+      swrTimerRef.current = null;
+      if (document.hidden || !pendingSwrSnapRef.current) return;
+      lastSwrJsonRef.current = writeSwrSnapshot(pendingSwrSnapRef.current, lastSwrJsonRef.current);
+      pendingSwrSnapRef.current = null;
+    }, 3_000);
+    return () => {
+      if (swrTimerRef.current !== null) {
+        window.clearTimeout(swrTimerRef.current);
+        swrTimerRef.current = null;
+      }
+    };
   }, [token, threads, projects, slots, pools, feedItems, ideas, goals, libraryItems, mainThreadId]);
+
+  useEffect(() => {
+    if (!token) return;
+    const flushPendingSwr = () => {
+      if (document.hidden || !pendingSwrSnapRef.current) return;
+      if (swrTimerRef.current !== null) {
+        window.clearTimeout(swrTimerRef.current);
+        swrTimerRef.current = null;
+      }
+      lastSwrJsonRef.current = writeSwrSnapshot(pendingSwrSnapRef.current, lastSwrJsonRef.current);
+      pendingSwrSnapRef.current = null;
+    };
+    document.addEventListener('visibilitychange', flushPendingSwr);
+    return () => document.removeEventListener('visibilitychange', flushPendingSwr);
+  }, [token]);
 
   const loadAll = useCallback(async () => {
     await refreshDomains([
@@ -671,12 +793,24 @@ function AppShell({
 
   useEffect(() => {
     if (!token) return;
-    const id = window.setInterval(() => {
+    const poll = () => {
+      if (document.hidden) return;
+      lastHealthPollAtRef.current = Date.now();
       // Crons too: the daemon emits no CRON_RUN event, so a detached manual run's
       // final status only shows up through polling.
       void refreshDomains(['health', 'crons']);
-    }, 30_000);
-    return () => window.clearInterval(id);
+    };
+    const onVis = () => {
+      if (!document.hidden && Date.now() - lastHealthPollAtRef.current >= 15_000) {
+        poll();
+      }
+    };
+    const id = window.setInterval(poll, 30_000);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [token, refreshDomains]);
 
   // Automatic zero-prompt login when accessed through private Tailscale Serve.
@@ -751,12 +885,13 @@ function AppShell({
           setLiveEventVersion((n) => n + 1);
         }
         void refreshDomains(batch);
-      }, 450);
+      }, 150);
     };
 
     const handleLedgerEvent = (ev: LedgerEvent) => {
       const t = (ev.event_type || '').toUpperCase();
       mascotStore.push({ type: t, taskId: ev.task_id, payload: ev.payload, createdAt: ev.created_at });
+      swarmStore.onLedgerEvent(ev);
       if (t === 'TASK_CREATED' && ev.task_id) liveTurns.opened(ev.task_id, ev.payload);
       // Live "what is it doing" for the thread view (tool calls and external-session tool steps).
       const unseen = liveTurns.isNew(ev.seq_id);
@@ -784,6 +919,10 @@ function AppShell({
       }
       // Already in the data loaded on opening; only the steps above are missing from it.
       if (ev.replay) return;
+      if (t.startsWith('SWARM_')) {
+        enqueueDomains(['swarms']);
+        return;
+      }
       if (t === 'APPROVAL_REQ' || t === 'APPROVAL_EXECUTED' || t === 'APPROVAL_DECIDED') {
         viewsStale = true;
         enqueueDomains(['approvals', 'tasks', 'threads']);
@@ -824,11 +963,13 @@ function AppShell({
     const handleLiveFrame = (frame: AssistantPartialFrame | LiveSyncFrame) => {
       if (frame.event_type === 'LIVE_SYNC') {
         liveTurns.sync(frame);
+        swarmStore.onLiveSync(frame);
         return;
       }
       if (!frame.done) mascotStore.push({ type: 'ASSISTANT_PARTIAL', taskId: frame.task_id });
       else if (frame.phase === 'done') mascotStore.push({ type: 'TURN_DONE', taskId: frame.task_id });
       liveTurns.frame(frame);
+      swarmStore.onLiveFrame(frame);
       // No ledger event marks the end of a turn.
       if (frame.done) {
         viewsStale = true;
@@ -1028,6 +1169,55 @@ function AppShell({
     setView('projects');
   }, []);
 
+  const handleQuickNewSwarm = useCallback((projectId?: string) => {
+    navSeqRef.current += 1;
+    setHubSwarmId(null);
+    setHubNodeKey(null);
+    setHubInspectorTab('live');
+    if (projectId !== undefined) setHubProjectId(projectId);
+    setHubLaunchNonce((n) => n + 1);
+    setView('swarms');
+  }, []);
+
+  const handleOpenSwarmInHub = useCallback(
+    (
+      swarmId: string | null,
+      projectId?: string | null,
+      nodeKey?: string | null,
+      inspectorTab: InspectorTab = 'live',
+    ) => {
+      navSeqRef.current += 1;
+      setHubSwarmId(swarmId);
+      setHubNodeKey(nodeKey ?? null);
+      setHubInspectorTab(inspectorTab);
+      if (projectId !== undefined) setHubProjectId(projectId);
+      setView('swarms');
+    },
+    [],
+  );
+
+  const handleOpenSwarmInProject = useCallback(
+    (
+      swarmId: string,
+      projectId: string,
+      nodeKey?: string | null,
+      tab: InspectorTab = 'live',
+    ) => {
+      navSeqRef.current += 1;
+      setActiveProjectId(projectId);
+      setActiveExternalSession(null);
+      setProjectFocusTarget({
+        seq: Date.now(),
+        tab: 'swarms',
+        swarmId,
+        nodeKey: nodeKey ?? null,
+        inspectorTab: tab,
+      });
+      setView('projects');
+    },
+    [],
+  );
+
   const handleToggleUiMode = (nextMode: UiMode) => {
     saveUiMode(nextMode);
     setUiMode(nextMode);
@@ -1039,6 +1229,7 @@ function AppShell({
         setView(approvals.length > 0 ? 'approvals' : 'health');
       } else if (
         view !== 'chat' &&
+        view !== 'swarms' &&
         view !== 'projects' &&
         view !== 'health' &&
         view !== 'approvals' &&
@@ -1148,6 +1339,15 @@ function AppShell({
   // Script crons (role `script`) run every few minutes; they are not agent work.
   const agentTasks = tasks.filter((t) => t.role !== 'script');
   const runningAgentTasks = agentTasks.filter((t) => t.status === 'RUNNING').length;
+  const activeSwarmCount = allSwarms.filter(
+    (s) =>
+      s.status === 'PLANNING' ||
+      s.status === 'AWAITING_PLAN' ||
+      s.status === 'RUNNING' ||
+      s.status === 'PAUSED',
+  ).length;
+  const opsActiveCount = runningAgentTasks + activeSwarmCount;
+  const opsAttentionCount = approvals.length + globalSwarmAttention.length;
   // Ids ever seen DONE / FAILED: monotonic, so a finished task leaving the list
   // window (pushed out by newer ones) never hides another task's completion.
   const settledIds = useRef({ done: new Set<string>(), failed: new Set<string>() });
@@ -1297,11 +1497,16 @@ function AppShell({
     icon: typeof MessageSquare;
     badge?: number;
   }[] = [
-    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    {
+      id: 'swarms',
+      label: t('dockSwarms'),
+      icon: GitFork,
+      badge: activeSwarmCount + globalSwarmAttention.length || undefined,
+    },
     { id: 'projects', label: t('dockProjects'), icon: FolderGit2 },
-    { id: 'health', label: t('dockHealth'), icon: HeartPulse, badge: healthIssuesCount || undefined },
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'activity', label: t('dockActivity'), icon: Activity, badge: approvals.length || undefined },
-    { id: 'pool', label: 'Pool', icon: Cpu },
+    { id: 'health', label: t('dockHealth'), icon: HeartPulse, badge: healthIssuesCount || undefined },
   ];
 
   const lazyFallback = (
@@ -1352,10 +1557,13 @@ function AppShell({
         projects={projects}
         activeProjectId={activeProjectId}
         externalSessions={extSessions}
+        claudeProfiles={claudeProfiles}
         activeExternalSession={activeExternalSession}
         tasks={tasks}
         slots={slots}
         approvalsCount={approvals.length}
+        swarms={allSwarms}
+        swarmAttentionCount={globalSwarmAttention.length}
         sseConnected={sseConnected}
         ringState={ringState}
         mobileOpen={mobileMenuOpen}
@@ -1365,6 +1573,7 @@ function AppShell({
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onSelectThread={handleSelectThread}
         onNewThread={handleNewBlankChat}
+        onQuickNewSwarm={handleQuickNewSwarm}
         onSelectProject={handleSelectProject}
         onSelectExternalSession={handleSelectExternalSession}
         onStartNewExternalSession={handleStartNewExternalSession}
@@ -1430,7 +1639,14 @@ function AppShell({
             <div className={`min-w-0 ${isSimple ? 'hidden md:block' : ''}`}>
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] sm:text-base">
-                  {headerTitle}
+                  <span className="sm:hidden">
+                    {view === 'swarms'
+                      ? t('dockSwarms')
+                      : view === 'projects' && activeProjectId
+                        ? activeProjectId
+                        : headerTitle}
+                  </span>
+                  <span className="hidden sm:inline">{headerTitle}</span>
                 </h1>
               </div>
               {!isSimple && (
@@ -1442,8 +1658,10 @@ function AppShell({
           </div>
 
           <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* The conversation screens have the ring on the message box. */}
-            {view !== 'chat' && view !== 'projects' && <MascotHub size={38} side="below" caption />}
+            {/* The conversation & swarm views carry live agent presence inline. */}
+            {view !== 'chat' && view !== 'projects' && view !== 'swarms' && (
+              <MascotHub size={38} side="below" caption />
+            )}
             {/* Connection and health. On a phone the ring says it, and this shows up only when something is wrong. */}
             <button
               type="button"
@@ -1527,7 +1745,7 @@ function AppShell({
               }
               aria-expanded={limitsOpen}
               title={t('modelLimits')}
-              className="relative inline-flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted transition hover:bg-[var(--lb-surface-hi)]"
+              className="relative hidden h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted transition hover:bg-[var(--lb-surface-hi)] sm:inline-flex"
             >
               <Gauge className="h-4 w-4" />
               {slots.length > 0 && (
@@ -1544,23 +1762,11 @@ function AppShell({
               type="button"
               onClick={() => setPaletteOpen(true)}
               aria-label={t('openPalette')}
-              className="inline-flex h-9 pointer-coarse:h-11 pointer-coarse:min-w-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--lb-border)] px-2.5 font-mono text-2xs lb-text-muted transition hover:bg-[var(--lb-surface-hi)]"
+              className="hidden h-9 pointer-coarse:h-11 pointer-coarse:min-w-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--lb-border)] px-2.5 font-mono text-2xs lb-text-muted transition hover:bg-[var(--lb-surface-hi)] sm:inline-flex"
             >
               <Search className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">⌘K</span>
             </button>
-
-
-            {!isSimple && (
-              <button
-                type="button"
-                onClick={handleNewBlankChat}
-                aria-label={t('newChat')}
-                className="neu-btn-gold flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center md:hidden"
-              >
-                <Plus className="h-4 w-4 stroke-[2.5]" />
-              </button>
-            )}
 
             {!isSimple && (
               <button
@@ -1573,6 +1779,35 @@ function AppShell({
                 <Database className="h-4 w-4" />
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={toggleOpsIsle}
+              aria-label={t('opsToggle')}
+              aria-expanded={opsIsleOpen}
+              aria-controls="ops-isle"
+              title={t('opsToggle')}
+              className={`relative inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--lb-radius-btn)] border px-2.5 font-mono text-2xs transition ${
+                opsIsleOpen
+                  ? 'border-[color:var(--lb-accent)]/45 bg-[color:var(--lb-accent)]/12 lb-text-accent'
+                  : 'border-[var(--lb-border)] lb-text-muted hover:bg-[var(--lb-surface-hi)]'
+              }`}
+            >
+              {opsIsleOpen ? (
+                <PanelRightClose className="h-4 w-4 shrink-0" />
+              ) : (
+                <PanelRightOpen className="h-4 w-4 shrink-0" />
+              )}
+              {opsActiveCount > 0 && (
+                <span className="font-semibold tabular-nums">{opsActiveCount}</span>
+              )}
+              {opsAttentionCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 animate-pulse rounded-full bg-amber-400"
+                />
+              )}
+            </button>
           </div>
         </header>
 
@@ -1693,18 +1928,44 @@ function AppShell({
             />
           )}
 
+          {view === 'swarms' && (
+            <SwarmsHubView
+              projects={projects}
+              selectedSwarmId={hubSwarmId}
+              selectedNodeKey={hubNodeKey}
+              inspectorTab={hubInspectorTab}
+              defaultProjectId={hubProjectId}
+              launchNonce={hubLaunchNonce}
+              onSelectSwarm={(swarmId, projectId) => {
+                navSeqRef.current += 1;
+                setHubSwarmId(swarmId);
+                if (projectId !== undefined) setHubProjectId(projectId);
+                if (swarmId === null) {
+                  setHubNodeKey(null);
+                  setHubInspectorTab('live');
+                }
+              }}
+              onSelectNode={setHubNodeKey}
+              onChangeInspectorTab={setHubInspectorTab}
+              onOpenProject={(pid) => handleSelectProject(pid)}
+            />
+          )}
+
           {view === 'projects' && (
             <ProjectsView
               projects={projects}
               activeProjectId={activeProjectId}
               tasks={tasks}
               externalSessions={extSessions}
+              claudeProfiles={claudeProfiles}
               selectedSession={activeExternalSession}
               draftSource={draftExternalSource}
               liveEventVersion={liveEventVersion}
               uiMode={uiMode}
               listResetTick={projectListResetTick}
+              focusTarget={projectFocusTarget}
               onSelectProject={handleSelectProject}
+              onOpenSwarm={handleOpenSwarmInProject}
               onSelectSession={setActiveExternalSession}
               onChangeDraftSource={setDraftExternalSource}
               onStartProjectChat={(p) => void handleStartProjectChat(p)}
@@ -1754,6 +2015,7 @@ function AppShell({
               onRefresh={() =>
                 void refreshDomains(['slots', 'crons', 'health', 'autonomy', 'telemetry'])
               }
+              onOpenSetup={() => setView('setup')}
             />
           )}
 
@@ -1765,7 +2027,10 @@ function AppShell({
 
           {view === 'setup' && (
             <Suspense fallback={lazyFallback}>
-              <OnboardingView onOpenRemote={() => setView('remote')} />
+              <OnboardingView
+                onOpenRemote={() => setView('remote')}
+                onAccountsChanged={() => void refreshDomains(['slots', 'projects'])}
+              />
             </Suspense>
           )}
 
@@ -1915,6 +2180,42 @@ function AppShell({
         )}
       </div>
 
+      {/* Live Operations & Agents Isle (docked on xl:, drawer < xl) */}
+      <OperationsIsle
+        open={opsIsleOpen}
+        approvals={approvals}
+        tasks={tasks}
+        crons={crons}
+        slots={slots}
+        threads={threads}
+        onClose={() => setOpsIsle(false)}
+        onRefresh={() => void refreshDomains(['approvals', 'tasks', 'crons', 'swarms'])}
+        onOpenSwarm={(swarmId, projectId, nodeKey, inspectorTab) => {
+          handleOpenSwarmInHub(swarmId, projectId, nodeKey, inspectorTab);
+          closeOpsIfNarrow();
+        }}
+        onQuickNewSwarm={() => {
+          handleQuickNewSwarm();
+          closeOpsIfNarrow();
+        }}
+        onOpenThread={(tid) => {
+          handleSelectThread(tid);
+          closeOpsIfNarrow();
+        }}
+        onOpenSession={(projectId, source, sessionId) => {
+          handleSelectExternalSession(projectId, source, sessionId);
+          closeOpsIfNarrow();
+        }}
+        onOpenProject={(pid) => {
+          handleSelectProject(pid);
+          closeOpsIfNarrow();
+        }}
+        onOpenPool={() => {
+          handleSelectView(isSimple ? 'health' : 'pool');
+          closeOpsIfNarrow();
+        }}
+      />
+
       {/* Companion Behavioral Learnings Sheet */}
       <LearningsSheet
         open={learningsOpen}
@@ -1949,6 +2250,7 @@ function AppShell({
         onSelectProject={(pid) => handleSelectProject(pid)}
         onSelectExternalSession={handleSelectExternalSession}
         onOpenMemory={() => setMemoryOpen(true)}
+        onToggleOpsIsle={toggleOpsIsle}
         onOpenLearnings={() => setLearningsOpen(true)}
         onPulseNow={signalsConfigured ? () => void handlePulseNow() : undefined}
         showIdeas={showIdeas}

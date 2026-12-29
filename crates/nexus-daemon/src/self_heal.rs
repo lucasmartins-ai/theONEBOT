@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use nexus_ledger::CronJob;
 use nexus_orchestrator::CronRunReport;
-use nexus_protocol::{lang::pick, tr};
 use nexus_protocol::CircuitState;
+use nexus_protocol::{lang::pick, tr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -42,6 +42,9 @@ const WA_RESTART_COOLDOWN_SECS: i64 = 300;
 const WA_RESTART_WINDOW_SECS: i64 = 1800;
 const WA_MAX_RESTARTS_PER_WINDOW: usize = 3;
 const WATCHDOG_FRESH_SECS: i64 = 180;
+const WORKTREE_GC_INTERVAL_SECS: i64 = 6 * 3600;
+const WORKTREE_GC_RETENTION_SECS: i64 = 24 * 3600;
+const WORKTREE_GC_MAX_PER_SWEEP: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +75,7 @@ struct PendingRetry {
 struct SelfHealInner {
     last_tick_at: i64,
     last_sweep_at: i64,
+    last_worktree_gc_at: i64,
     wa_disconnected_since: Option<i64>,
     wa_restarts: Vec<i64>,
     pending_retries: HashMap<String, PendingRetry>,
@@ -109,6 +113,7 @@ impl SelfHealHub {
             inner: Arc::new(Mutex::new(SelfHealInner {
                 last_tick_at: now,
                 last_sweep_at: 0,
+                last_worktree_gc_at: 0,
                 wa_disconnected_since: None,
                 wa_restarts: Vec::new(),
                 pending_retries: HashMap::new(),
@@ -179,8 +184,7 @@ impl SelfHealHub {
             // Never auto-retry a failure that came from an auto-retry itself.
             if g.active_retry_ids.remove(&rep.cron_id)
                 || g.pending_retries.contains_key(&rep.cron_id)
-                || g
-                    .last_retry_at
+                || g.last_retry_at
                     .get(&rep.cron_id)
                     .is_some_and(|last| now.saturating_sub(*last) < AUTO_RETRY_COOLDOWN_SECS)
             {
@@ -369,7 +373,11 @@ impl SelfHealHub {
                             kind: "cron_auto_retry".into(),
                             target: retry.name.clone(),
                             outcome: "failed".into(),
-                            message: tr!("Error running `{}` again: {e}", "Erro ao reexecutar `{}`: {e}", retry.name),
+                            message: tr!(
+                                "Error running `{}` again: {e}",
+                                "Erro ao reexecutar `{}`: {e}",
+                                retry.name
+                            ),
                         });
                     }
                 }
@@ -459,8 +467,161 @@ impl SelfHealHub {
             }
         }
 
+        // Garbage-collect terminal task worktrees (DONE/FAILED/CANCELLED older than 24h)
+        // so `runtime/worktrees/tsk_*` never leaks gigabytes on disk.
+        let run_gc = is_manual
+            || self
+                .inner
+                .lock()
+                .map(|g| now.saturating_sub(g.last_worktree_gc_at) >= WORKTREE_GC_INTERVAL_SECS)
+                .unwrap_or(false);
+        if run_gc {
+            if let Ok(mut g) = self.inner.lock() {
+                g.last_worktree_gc_at = now;
+            }
+            for ev in self.gc_terminal_worktrees(state, source, now).await {
+                self.append_event(ev.clone());
+                actions.push(ev);
+            }
+        }
+
         self.write_heartbeat(state, now).await;
         actions
+    }
+
+    async fn gc_terminal_worktrees(
+        &self,
+        state: &DaemonState,
+        source: &str,
+        now: i64,
+    ) -> Vec<HealEvent> {
+        let Some(runtime_dir) = self.health_dir.parent() else {
+            return Vec::new();
+        };
+        let wt_root = runtime_dir.join("worktrees");
+        let Ok(entries) = fs::read_dir(&wt_root) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        let mut pruned = 0usize;
+        for entry in entries.flatten() {
+            if pruned >= WORKTREE_GC_MAX_PER_SWEEP {
+                break;
+            }
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.starts_with("tsk_") {
+                continue;
+            }
+            let Ok(Some(task)) = state.ledger.get_task(name).await else {
+                continue;
+            };
+            let is_terminal = matches!(
+                task.status,
+                nexus_protocol::TaskStatus::Done
+                    | nexus_protocol::TaskStatus::Failed
+                    | nexus_protocol::TaskStatus::Cancelled
+            );
+            if !is_terminal || now.saturating_sub(task.updated_at) < WORKTREE_GC_RETENTION_SECS {
+                continue;
+            }
+            let Some(repo_root) = Self::parent_repo_of_worktree(&path) else {
+                continue;
+            };
+            // Zero-data-loss guard: never remove a worktree with uncommitted edits OR unmerged commits.
+            let dirty_out = tokio::process::Command::new("git")
+                .args(["-C", &path.to_string_lossy(), "status", "--porcelain"])
+                .output()
+                .await
+                .ok();
+            let is_dirty = match dirty_out {
+                Some(ref o) if o.status.success() => {
+                    !String::from_utf8_lossy(&o.stdout).trim().is_empty()
+                }
+                _ => true,
+            };
+            if is_dirty {
+                continue;
+            }
+            let head_sha = tokio::process::Command::new("git")
+                .args(["-C", &path.to_string_lossy(), "rev-parse", "HEAD"])
+                .output()
+                .await
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .unwrap_or_default();
+            if head_sha.is_empty() {
+                continue;
+            }
+            let mut is_merged = false;
+            for target_ref in ["HEAD", "origin/main", "main"] {
+                let anc = tokio::process::Command::new("git")
+                    .args([
+                        "-C",
+                        &repo_root.to_string_lossy(),
+                        "merge-base",
+                        "--is-ancestor",
+                        &head_sha,
+                        target_ref,
+                    ])
+                    .status()
+                    .await;
+                if anc.is_ok_and(|s| s.success()) {
+                    is_merged = true;
+                    break;
+                }
+            }
+            if !is_merged {
+                continue;
+            }
+            let rm_res = tokio::process::Command::new("git")
+                .args([
+                    "-C",
+                    &repo_root.to_string_lossy(),
+                    "worktree",
+                    "remove",
+                    &path.to_string_lossy(),
+                ])
+                .output()
+                .await;
+            if rm_res.is_ok_and(|o| o.status.success()) {
+                let _ = tokio::process::Command::new("git")
+                    .args(["-C", &repo_root.to_string_lossy(), "worktree", "prune"])
+                    .output()
+                    .await;
+                pruned += 1;
+                events.push(HealEvent {
+                    ts: now,
+                    source: source.to_owned(),
+                    kind: "worktree_gc".into(),
+                    target: name.to_owned(),
+                    outcome: "healed".into(),
+                    message: tr!(
+                        "Removed orphaned worktree `{name}` from finished task.",
+                        "Worktree órfão `{name}` de tarefa finalizada removido automaticamente."
+                    ),
+                });
+            }
+        }
+        events
+    }
+
+    fn parent_repo_of_worktree(wt_path: &Path) -> Option<PathBuf> {
+        let raw = fs::read_to_string(wt_path.join(".git")).ok()?;
+        let gitdir = raw.trim().strip_prefix("gitdir:")?.trim();
+        let gitdir_path = Path::new(gitdir);
+        let worktrees_dir = gitdir_path.parent()?;
+        if worktrees_dir.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
+            return None;
+        }
+        let dot_git = worktrees_dir.parent()?;
+        dot_git.parent().map(Path::to_path_buf)
     }
 
     fn take_due_retries(
@@ -900,8 +1061,8 @@ impl SelfHealHub {
             0
         };
         let watchdog_last_seen = self.watchdog_last_seen();
-        let watchdog_active = watchdog_last_seen
-            .is_some_and(|ts| now.saturating_sub(ts) <= WATCHDOG_FRESH_SECS);
+        let watchdog_active =
+            watchdog_last_seen.is_some_and(|ts| now.saturating_sub(ts) <= WATCHDOG_FRESH_SECS);
         let last_sweep_at = self.inner.lock().map(|g| g.last_sweep_at).unwrap_or(0);
         let recent_heals = self.read_recent_events(20);
 
@@ -1104,8 +1265,16 @@ pub fn humanize_cron_issue(
 
     if status == "INTERRUPTED" {
         return (
-            pick("Routine interrupted by a restart or a hang, and already released.", "Rotina interrompida durante reinício ou travamento e já destravada.").into(),
-            pick("It runs again at the next scheduled time, or tap Run now.", "Roda de novo no próximo horário ou toque em Rodar agora.").into(),
+            pick(
+                "Routine interrupted by a restart or a hang, and already released.",
+                "Rotina interrompida durante reinício ou travamento e já destravada.",
+            )
+            .into(),
+            pick(
+                "It runs again at the next scheduled time, or tap Run now.",
+                "Roda de novo no próximo horário ou toque em Rodar agora.",
+            )
+            .into(),
         );
     }
 
@@ -1121,17 +1290,32 @@ pub fn humanize_cron_issue(
             );
         }
         return (
-            pick("A session or credential expired in this routine.", "Sessão ou credencial expirou nesta rotina.").into(),
-            pick("Sign in again or renew the token of this service to get back to normal.", "Refazer login ou renovar o token deste serviço para voltar ao normal.").into(),
+            pick(
+                "A session or credential expired in this routine.",
+                "Sessão ou credencial expirou nesta rotina.",
+            )
+            .into(),
+            pick(
+                "Sign in again or renew the token of this service to get back to normal.",
+                "Refazer login ou renovar o token deste serviço para voltar ao normal.",
+            )
+            .into(),
         );
     }
 
     if failure_kind == FailureKind::Transient {
         return (
-            pick("Temporary problem: network, timeout or busy database.", "Oscilação temporária de rede, tempo limite ou banco ocupado.").into(),
+            pick(
+                "Temporary problem: network, timeout or busy database.",
+                "Oscilação temporária de rede, tempo limite ou banco ocupado.",
+            )
+            .into(),
             if !is_safe_auto_retry_cron(name) {
-                pick("No automatic resend, for safety; tap Try again if you need it.", "Sem reenvio automático por segurança; toque em Tentar novamente se precisar.")
-                    .into()
+                pick(
+                    "No automatic resend, for safety; tap Try again if you need it.",
+                    "Sem reenvio automático por segurança; toque em Tentar novamente se precisar.",
+                )
+                .into()
             } else {
                 pick("theONEBOT tries to recover on its own; you can also tap Try again.", "O theONEBOT tenta recuperar automaticamente; você também pode tocar em Tentar novamente.")
                     .into()
@@ -1141,8 +1325,16 @@ pub fn humanize_cron_issue(
 
     if lower.contains("youtube") || lower.contains("video") || lower.contains(".mp4") {
         return (
-            pick("Failed to publish or process a video in this routine.", "Falha ao publicar ou processar um vídeo nesta rotina.").into(),
-            pick("Check the details below and try running it again.", "Verifique os detalhes abaixo e tente rodar novamente.").into(),
+            pick(
+                "Failed to publish or process a video in this routine.",
+                "Falha ao publicar ou processar um vídeo nesta rotina.",
+            )
+            .into(),
+            pick(
+                "Check the details below and try running it again.",
+                "Verifique os detalhes abaixo e tente rodar novamente.",
+            )
+            .into(),
         );
     }
 
@@ -1155,13 +1347,25 @@ pub fn humanize_cron_issue(
     let clipped: String = one_line.chars().take(120).collect();
     if clipped.is_empty() {
         (
-            pick("The routine ended with an error on its last run.", "A rotina terminou com erro na última execução.").into(),
-            pick("Tap Try again or ask for help in Chat.", "Toque em Tentar novamente ou peça ajuda no Chat.").into(),
+            pick(
+                "The routine ended with an error on its last run.",
+                "A rotina terminou com erro na última execução.",
+            )
+            .into(),
+            pick(
+                "Tap Try again or ask for help in Chat.",
+                "Toque em Tentar novamente ou peça ajuda no Chat.",
+            )
+            .into(),
         )
     } else {
         (
             clipped,
-            pick("Tap Try again or open the technical details.", "Toque em Tentar novamente ou abra os detalhes técnicos.").into(),
+            pick(
+                "Tap Try again or open the technical details.",
+                "Toque em Tentar novamente ou abra os detalhes técnicos.",
+            )
+            .into(),
         )
     }
 }
@@ -1303,7 +1507,12 @@ mod tests {
         assert!(!hub.on_cron_report(&rep_unknown, now));
 
         // Read-only cron with auth error must NOT schedule auto-retry.
-        let rep_auth = sample_rep("c_auth", "instagram-token-watch", false, "code 190 token invalido");
+        let rep_auth = sample_rep(
+            "c_auth",
+            "instagram-token-watch",
+            false,
+            "code 190 token invalido",
+        );
         assert!(!hub.on_cron_report(&rep_auth, now));
 
         // Allowlisted read-only cron with transient error schedules exactly 1 retry.

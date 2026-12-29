@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::DateTime;
-use nexus_protocol::{lang::pick, os, tr};
 use nexus_protocol::{ProjectSpec, ProjectsConfig};
+use nexus_protocol::{lang::pick, os, tr};
 use nexus_security::DlpRedactor;
 use serde::Serialize;
 use serde_json::Value;
@@ -22,7 +22,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as Async
 use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 
-const INDEX_CACHE_TTL: Duration = Duration::from_secs(8);
+const INDEX_CACHE_TTL: Duration = Duration::from_secs(30);
+const INDEX_STALE_MAX_AGE: Duration = Duration::from_secs(120);
 const CLAUDE_DEFAULT_DIR: &str = ".claude";
 const MAX_CLAUDE_PROJECT_DIRS: usize = 120;
 const MAX_CLAUDE_FILES_PER_DIR: usize = 40;
@@ -73,7 +74,9 @@ pub(crate) fn strip_url_userinfo(s: &str) -> String {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let auth_end = tail
-            .find(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace() || c == '\'' || c == '"')
+            .find(|c: char| {
+                c == '/' || c == '?' || c == '#' || c.is_whitespace() || c == '\'' || c == '"'
+            })
             .unwrap_or(tail.len());
         let authority = &tail[..auth_end];
         match authority.rfind('@') {
@@ -108,7 +111,9 @@ pub(crate) fn tool_target(input: &Value) -> Option<String> {
                 // ["bash", "-lc", "cargo test", ...]: the script is the item right after the flag.
                 let is_shell = argv.first().is_some_and(|b| {
                     matches!(b.rsplit('/').next(), Some("bash" | "sh" | "zsh" | "fish"))
-                }) && argv.get(1).is_some_and(|f| f.starts_with('-') && f.contains('c'));
+                }) && argv
+                    .get(1)
+                    .is_some_and(|f| f.starts_with('-') && f.contains('c'));
                 if is_shell {
                     argv.get(2).map(|s| (*s).to_owned())
                 } else if argv.is_empty() {
@@ -132,8 +137,16 @@ pub(crate) fn tool_target(input: &Value) -> Option<String> {
             return Some(bound(name.trim()));
         }
     }
-    if let Some(c) = input.get("command").or_else(|| input.get("cmd")).and_then(as_text) {
-        let first = c.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if let Some(c) = input
+        .get("command")
+        .or_else(|| input.get("cmd"))
+        .and_then(as_text)
+    {
+        let first = c
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
         if !first.is_empty() {
             return Some(bound(first));
         }
@@ -146,7 +159,11 @@ pub(crate) fn tool_target(input: &Value) -> Option<String> {
         }
     }
     // Codex file_change items: {"changes": [{"path": ...}, ...]}
-    if let Some(first) = input.get("changes").and_then(Value::as_array).and_then(|a| a.first()) {
+    if let Some(first) = input
+        .get("changes")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
         return tool_target(first);
     }
     None
@@ -221,6 +238,12 @@ pub struct DiscoveredProject {
     pub sources: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ClaudeProfileInfo {
+    pub id: String,
+    pub dir_name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ExternalSession {
     pub source: String,
@@ -233,6 +256,8 @@ pub struct ExternalSession {
     pub size_bytes: u64,
     pub message_count: Option<usize>,
     pub resumable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,6 +323,7 @@ impl From<&str> for ExternalTurnFailure {
 pub struct WorkspaceIndex {
     pub projects: Vec<DiscoveredProject>,
     pub sessions: Vec<ExternalSession>,
+    pub claude_profiles: Vec<ClaudeProfileInfo>,
     /// Internal lookup map `(source, session_id)` -> file path (for Claude/Codex fast reads).
     session_files: HashMap<(String, String), PathBuf>,
     /// Internal lookup `project_id` -> `DiscoveredProject`.
@@ -344,7 +370,15 @@ struct CachedIndex {
 static INDEX_CACHE: OnceLock<Mutex<Option<CachedIndex>>> = OnceLock::new();
 static INDEX_REBUILD_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 static INDEX_GENERATION: AtomicU64 = AtomicU64::new(1);
+static INDEX_REFRESHING: AtomicBool = AtomicBool::new(false);
 static EXTERNAL_TURN_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+struct RefreshFlagGuard;
+impl Drop for RefreshFlagGuard {
+    fn drop(&mut self) {
+        INDEX_REFRESHING.store(false, Ordering::Release);
+    }
+}
 
 fn index_cache() -> &'static Mutex<Option<CachedIndex>> {
     INDEX_CACHE.get_or_init(|| Mutex::new(None))
@@ -365,9 +399,11 @@ pub fn try_acquire_external_turn_permit() -> Option<OwnedSemaphorePermit> {
 }
 
 pub fn invalidate_workspace_cache() {
-    INDEX_GENERATION.fetch_add(1, Ordering::AcqRel);
     if let Ok(mut guard) = index_cache().lock() {
+        INDEX_GENERATION.fetch_add(1, Ordering::AcqRel);
         *guard = None;
+    } else {
+        INDEX_GENERATION.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -588,41 +624,150 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Folder of a second Claude profile in the home directory, from
-/// `NEXUS_CLAUDE_PROFILE_DIR` (for example `.claude-work`). Unset by default. When it is
-/// set and exists, new sessions run on that account.
-pub(crate) fn claude_extra_dir() -> Option<&'static str> {
-    static DIR: OnceLock<Option<String>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        if cfg!(test) {
-            return Some(".claude-work".to_owned());
+const CLAUDE_DEFAULT_PROFILE: &str = "dev";
+
+fn claude_profile_id(dir_name: &str) -> String {
+    if dir_name == CLAUDE_DEFAULT_DIR {
+        CLAUDE_DEFAULT_PROFILE.to_owned()
+    } else if let Some(suffix) = dir_name.strip_prefix(".claude-") {
+        suffix.to_owned()
+    } else {
+        dir_name.trim_start_matches('.').to_owned()
+    }
+}
+
+/// Discovers extra `.claude-*` profile folders inside `home` (never symlinks).
+/// Uses `NEXUS_CLAUDE_PROFILE_DIR` (comma-separated) when set outside tests;
+/// otherwise discovers any non-symlink `.claude-*` folder holding `projects/`,
+/// `settings.json`, or `.claude.json` in sorted order.
+fn claude_extra_dirs_in(home: &Path) -> Vec<String> {
+    if !cfg!(test)
+        && let Ok(raw) = std::env::var("NEXUS_CLAUDE_PROFILE_DIR")
+        && !raw.trim().is_empty()
+    {
+        let mut out = Vec::new();
+        for part in raw.split(',') {
+            match parse_claude_extra_dir(part) {
+                Some(name) if name != ".claude-dev" && !out.contains(&name) => out.push(name),
+                None if !part.trim().is_empty() => {
+                    tracing::warn!(
+                        "NEXUS_CLAUDE_PROFILE_DIR entry ignored: must name a `.claude-*` folder in home"
+                    );
+                }
+                _ => {}
+            }
         }
-        let raw = std::env::var("NEXUS_CLAUDE_PROFILE_DIR").ok()?;
-        let name = parse_claude_extra_dir(&raw);
-        if name.is_none() && !raw.trim().is_empty() {
-            tracing::warn!("NEXUS_CLAUDE_PROFILE_DIR ignored: it must name a `.claude-*` folder in the home directory");
+        return out;
+    }
+
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(home) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(md) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if md.file_type().is_symlink() || !md.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().and_then(parse_claude_extra_dir) else {
+                continue;
+            };
+            if name == ".claude-dev" {
+                continue;
+            }
+            let has_profile_marker = mtime_secs_nofollow(&p.join("projects"))
+                .is_some_and(|(_, _, is_dir, _)| is_dir)
+                || mtime_secs_nofollow(&p.join("settings.json"))
+                    .is_some_and(|(_, _, _, is_file)| is_file)
+                || mtime_secs_nofollow(&p.join(".claude.json"))
+                    .is_some_and(|(_, _, _, is_file)| is_file);
+            if has_profile_marker && !out.contains(&name) {
+                out.push(name);
+            }
         }
-        name
-    })
-    .as_deref()
+    }
+    out.sort();
+    out
 }
 
 /// Accepts `.claude-work` or `~/.claude-work`: one folder, directly in the home directory.
 /// The `.claude-` prefix keeps it inside what the shell policy already blocks.
 fn parse_claude_extra_dir(raw: &str) -> Option<String> {
     let name = raw.trim();
-    let name = name.strip_prefix("~/").unwrap_or(name).trim_end_matches('/');
+    let name = name
+        .strip_prefix("~/")
+        .unwrap_or(name)
+        .trim_end_matches('/');
     let suffix = name.strip_prefix(".claude-")?;
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
     (!suffix.is_empty() && suffix.bytes().all(plain)).then(|| name.to_owned())
 }
 
-/// Local Claude profiles, the one new sessions prefer first.
-fn claude_config_dirs() -> impl Iterator<Item = &'static str> {
-    claude_extra_dir().into_iter().chain([CLAUDE_DEFAULT_DIR])
+fn normalize_claude_profile(raw: &str) -> Result<String, String> {
+    let s = raw.trim();
+    let s = s.strip_prefix("~/").unwrap_or(s).trim_end_matches('/');
+    if s.eq_ignore_ascii_case(CLAUDE_DEFAULT_PROFILE) || s == CLAUDE_DEFAULT_DIR {
+        return Ok(CLAUDE_DEFAULT_PROFILE.to_owned());
+    }
+    let dir_name = if s.starts_with(".claude-") {
+        s.to_owned()
+    } else {
+        format!(".claude-{s}")
+    };
+    if dir_name.eq_ignore_ascii_case(".claude-dev") {
+        return Err("`.claude-dev` is reserved; use `dev` for ~/.claude".to_owned());
+    }
+    parse_claude_extra_dir(&dir_name)
+        .map(|d| claude_profile_id(&d))
+        .ok_or_else(|| {
+            format!(
+                "invalid Claude profile `{}` (expected `dev` or alphanumeric suffix like `pm`)",
+                s.chars().take(32).collect::<String>()
+            )
+        })
 }
 
-fn normalize_project_path(raw: &str, home: &Path) -> Option<String> {
+/// Local Claude profiles inside `home`, preferred order first.
+fn claude_config_dirs_in(home: &Path) -> Vec<String> {
+    let mut dirs = claude_extra_dirs_in(home);
+    dirs.push(CLAUDE_DEFAULT_DIR.to_owned());
+    dirs
+}
+
+/// Returns all discovered Claude profiles inside `home` (`dev` plus any `.claude-*`).
+pub fn discover_claude_profiles(home: &Path) -> Vec<ClaudeProfileInfo> {
+    let mut out = Vec::new();
+    if claude_config_dir(home, CLAUDE_DEFAULT_DIR).is_some() {
+        out.push(ClaudeProfileInfo {
+            id: CLAUDE_DEFAULT_PROFILE.to_owned(),
+            dir_name: format!("~/{CLAUDE_DEFAULT_DIR}"),
+        });
+    }
+    for dir_name in claude_extra_dirs_in(home) {
+        if claude_config_dir(home, &dir_name).is_some() {
+            out.push(ClaudeProfileInfo {
+                id: claude_profile_id(&dir_name),
+                dir_name: format!("~/{dir_name}"),
+            });
+        }
+    }
+    out
+}
+
+/// Returns discovered Claude profiles for the current user's `$HOME`.
+pub fn discover_claude_profiles_default() -> Vec<ClaudeProfileInfo> {
+    let Some(home) = home_dir() else {
+        return Vec::new();
+    };
+    discover_claude_profiles(&home)
+}
+
+fn normalize_project_path_with(
+    raw: &str,
+    canon_home: &Path,
+    extra_worktree_markers: &[String],
+) -> Option<String> {
     let mut s = os::slashed(raw.trim()).into_owned();
     if s.is_empty() {
         return None;
@@ -646,10 +791,10 @@ fn normalize_project_path(raw: &str, home: &Path) -> Option<String> {
             s = parent.to_owned();
         }
     }
-    if let Some(dir) = claude_extra_dir()
-        && let Some((parent, _)) = s.split_once(&format!("/{dir}/worktrees/"))
-    {
-        s = parent.to_owned();
+    for marker in extra_worktree_markers {
+        if let Some((parent, _)) = s.split_once(marker.as_str()) {
+            s = parent.to_owned();
+        }
     }
     if s.contains("/Library/Application Support/")
         || s.contains("/.Trash/")
@@ -675,11 +820,51 @@ fn normalize_project_path(raw: &str, home: &Path) -> Option<String> {
     {
         return None;
     }
-    let canon_home = os::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    if canon == canon_home || !canon.starts_with(&canon_home) {
+    if canon == canon_home || !canon.starts_with(canon_home) {
         return None;
     }
     Some(canon_str.into_owned())
+}
+
+fn normalize_project_path(raw: &str, home: &Path) -> Option<String> {
+    let canon_home = os::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let markers: Vec<String> = claude_extra_dirs_in(home)
+        .into_iter()
+        .map(|dir| format!("/{dir}/worktrees/"))
+        .collect();
+    normalize_project_path_with(raw, &canon_home, &markers)
+}
+
+/// Caches home/worktree discovery and canonicalization across a single scan batch
+/// so thousands of session rows only pay filesystem cost once per unique path.
+struct PathNormalizer {
+    canon_home: PathBuf,
+    extra_worktree_markers: Vec<String>,
+    cache: HashMap<String, Option<String>>,
+}
+
+impl PathNormalizer {
+    fn new(home: &Path) -> Self {
+        let canon_home = os::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        let extra_worktree_markers = claude_extra_dirs_in(home)
+            .into_iter()
+            .map(|dir| format!("/{dir}/worktrees/"))
+            .collect();
+        Self {
+            canon_home,
+            extra_worktree_markers,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn normalize(&mut self, raw: &str) -> Option<String> {
+        if let Some(cached) = self.cache.get(raw) {
+            return cached.clone();
+        }
+        let res = normalize_project_path_with(raw, &self.canon_home, &self.extra_worktree_markers);
+        self.cache.insert(raw.to_owned(), res.clone());
+        res
+    }
 }
 
 fn slugify_name(raw: &str) -> String {
@@ -913,6 +1098,7 @@ struct RawExternalSession {
     message_count: Option<usize>,
     file_path: Option<PathBuf>,
     resumable: bool,
+    profile: Option<String>,
 }
 
 /// Minimum age of a stored Claude reading before the quota panel probes again.
@@ -925,28 +1111,37 @@ pub async fn probe_claude_quotas() -> Vec<String> {
     use nexus_harness::quota_probe;
     static LAST_RUN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     {
-        let Ok(mut last) = LAST_RUN.lock() else { return Vec::new() };
+        let Ok(mut last) = LAST_RUN.lock() else {
+            return Vec::new();
+        };
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
             return Vec::new();
         }
         *last = Some(Instant::now());
     }
-    let Some(home) = home_dir() else { return Vec::new() };
-    let binary = find_in_path("claude", &["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"])
-        .unwrap_or_else(|| "claude".to_owned());
+    let Some(home) = home_dir() else {
+        return Vec::new();
+    };
+    let binary = find_in_path(
+        "claude",
+        &["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+    )
+    .unwrap_or_else(|| "claude".to_owned());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let cwd = std::env::temp_dir();
     let mut jobs = Vec::new();
-    for dir_name in claude_config_dirs() {
+    for dir_name in claude_config_dirs_in(&home) {
         // A probe spends a request, so the default account (`~/.claude`) is measured
         // only by the turns theONEBOT really runs on it.
         if dir_name == CLAUDE_DEFAULT_DIR {
             continue;
         }
-        let Some(cfg) = claude_config_dir(&home, dir_name) else { continue };
+        let Some(cfg) = claude_config_dir(&home, &dir_name) else {
+            continue;
+        };
         // `~/.claude` is the CLI default profile: run it without CLAUDE_CONFIG_DIR.
         let profile = (dir_name != CLAUDE_DEFAULT_DIR).then_some(cfg);
         let account = quota_probe::claude_account_key(profile.as_deref());
@@ -960,8 +1155,13 @@ pub async fn probe_claude_quotas() -> Vec<String> {
         {
             static ATTEMPTS: std::sync::Mutex<BTreeMap<String, i64>> =
                 std::sync::Mutex::new(BTreeMap::new());
-            let Ok(mut att) = ATTEMPTS.lock() else { continue };
-            if att.get(&account).is_some_and(|t| now - t < CLAUDE_QUOTA_PROBE_MAX_AGE_SECS) {
+            let Ok(mut att) = ATTEMPTS.lock() else {
+                continue;
+            };
+            if att
+                .get(&account)
+                .is_some_and(|t| now - t < CLAUDE_QUOTA_PROBE_MAX_AGE_SECS)
+            {
                 continue;
             }
             att.insert(account.clone(), now);
@@ -969,7 +1169,8 @@ pub async fn probe_claude_quotas() -> Vec<String> {
         let binary = binary.clone();
         let cwd = cwd.clone();
         jobs.push(tokio::spawn(async move {
-            let windows = quota_probe::probe_claude_profile(&binary, profile.as_deref(), &cwd).await;
+            let windows =
+                quota_probe::probe_claude_profile(&binary, profile.as_deref(), &cwd).await;
             let ok = !windows.is_empty();
             quota_probe::record_claude_windows(&account, windows);
             ok.then_some(account)
@@ -982,6 +1183,42 @@ pub async fn probe_claude_quotas() -> Vec<String> {
         }
     }
     measured
+}
+
+/// Minimum age of the stored `agy usage` reading before the panel re-reads it.
+const AGY_QUOTA_PROBE_MAX_AGE_SECS: i64 = 5 * 60;
+
+/// Re-reads Antigravity usage (`agy usage --json`, spends no quota) when the
+/// stored reading is older than 5 minutes; attempts are spaced the same way so
+/// a logged-out CLI is not re-run on every panel open. Returns `true` only
+/// when the CLI answered now, which also proves the Antigravity login works.
+pub async fn probe_agy_quota() -> bool {
+    use nexus_harness::quota_probe;
+    static LAST_ATTEMPT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if quota_probe::agy_last_observed().is_some_and(|t| now - t < AGY_QUOTA_PROBE_MAX_AGE_SECS) {
+        return false;
+    }
+    {
+        let Ok(mut last) = LAST_ATTEMPT.lock() else {
+            return false;
+        };
+        if last
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(AGY_QUOTA_PROBE_MAX_AGE_SECS as u64))
+        {
+            return false;
+        }
+        *last = Some(Instant::now());
+    }
+    let binary = find_in_path(
+        "agy",
+        &["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"],
+    )
+    .unwrap_or_else(|| "agy".to_owned());
+    quota_probe::probe_agy_usage(&binary, &std::env::temp_dir()).await
 }
 
 fn claude_config_dir(home: &Path, dir_name: &str) -> Option<PathBuf> {
@@ -999,8 +1236,8 @@ fn claude_config_dir(home: &Path, dir_name: &str) -> Option<PathBuf> {
 
 fn claude_projects_roots(home: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut roots = Vec::new();
-    for dir_name in claude_config_dirs() {
-        let Some(canon_cfg) = claude_config_dir(home, dir_name) else {
+    for dir_name in claude_config_dirs_in(home) {
+        let Some(canon_cfg) = claude_config_dir(home, &dir_name) else {
             continue;
         };
         let projects_dir = canon_cfg.join("projects");
@@ -1022,8 +1259,13 @@ fn scan_claude_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String
     let mut out: Vec<RawExternalSession> = Vec::new();
     let mut seen_count_sids: HashMap<String, (String, i64, u128)> = HashMap::new();
     let mut seen_out: HashMap<String, (usize, u128)> = HashMap::new();
+    let mut normalizer = PathNormalizer::new(home);
 
-    for (_, root) in claude_projects_roots(home) {
+    for (cfg_dir, root) in claude_projects_roots(home) {
+        let profile_id = cfg_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(claude_profile_id);
         let Ok(rd) = std::fs::read_dir(&root) else {
             continue;
         };
@@ -1073,7 +1315,7 @@ fn scan_claude_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String
                 if dir_repo_path.is_none()
                     && let Some(c) = cwd.as_deref()
                 {
-                    dir_repo_path = normalize_project_path(c, home);
+                    dir_repo_path = normalizer.normalize(c);
                 }
                 sampled_headers.push(title);
                 if dir_repo_path.is_some() && sampled_headers.len() >= MAX_CLAUDE_FILES_PER_DIR {
@@ -1104,8 +1346,13 @@ fn scan_claude_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String
                 .take(MAX_CLAUDE_FILES_PER_DIR)
                 .zip(sampled_headers)
             {
-                let title = title_opt
-                    .unwrap_or_else(|| tr!("Claude session · {}", "Sessão Claude · {}", &sid[..sid.len().min(8)]));
+                let title = title_opt.unwrap_or_else(|| {
+                    tr!(
+                        "Claude session · {}",
+                        "Sessão Claude · {}",
+                        &sid[..sid.len().min(8)]
+                    )
+                });
                 let raw = RawExternalSession {
                     source: "claude-code",
                     session_id: sid.clone(),
@@ -1116,6 +1363,7 @@ fn scan_claude_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String
                     message_count: None,
                     file_path: Some(path),
                     resumable: true,
+                    profile: profile_id.clone(),
                 };
                 if let Some((idx, prev_ns)) = seen_out.get_mut(&sid) {
                     if mt_ns > *prev_ns {
@@ -1145,11 +1393,9 @@ fn scan_claude_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String
 async fn scan_codex_sessions(
     home: &Path,
 ) -> (Vec<RawExternalSession>, HashMap<String, (usize, i64)>, bool) {
-    let mut out = Vec::new();
-    let mut counts: HashMap<String, (usize, i64)> = HashMap::new();
     let db_path = home.join(".codex/state_5.sqlite");
     if !db_path.is_file() {
-        return (out, counts, true);
+        return (Vec::new(), HashMap::new(), true);
     }
 
     let opts = SqliteConnectOptions::new()
@@ -1161,12 +1407,12 @@ async fn scan_codex_sessions(
         .connect_with(opts)
         .await
     else {
-        return (out, counts, false);
+        return (Vec::new(), HashMap::new(), false);
     };
 
     let mut ok = true;
     // Total counts per cwd (non-archived, non-subagent).
-    match sqlx::query(
+    let raw_counts: Vec<(String, i64, i64)> = match sqlx::query(
         r#"
         SELECT cwd, COUNT(*) AS cnt, MAX(updated_at) AS max_ts
         FROM threads
@@ -1179,25 +1425,24 @@ async fn scan_codex_sessions(
     .fetch_all(&pool)
     .await
     {
-        Ok(rows) => {
-            for row in rows {
-                let cwd: String = row.try_get("cwd").unwrap_or_default();
-                let cnt: i64 = row.try_get("cnt").unwrap_or(0);
-                let max_ts: i64 = row.try_get("max_ts").unwrap_or(0);
-                if let Some(repo_path) = normalize_project_path(&cwd, home) {
-                    let entry = counts.entry(repo_path).or_insert((0, 0));
-                    entry.0 += cnt.max(0) as usize;
-                    if max_ts > entry.1 {
-                        entry.1 = max_ts;
-                    }
-                }
-            }
+        Ok(rows) => rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.try_get("cwd").unwrap_or_default(),
+                    row.try_get("cnt").unwrap_or(0),
+                    row.try_get("max_ts").unwrap_or(0),
+                )
+            })
+            .collect(),
+        Err(_) => {
+            ok = false;
+            Vec::new()
         }
-        Err(_) => ok = false,
-    }
+    };
 
     // Recent sessions list.
-    match sqlx::query(
+    let raw_threads: Vec<(String, String, String, i64, String)> = match sqlx::query(
         r#"
         SELECT id, title, cwd, updated_at, rollout_path
         FROM threads
@@ -1211,53 +1456,118 @@ async fn scan_codex_sessions(
     .fetch_all(&pool)
     .await
     {
-        Ok(rows) => {
-            for row in rows {
-                let id: String = row.try_get("id").unwrap_or_default();
-                if !is_valid_session_id(&id) {
-                    continue;
-                }
-                let cwd: String = row.try_get("cwd").unwrap_or_default();
-                let Some(repo_path) = normalize_project_path(&cwd, home) else {
-                    continue;
-                };
-                let raw_title: String = row.try_get("title").unwrap_or_default();
-                let updated_at: i64 = row.try_get("updated_at").unwrap_or(0);
-                let rollout: String = row.try_get("rollout_path").unwrap_or_default();
-                let fpath = if !rollout.is_empty() {
-                    let p = PathBuf::from(&rollout);
-                    p.is_file().then_some(p)
-                } else {
-                    None
-                };
-                let size_bytes = fpath
-                    .as_ref()
-                    .and_then(|p| mtime_secs_nofollow(p).map(|(_, sz, _, _)| sz))
-                    .unwrap_or(0);
-                let title = clean_title(&raw_title)
-                    .unwrap_or_else(|| tr!("Codex session · {}", "Sessão Codex · {}", &id[..id.len().min(8)]));
-                out.push(RawExternalSession {
-                    source: "codex-cli",
-                    session_id: id,
-                    repo_path,
-                    title,
-                    updated_at,
-                    size_bytes,
-                    message_count: None,
-                    file_path: fpath,
-                    resumable: true,
-                });
-            }
+        Ok(rows) => rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.try_get("id").unwrap_or_default(),
+                    row.try_get("title").unwrap_or_default(),
+                    row.try_get("cwd").unwrap_or_default(),
+                    row.try_get("updated_at").unwrap_or(0),
+                    row.try_get("rollout_path").unwrap_or_default(),
+                )
+            })
+            .collect(),
+        Err(_) => {
+            ok = false;
+            Vec::new()
         }
-        Err(_) => ok = false,
-    }
+    };
 
     pool.close().await;
+
+    let home_owned = home.to_path_buf();
+    let Ok((out, counts)) = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut counts: HashMap<String, (usize, i64)> = HashMap::new();
+        let mut normalizer = PathNormalizer::new(&home_owned);
+
+        for (cwd, cnt, max_ts) in raw_counts {
+            if let Some(repo_path) = normalizer.normalize(&cwd) {
+                let entry = counts.entry(repo_path).or_insert((0, 0));
+                entry.0 += cnt.max(0) as usize;
+                if max_ts > entry.1 {
+                    entry.1 = max_ts;
+                }
+            }
+        }
+
+        for (id, raw_title, cwd, updated_at, rollout) in raw_threads {
+            if !is_valid_session_id(&id) {
+                continue;
+            }
+            let Some(repo_path) = normalizer.normalize(&cwd) else {
+                continue;
+            };
+            let fpath = if !rollout.is_empty() {
+                let p = PathBuf::from(&rollout);
+                p.is_file().then_some(p)
+            } else {
+                None
+            };
+            let size_bytes = fpath
+                .as_ref()
+                .and_then(|p| mtime_secs_nofollow(p).map(|(_, sz, _, _)| sz))
+                .unwrap_or(0);
+            let title = clean_title(&raw_title).unwrap_or_else(|| {
+                tr!(
+                    "Codex session · {}",
+                    "Sessão Codex · {}",
+                    &id[..id.len().min(8)]
+                )
+            });
+            out.push(RawExternalSession {
+                source: "codex-cli",
+                session_id: id,
+                repo_path,
+                title,
+                updated_at,
+                size_bytes,
+                message_count: None,
+                file_path: fpath,
+                resumable: true,
+                profile: None,
+            });
+        }
+
+        (out, counts)
+    })
+    .await
+    else {
+        return (Vec::new(), HashMap::new(), false);
+    };
+
     (out, counts, ok)
 }
 
 const ANTIGRAVITY_CLI_DIR: &str = ".gemini/antigravity-cli";
 const ANTIGRAVITY_DESKTOP_DIR: &str = ".gemini/antigravity";
+
+fn collect_antigravity_cli_ids_matching(
+    home: &Path,
+    wanted: &HashSet<String>,
+) -> Option<HashSet<String>> {
+    let dir = home.join(ANTIGRAVITY_CLI_DIR).join("conversations");
+    let rd = std::fs::read_dir(&dir).ok()?;
+    let mut ids = HashSet::with_capacity(wanted.len().min(64));
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let ext = p.extension().and_then(|e| e.to_str());
+        if !matches!(ext, Some("db" | "pb")) {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !wanted.contains(stem) {
+            continue;
+        }
+        if mtime_secs_nofollow(&p).is_some_and(|(_, _, _, is_file)| is_file) {
+            ids.insert(stem.to_owned());
+        }
+    }
+    Some(ids)
+}
 
 fn is_antigravity_cli_session_in(home: &Path, session_id: &str) -> bool {
     if !is_valid_session_id(session_id) {
@@ -1417,10 +1727,9 @@ async fn scan_antigravity_store(
     store_rel: &str,
     is_cli: bool,
 ) -> (Vec<RawExternalSession>, bool) {
-    let mut out = Vec::new();
     let db_path = home.join(store_rel).join("conversation_summaries.db");
     if !db_path.is_file() {
-        return (out, true);
+        return (Vec::new(), true);
     }
 
     let opts = SqliteConnectOptions::new()
@@ -1432,10 +1741,19 @@ async fn scan_antigravity_store(
         .connect_with(opts)
         .await
     else {
-        return (out, false);
+        return (Vec::new(), false);
     };
 
-    let ok = match sqlx::query(
+    struct RawAgySummaryRow {
+        id: String,
+        raw_title: String,
+        raw_preview: String,
+        ws_json: String,
+        lmt: String,
+        steps: i64,
+    }
+
+    let (raw_rows, db_ok): (Vec<RawAgySummaryRow>, bool) = match sqlx::query(
         r#"
         SELECT conversation_id, title, preview, last_modified_time, workspace_uris, step_count
         FROM conversation_summaries
@@ -1448,54 +1766,96 @@ async fn scan_antigravity_store(
     .fetch_all(&pool)
     .await
     {
-        Ok(rows) => {
-            for row in rows {
-                let id: String = row.try_get("conversation_id").unwrap_or_default();
-                if !is_valid_session_id(&id) {
-                    continue;
-                }
-                if is_cli && !is_antigravity_cli_session_in(home, &id) {
-                    continue;
-                }
-                let raw_title: String = row.try_get("title").unwrap_or_default();
-                let raw_preview: String = row.try_get("preview").unwrap_or_default();
-                if is_cli && raw_title.trim().is_empty() && is_automated_cli_preview(&raw_preview) {
-                    continue;
-                }
-                let ws_json: String = row.try_get("workspace_uris").unwrap_or_default();
-                let Ok(uris) = serde_json::from_str::<Vec<String>>(&ws_json) else {
-                    continue;
-                };
-                let Some(repo_path) = uris.iter().find_map(|u| normalize_project_path(u, home))
-                else {
-                    continue;
-                };
-                let lmt: String = row.try_get("last_modified_time").unwrap_or_default();
-                let updated_at = parse_iso_timestamp(&lmt).max(0);
-                let steps: i64 = row.try_get("step_count").unwrap_or(0);
-
-                let title = clean_title(&raw_title)
-                    .or_else(|| clean_title(&raw_preview))
-                    .unwrap_or_else(|| format!("Antigravity · {}", &id[..id.len().min(8)]));
-                out.push(RawExternalSession {
-                    source: "antigravity",
-                    session_id: id,
-                    repo_path,
-                    title,
-                    updated_at,
-                    size_bytes: 0,
-                    message_count: (steps > 0).then_some(steps as usize),
-                    file_path: None,
-                    resumable: is_cli,
-                });
-            }
-            true
-        }
-        Err(_) => false,
+        Ok(rows) => (
+            rows.into_iter()
+                .map(|row| RawAgySummaryRow {
+                    id: row.try_get("conversation_id").unwrap_or_default(),
+                    raw_title: row.try_get("title").unwrap_or_default(),
+                    raw_preview: row.try_get("preview").unwrap_or_default(),
+                    ws_json: row.try_get("workspace_uris").unwrap_or_default(),
+                    lmt: row.try_get("last_modified_time").unwrap_or_default(),
+                    steps: row.try_get("step_count").unwrap_or(0),
+                })
+                .collect(),
+            true,
+        ),
+        Err(_) => (Vec::new(), false),
     };
 
     pool.close().await;
-    (out, ok)
+    if !db_ok {
+        return (Vec::new(), false);
+    }
+
+    let home_owned = home.to_path_buf();
+    let Ok(out) = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let cli_ids = if is_cli {
+            let wanted: HashSet<String> = raw_rows
+                .iter()
+                .filter(|r| is_valid_session_id(&r.id))
+                .map(|r| r.id.clone())
+                .collect();
+            collect_antigravity_cli_ids_matching(&home_owned, &wanted)
+        } else {
+            None
+        };
+        let mut normalizer = PathNormalizer::new(&home_owned);
+
+        for row in raw_rows {
+            let RawAgySummaryRow {
+                id,
+                raw_title,
+                raw_preview,
+                ws_json,
+                lmt,
+                steps,
+            } = row;
+            if !is_valid_session_id(&id) {
+                continue;
+            }
+            if is_cli
+                && !cli_ids.as_ref().map_or_else(
+                    || is_antigravity_cli_session_in(&home_owned, &id),
+                    |ids| ids.contains(&id),
+                )
+            {
+                continue;
+            }
+            if is_cli && raw_title.trim().is_empty() && is_automated_cli_preview(&raw_preview) {
+                continue;
+            }
+            let Ok(uris) = serde_json::from_str::<Vec<String>>(&ws_json) else {
+                continue;
+            };
+            let Some(repo_path) = uris.iter().find_map(|u| normalizer.normalize(u)) else {
+                continue;
+            };
+            let updated_at = parse_iso_timestamp(&lmt).max(0);
+            let title = clean_title(&raw_title)
+                .or_else(|| clean_title(&raw_preview))
+                .unwrap_or_else(|| format!("Antigravity · {}", &id[..id.len().min(8)]));
+            out.push(RawExternalSession {
+                source: "antigravity",
+                session_id: id,
+                repo_path,
+                title,
+                updated_at,
+                size_bytes: 0,
+                message_count: (steps > 0).then_some(steps as usize),
+                file_path: None,
+                resumable: is_cli,
+                profile: None,
+            });
+        }
+        out
+    })
+    .await
+    else {
+        return (Vec::new(), false);
+    };
+
+    (out, true)
 }
 
 async fn scan_antigravity_sessions(
@@ -1661,6 +2021,7 @@ fn scan_grok_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String, 
     let Ok(rd) = std::fs::read_dir(&root) else {
         return (out, counts);
     };
+    let mut normalizer = PathNormalizer::new(home);
 
     let mut dirs: Vec<(i64, PathBuf)> = rd
         .flatten()
@@ -1721,7 +2082,7 @@ fn scan_grok_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String, 
                 .as_ref()
                 .and_then(|s| s.cwd.as_deref())
                 .or(decoded_dir_cwd.as_deref());
-            let Some(repo_path) = raw_cwd.and_then(|c| normalize_project_path(c, home)) else {
+            let Some(repo_path) = raw_cwd.and_then(|c| normalizer.normalize(c)) else {
                 continue;
             };
             let updated_at = summary
@@ -1746,8 +2107,13 @@ fn scan_grok_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String, 
 
             if per_dir_kept < MAX_GROK_SESSIONS_PER_DIR {
                 per_dir_kept += 1;
-                let title = title_opt
-                    .unwrap_or_else(|| tr!("Grok session · {}", "Sessão Grok · {}", &sid[..sid.len().min(8)]));
+                let title = title_opt.unwrap_or_else(|| {
+                    tr!(
+                        "Grok session · {}",
+                        "Sessão Grok · {}",
+                        &sid[..sid.len().min(8)]
+                    )
+                });
                 out.push(RawExternalSession {
                     source: "grok-build",
                     session_id: sid,
@@ -1758,6 +2124,7 @@ fn scan_grok_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String, 
                     message_count: summary.and_then(|s| s.message_count),
                     file_path: chat_path,
                     resumable: true,
+                    profile: None,
                 });
             }
         }
@@ -1770,15 +2137,53 @@ fn scan_grok_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String, 
 /// across `config/projects.local.toml`, Claude Code, Antigravity, Codex CLI, and Grok Build.
 pub async fn get_workspace_index(configured: &ProjectsConfig) -> Arc<WorkspaceIndex> {
     let fp = config_fingerprint(configured);
-    if let Ok(guard) = index_cache().lock()
-        && let Some(ref cached) = *guard
-        && cached.built_at.elapsed() < INDEX_CACHE_TTL
-        && cached.config_fingerprint == fp
-    {
-        return Arc::clone(&cached.index);
+    let cached_hit = index_cache().lock().ok().and_then(|guard| {
+        guard.as_ref().and_then(|c| {
+            if c.config_fingerprint != fp {
+                return None;
+            }
+            let age = c.built_at.elapsed();
+            (age < INDEX_STALE_MAX_AGE).then(|| (age < INDEX_CACHE_TTL, Arc::clone(&c.index)))
+        })
+    });
+    if let Some((fresh, index)) = cached_hit {
+        // Stale-while-revalidate within max-age: serve immediately and refresh once in background.
+        if !fresh
+            && INDEX_REFRESHING
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let cfg_clone = configured.clone();
+            tokio::spawn(async move {
+                let _guard = RefreshFlagGuard;
+                let _rebuild_guard = index_rebuild_lock().lock().await;
+                let fp_bg = config_fingerprint(&cfg_clone);
+                if let Ok(guard) = index_cache().lock()
+                    && let Some(ref current) = *guard
+                    && current.built_at.elapsed() < INDEX_CACHE_TTL
+                    && current.config_fingerprint == fp_bg
+                {
+                    return;
+                }
+                let start_gen = INDEX_GENERATION.load(Ordering::Acquire);
+                let (built, cacheable) = build_workspace_index(&cfg_clone).await;
+                let refreshed = Arc::new(built);
+                if cacheable
+                    && let Ok(mut cache_guard) = index_cache().lock()
+                    && INDEX_GENERATION.load(Ordering::Acquire) == start_gen
+                {
+                    *cache_guard = Some(CachedIndex {
+                        built_at: Instant::now(),
+                        config_fingerprint: fp_bg,
+                        index: refreshed,
+                    });
+                }
+            });
+        }
+        return index;
     }
 
-    // Single-flight rebuild so concurrent requests share one filesystem/SQLite scan.
+    // Single-flight rebuild on cold cache, expired max-age, or fingerprint change.
     let _rebuild_guard = index_rebuild_lock().lock().await;
     if let Ok(guard) = index_cache().lock()
         && let Some(ref cached) = *guard
@@ -1792,8 +2197,8 @@ pub async fn get_workspace_index(configured: &ProjectsConfig) -> Arc<WorkspaceIn
     let (built, cacheable) = build_workspace_index(configured).await;
     let index = Arc::new(built);
     if cacheable
-        && INDEX_GENERATION.load(Ordering::Acquire) == start_gen
         && let Ok(mut guard) = index_cache().lock()
+        && INDEX_GENERATION.load(Ordering::Acquire) == start_gen
     {
         *guard = Some(CachedIndex {
             built_at: Instant::now(),
@@ -1810,6 +2215,7 @@ async fn build_workspace_index(configured: &ProjectsConfig) -> (WorkspaceIndex, 
             WorkspaceIndex {
                 projects: Vec::new(),
                 sessions: Vec::new(),
+                claude_profiles: Vec::new(),
                 session_files: HashMap::new(),
                 projects_by_id: HashMap::new(),
             },
@@ -1819,7 +2225,11 @@ async fn build_workspace_index(configured: &ProjectsConfig) -> (WorkspaceIndex, 
 
     let home_for_claude = home.clone();
     let home_for_grok = home.clone();
-    let claude_fut = tokio::task::spawn_blocking(move || scan_claude_sessions(&home_for_claude));
+    let claude_fut = tokio::task::spawn_blocking(move || {
+        let (sessions, counts) = scan_claude_sessions(&home_for_claude);
+        let profiles = discover_claude_profiles(&home_for_claude);
+        (sessions, counts, profiles)
+    });
     let grok_fut = tokio::task::spawn_blocking(move || scan_grok_sessions(&home_for_grok));
     let codex_fut = scan_codex_sessions(&home);
     let agy_fut = scan_antigravity_sessions(&home);
@@ -1831,7 +2241,7 @@ async fn build_workspace_index(configured: &ProjectsConfig) -> (WorkspaceIndex, 
         (agy_sessions, agy_counts, agy_ok),
     ) = tokio::join!(claude_fut, grok_fut, codex_fut, agy_fut);
     let cacheable = claude_res.is_ok() && grok_res.is_ok() && codex_ok && agy_ok;
-    let (claude_sessions, claude_counts) = claude_res.unwrap_or_default();
+    let (claude_sessions, claude_counts, claude_profiles) = claude_res.unwrap_or_default();
     let (grok_sessions, grok_counts) = grok_res.unwrap_or_default();
 
     // Aggregate per canonical repo_path.
@@ -2024,6 +2434,7 @@ async fn build_workspace_index(configured: &ProjectsConfig) -> (WorkspaceIndex, 
             size_bytes: raw.size_bytes,
             message_count: raw.message_count,
             resumable: raw.resumable,
+            profile: raw.profile,
         });
     }
     sessions.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
@@ -2032,6 +2443,7 @@ async fn build_workspace_index(configured: &ProjectsConfig) -> (WorkspaceIndex, 
         WorkspaceIndex {
             projects,
             sessions,
+            claude_profiles,
             session_files,
             projects_by_id,
         },
@@ -2170,11 +2582,9 @@ pub async fn read_external_transcript(
             {
                 return Err("invalid grok session file".into());
             }
-            let canon = os::canonicalize(&file_path)
-                .map_err(|_| "invalid grok session file".to_owned())?;
-            let matches_session = canon
-                .file_name()
-                .and_then(|n| n.to_str())
+            let canon =
+                os::canonicalize(&file_path).map_err(|_| "invalid grok session file".to_owned())?;
+            let matches_session = canon.file_name().and_then(|n| n.to_str())
                 == Some("chat_history.jsonl")
                 && canon
                     .parent()
@@ -2276,13 +2686,11 @@ fn validate_confined_claude_file(
     {
         return Err("invalid claude session file".into());
     }
-    let canon = os::canonicalize(file_path)
-        .map_err(|_| "invalid claude session file".to_owned())?;
+    let canon =
+        os::canonicalize(file_path).map_err(|_| "invalid claude session file".to_owned())?;
     let expected_name = format!("{session_id}.jsonl");
-    let matches_session = canon
-        .file_name()
-        .and_then(|n| n.to_str())
-        == Some(expected_name.as_str());
+    let matches_session =
+        canon.file_name().and_then(|n| n.to_str()) == Some(expected_name.as_str());
     let in_root = canon
         .parent()
         .and_then(|p| p.parent())
@@ -2338,26 +2746,76 @@ fn resolve_confined_claude_session_path(
 
 /// Resolves the `CLAUDE_CONFIG_DIR` override for a `claude-code` turn:
 /// - When resuming an existing session, targets the profile that owns its newest
-///   `.jsonl` (`Some(dir)` for the second profile, `None` for `~/.claude`), failing
+///   `.jsonl` (`Some(dir)` for an extra profile, `None` for `~/.claude`), failing
 ///   closed if the session file no longer exists in any local profile.
-/// - When starting a new session (`session_id = None`), prefers the second profile
-///   (see [`claude_extra_dir`]) when it exists, falling back to `None`.
+/// - When starting a new session (`session_id = None`), honors explicit
+///   `requested_profile` (`dev`, `work`, `qa`, ...) or falls back to the first
+///   discovered extra profile then `None`.
+fn resolve_claude_config_dir_for(
+    home: &Path,
+    session_id: Option<&str>,
+    requested_profile: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    let extras = claude_extra_dirs_in(home);
+    let default_cfg = claude_config_dir(home, CLAUDE_DEFAULT_DIR);
+    if let Some(sid) = session_id {
+        let (owner_cfg, _, _) = find_claude_session_location(home, sid).ok_or_else(|| {
+            tr!(
+                "Claude session `{sid}` not found in the local profiles",
+                "sessão Claude `{sid}` não encontrada nos perfis locais"
+            )
+        })?;
+        return Ok(if default_cfg.as_ref() == Some(&owner_cfg) {
+            None
+        } else {
+            Some(owner_cfg)
+        });
+    }
+    let validate_default_profile = || -> Result<Option<PathBuf>, String> {
+        if default_cfg.is_some() {
+            return Ok(None);
+        }
+        if std::fs::symlink_metadata(home.join(CLAUDE_DEFAULT_DIR)).is_ok() {
+            return Err(tr!(
+                "default Claude profile (~/.claude) is invalid or escapes home",
+                "perfil Claude padrão (~/.claude) é inválido ou escapa do diretório home"
+            ));
+        }
+        Ok(None)
+    };
+    if let Some(req) = requested_profile.map(str::trim).filter(|s| !s.is_empty()) {
+        let norm = normalize_claude_profile(req)?;
+        if norm == CLAUDE_DEFAULT_PROFILE {
+            return validate_default_profile();
+        }
+        let dir_name = format!(".claude-{norm}");
+        if !extras.contains(&dir_name) {
+            return Err(tr!(
+                "Claude profile `{norm}` is not enabled",
+                "perfil Claude `{norm}` não está habilitado"
+            ));
+        }
+        return claude_config_dir(home, &dir_name)
+            .ok_or_else(|| {
+                tr!(
+                    "Claude profile `{norm}` not found (~/{dir_name})",
+                    "perfil Claude `{norm}` não encontrado (~/{dir_name})"
+                )
+            })
+            .map(Some);
+    }
+    if let Some(extra) = extras.into_iter().find_map(|d| claude_config_dir(home, &d)) {
+        return Ok(Some(extra));
+    }
+    validate_default_profile()
+}
+
+#[cfg(test)]
 fn resolve_claude_config_dir(
     home: &Path,
     session_id: Option<&str>,
 ) -> Result<Option<PathBuf>, String> {
-    let extra_dir = claude_extra_dir().and_then(|d| claude_config_dir(home, d));
-    if let Some(sid) = session_id {
-        let (owner_cfg, _, _) = find_claude_session_location(home, sid).ok_or_else(|| {
-            tr!("Claude session `{sid}` not found in the local profiles", "sessão Claude `{sid}` não encontrada nos perfis locais")
-        })?;
-        return Ok(if extra_dir.as_ref() == Some(&owner_cfg) {
-            Some(owner_cfg)
-        } else {
-            None
-        });
-    }
-    Ok(extra_dir)
+    resolve_claude_config_dir_for(home, session_id, None)
 }
 
 /// Size and mtime of a Claude session's `.jsonl`, used to tell whether anyone
@@ -2892,7 +3350,10 @@ fn parse_grok_transcript_bounded(
                 });
             }
             Some("assistant") => {
-                let raw_text = v.get("content").map(extract_claude_text).unwrap_or_default();
+                let raw_text = v
+                    .get("content")
+                    .map(extract_claude_text)
+                    .unwrap_or_default();
                 let text = raw_text.trim();
                 let tools = extract_grok_tools(&v);
                 let model = v.get("model_id").and_then(Value::as_str).map(str::to_owned);
@@ -3027,12 +3488,170 @@ async fn read_antigravity_fts_fallback(
     Ok(Vec::new())
 }
 
+/// `--effort` levels the `claude` CLI accepts.
+pub const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// Env fallbacks for [`ClaudeOverrides`] when a request does not set them.
+pub const CLAUDE_MODEL_ENV: &str = "NEXUS_CLAUDE_MODEL";
+pub const CLAUDE_EFFORT_ENV: &str = "NEXUS_CLAUDE_EFFORT";
+const MAX_CLAUDE_MODEL_CHARS: usize = 128;
+
+/// Optional `--model` / `--effort` for `claude-code` sessions. Both values are
+/// validated before they reach argv: a model is `[A-Za-z0-9._:-]+` and never
+/// starts with `-`, an effort is one of [`CLAUDE_EFFORT_LEVELS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ClaudeOverrides {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub profile: Option<String>,
+}
+
+impl ClaudeOverrides {
+    /// Applies an optional explicit profile override (`dev`, `marketing`, `pm`, ...).
+    pub fn with_profile(mut self, profile: Option<&str>) -> Result<Self, String> {
+        self.profile = match profile.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(normalize_claude_profile(raw)?),
+            None => None,
+        };
+        Ok(self)
+    }
+
+    /// Request values first, then `NEXUS_CLAUDE_MODEL` / `NEXUS_CLAUDE_EFFORT`.
+    /// Blank values count as unset. An invalid value is an error, never dropped.
+    pub fn resolve(model: Option<&str>, effort: Option<&str>) -> Result<Self, String> {
+        Self::resolve_with(model, effort, |k| std::env::var(k).ok())
+    }
+
+    fn resolve_with(
+        model: Option<&str>,
+        effort: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let pick_value = |explicit: Option<&str>, key: &str| -> (Option<String>, &'static str) {
+            match explicit.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(v) => (Some(v.to_owned()), "request"),
+                None => (
+                    env(key)
+                        .map(|v| v.trim().to_owned())
+                        .filter(|v| !v.is_empty()),
+                    "env",
+                ),
+            }
+        };
+        let (model, model_from) = pick_value(model, CLAUDE_MODEL_ENV);
+        let (effort, effort_from) = pick_value(effort, CLAUDE_EFFORT_ENV);
+        let model = model
+            .map(|m| validate_claude_model(&m).map(|()| m))
+            .transpose()
+            .map_err(|e| {
+                if model_from == "env" {
+                    format!("{CLAUDE_MODEL_ENV}: {e}")
+                } else {
+                    e
+                }
+            })?;
+        let effort = effort
+            .map(|e| normalize_claude_effort(&e))
+            .transpose()
+            .map_err(|e| {
+                if effort_from == "env" {
+                    format!("{CLAUDE_EFFORT_ENV}: {e}")
+                } else {
+                    e
+                }
+            })?;
+        Ok(Self {
+            model,
+            effort,
+            profile: None,
+        })
+    }
+
+    /// Re-checks values that came from storage (resume checkpoints) or callers.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(m) = &self.model {
+            validate_claude_model(m)?;
+        }
+        if let Some(e) = &self.effort
+            && !CLAUDE_EFFORT_LEVELS.contains(&e.as_str())
+        {
+            return Err(format!(
+                "invalid effort `{e}` (use {})",
+                CLAUDE_EFFORT_LEVELS.join("|")
+            ));
+        }
+        if let Some(p) = &self.profile {
+            let _ = normalize_claude_profile(p)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.effort.is_none() && self.profile.is_none()
+    }
+
+    /// Reads optional `model` / `effort` / `profile` tool args: absent or `null` is unset,
+    /// any non-string value is an error (never silently dropped).
+    pub fn from_tool_args(args: &Value) -> Result<Self, String> {
+        let field = |k: &str| match args.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("`{k}` must be a string")),
+        };
+        Ok(Self {
+            model: field("model")?,
+            effort: field("effort")?,
+            profile: field("profile")?,
+        })
+    }
+
+    fn push_args(&self, args: &mut Vec<String>) {
+        if let Some(m) = &self.model {
+            args.push("--model".to_owned());
+            args.push(m.clone());
+        }
+        if let Some(e) = &self.effort {
+            args.push("--effort".to_owned());
+            args.push(e.clone());
+        }
+    }
+}
+
+fn validate_claude_model(m: &str) -> Result<(), String> {
+    let ok = !m.is_empty()
+        && m.len() <= MAX_CLAUDE_MODEL_CHARS
+        && !m.starts_with('-')
+        && m.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid model `{}` (allowed: [A-Za-z0-9._:-], 1..={MAX_CLAUDE_MODEL_CHARS} chars, not starting with `-`)",
+            m.chars().take(64).collect::<String>()
+        ))
+    }
+}
+
+fn normalize_claude_effort(e: &str) -> Result<String, String> {
+    let lower = e.to_ascii_lowercase();
+    if CLAUDE_EFFORT_LEVELS.contains(&lower.as_str()) {
+        Ok(lower)
+    } else {
+        Err(format!(
+            "invalid effort `{}` (use {})",
+            e.chars().take(32).collect::<String>(),
+            CLAUDE_EFFORT_LEVELS.join("|")
+        ))
+    }
+}
+
 fn build_external_session_invocation(
     source: &str,
     canon_repo: &str,
     session_id: Option<&str>,
     msg: &str,
     extra_dirs: &[&str],
+    claude: &ClaudeOverrides,
 ) -> Result<(String, Vec<String>, Option<String>), String> {
     match source {
         "claude-code" => {
@@ -3050,6 +3669,8 @@ fn build_external_session_invocation(
                 "--permission-mode".to_owned(),
                 "auto".to_owned(),
             ];
+            claude.validate()?;
+            claude.push_args(&mut a);
             if let Some(sid) = session_id {
                 a.push("--resume".to_owned());
                 a.push(sid.to_owned());
@@ -3138,7 +3759,9 @@ pub(crate) struct ChildProcessGroupGuard {
 impl ChildProcessGroupGuard {
     pub(crate) fn new(child_pid: Option<u32>) -> Self {
         Self {
-            pgid: child_pid.and_then(|id| i32::try_from(id).ok()).filter(|&id| id > 0),
+            pgid: child_pid
+                .and_then(|id| i32::try_from(id).ok())
+                .filter(|&id| id > 0),
             tree: os::ProcessTree::adopt(child_pid),
         }
     }
@@ -3178,7 +3801,6 @@ fn apply_claude_auto_compact_window(cmd: &mut Command, inherited: Option<&std::f
     }
 }
 
-
 /// Writes one stream-json message to a live Claude process. Bounded: a process
 /// that stops reading stdin (pipe full) fails the turn instead of hanging it
 /// before the output timeouts start.
@@ -3192,7 +3814,10 @@ async fn write_live_message(
     };
     match tokio::time::timeout(LIVE_STDIN_WRITE_TIMEOUT, write).await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(tr!("could not send the message to the Claude session: {e}", "falha ao enviar mensagem à sessão Claude: {e}")),
+        Ok(Err(e)) => Err(tr!(
+            "could not send the message to the Claude session: {e}",
+            "falha ao enviar mensagem à sessão Claude: {e}"
+        )),
         Err(_) => Err(tr!(
             "the Claude session did not read the message within {}s",
             "sessão Claude não leu a mensagem em {}s",
@@ -3277,9 +3902,12 @@ async fn spawn_external_cli(
         cmd.env_remove("GROK_HOME");
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| tr!("could not start `{binary}`: {e}", "não foi possível iniciar `{binary}`: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        tr!(
+            "could not start `{binary}`: {e}",
+            "não foi possível iniciar `{binary}`: {e}"
+        )
+    })?;
     let pg_guard = ChildProcessGroupGuard::new(child.id());
 
     let mut kept_stdin = None;
@@ -3339,8 +3967,15 @@ pub async fn run_external_session_turn(
     session_id: Option<&str>,
     message: &str,
 ) -> Result<ExternalTurnResult, String> {
-    run_external_session_turn_with_progress(source, project_id, repo_path, session_id, message, |_| {})
-        .await
+    run_external_session_turn_with_progress(
+        source,
+        project_id,
+        repo_path,
+        session_id,
+        message,
+        |_| {},
+    )
+    .await
 }
 
 /// Same as [`run_external_session_turn`], streaming live progress callbacks
@@ -3356,6 +3991,11 @@ pub async fn run_external_session_turn_with_progress<F>(
 where
     F: FnMut(ExternalTurnProgress) + Send,
 {
+    let claude = if source == "claude-code" {
+        ClaudeOverrides::resolve(None, None)?
+    } else {
+        ClaudeOverrides::default()
+    };
     run_external_session_turn_with_progress_and_permit(
         source,
         project_id,
@@ -3364,6 +4004,7 @@ where
         message,
         None,
         None,
+        &claude,
         on_progress,
     )
     .await
@@ -3384,6 +4025,7 @@ pub async fn run_external_session_turn_with_progress_and_permit<F>(
     message: &str,
     preacquired_permit: Option<OwnedSemaphorePermit>,
     add_dir: Option<&Path>,
+    claude: &ClaudeOverrides,
     mut on_progress: F,
 ) -> Result<ExternalTurnResult, ExternalTurnFailure>
 where
@@ -3403,6 +4045,12 @@ where
     };
     let canon_repo = normalize_project_path(repo_path, &home)
         .ok_or_else(|| "project repo_path is invalid or outside HOME".to_owned())?;
+
+    // `--model` / `--effort` exist only for Claude Code; never drop them silently.
+    if source != "claude-code" && !claude.is_empty() {
+        return Err(format!("`model` / `effort` apply only to claude-code, not `{source}`").into());
+    }
+    claude.validate()?;
 
     if source == "antigravity"
         && let Some(sid) = session_id
@@ -3434,11 +4082,21 @@ where
     let claude_cfg_dir = if source == "claude-code" {
         let home_for_cfg = home.clone();
         let sid_owned = session_id.map(str::to_owned);
+        let req_profile = claude.profile.clone();
         tokio::task::spawn_blocking(move || {
-            resolve_claude_config_dir(&home_for_cfg, sid_owned.as_deref())
+            resolve_claude_config_dir_for(
+                &home_for_cfg,
+                sid_owned.as_deref(),
+                req_profile.as_deref(),
+            )
         })
         .await
-        .map_err(|e| tr!("could not resolve the Claude profile: {e}", "falha ao resolver perfil Claude: {e}"))??
+        .map_err(|e| {
+            tr!(
+                "could not resolve the Claude profile: {e}",
+                "falha ao resolver perfil Claude: {e}"
+            )
+        })??
     } else {
         None
     };
@@ -3446,8 +4104,14 @@ where
     let claude_account = (source == "claude-code")
         .then(|| nexus_harness::quota_probe::claude_account_key(claude_cfg_dir.as_deref()));
 
-    let (binary, mut args, mut stdin_payload) =
-        build_external_session_invocation(source, &canon_repo, session_id, msg, &extra_dirs)?;
+    let (binary, mut args, mut stdin_payload) = build_external_session_invocation(
+        source,
+        &canon_repo,
+        session_id,
+        msg,
+        &extra_dirs,
+        claude,
+    )?;
     // Grok reads `/dev/stdin`, which Windows lacks. The file lives until the turn ends.
     #[cfg(windows)]
     let _prompt_file = {
@@ -3484,6 +4148,8 @@ where
         repo_path: canon_repo.clone(),
         config_dir: claude_cfg_dir.clone(),
         add_dir: add_dir.map(Path::to_path_buf),
+        model: claude.model.clone(),
+        effort: claude.effort.clone(),
     };
     let mut reused: Option<crate::claude_live::LiveClaude> = None;
     if live_claude {
@@ -3496,33 +4162,32 @@ where
         }
     }
 
-    let (mut child, mut pg_guard, stdout_lines, stderr_task, live_stdin) = if let Some(live) =
-        reused
-    {
-        let crate::claude_live::LiveClaude {
-            child,
-            mut stdin,
-            lines,
-            stderr_task,
-            guard,
-            ..
-        } = live;
-        let payload = stdin_payload.take().unwrap_or_default();
-        // On failure `child` and `guard` drop here and kill the process group.
-        write_live_message(&mut stdin, &payload).await?;
-        (child, guard, lines, stderr_task, Some(stdin))
-    } else {
-        spawn_external_cli(
-            &binary,
-            &args,
-            &canon_repo,
-            source,
-            claude_cfg_dir.clone(),
-            stdin_payload.take(),
-            live_claude,
-        )
-        .await?
-    };
+    let (mut child, mut pg_guard, stdout_lines, stderr_task, live_stdin) =
+        if let Some(live) = reused {
+            let crate::claude_live::LiveClaude {
+                child,
+                mut stdin,
+                lines,
+                stderr_task,
+                guard,
+                ..
+            } = live;
+            let payload = stdin_payload.take().unwrap_or_default();
+            // On failure `child` and `guard` drop here and kill the process group.
+            write_live_message(&mut stdin, &payload).await?;
+            (child, guard, lines, stderr_task, Some(stdin))
+        } else {
+            spawn_external_cli(
+                &binary,
+                &args,
+                &canon_repo,
+                source,
+                claude_cfg_dir.clone(),
+                stdin_payload.take(),
+                live_claude,
+            )
+            .await?
+        };
     let mut lines = stdout_lines;
     let mut claude_saw_result = false;
     // A live process is parked only after a fully parsed turn.
@@ -3571,15 +4236,15 @@ where
         let mut grok_saw_end_usage = false;
         let mut idle_timed_out = false;
         loop {
-            let line = match tokio::time::timeout(EXTERNAL_TURN_IDLE_TIMEOUT, lines.next_line()).await
-            {
-                Err(_) => {
-                    idle_timed_out = true;
-                    break;
-                }
-                Ok(Ok(Some(line))) => line,
-                Ok(_) => break,
-            };
+            let line =
+                match tokio::time::timeout(EXTERNAL_TURN_IDLE_TIMEOUT, lines.next_line()).await {
+                    Err(_) => {
+                        idle_timed_out = true;
+                        break;
+                    }
+                    Ok(Ok(Some(line))) => line,
+                    Ok(_) => break,
+                };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -3666,7 +4331,9 @@ where
                                     .unwrap_or(0);
                                 nexus_harness::quota_probe::record_claude_windows(
                                     acct,
-                                    nexus_harness::quota_probe::parse_claude_rate_limit_windows(&v, now),
+                                    nexus_harness::quota_probe::parse_claude_rate_limit_windows(
+                                        &v, now,
+                                    ),
                                 );
                             }
                         }
@@ -4022,9 +4689,7 @@ where
                             error_msg = v
                                 .get("message")
                                 .or_else(|| {
-                                    v.get("error").and_then(|e| {
-                                        e.get("message").or(Some(e))
-                                    })
+                                    v.get("error").and_then(|e| e.get("message").or(Some(e)))
                                 })
                                 .and_then(Value::as_str)
                                 .map(str::to_owned)
@@ -4128,9 +4793,17 @@ where
     {
         let err_tail = stderr_str.trim();
         return Err(if err_tail.is_empty() {
-            tr!("{binary} exited with code {:?}", "{binary} saiu com código {:?}", status.code())
+            tr!(
+                "{binary} exited with code {:?}",
+                "{binary} saiu com código {:?}",
+                status.code()
+            )
         } else {
-            tr!("{binary} failed (exit {:?}): {err_tail}", "{binary} falhou (exit {:?}): {err_tail}", status.code())
+            tr!(
+                "{binary} failed (exit {:?}): {err_tail}",
+                "{binary} falhou (exit {:?}): {err_tail}",
+                status.code()
+            )
         }
         .into());
     }
@@ -4154,7 +4827,11 @@ where
         project_id: project_id.to_owned(),
         repo_path: canon_repo,
         reply: if reply.trim().is_empty() {
-            pick("(finished with no reply text)", "(concluído sem texto de resposta)").to_owned()
+            pick(
+                "(finished with no reply text)",
+                "(concluído sem texto de resposta)",
+            )
+            .to_owned()
         } else {
             reply
         },
@@ -4190,6 +4867,7 @@ pub fn discover_external_sessions(limit: usize) -> Vec<ExternalSession> {
                 size_bytes: raw.size_bytes,
                 message_count: raw.message_count,
                 resumable: true,
+                profile: raw.profile,
             }
         })
         .collect();
@@ -4209,16 +4887,21 @@ mod tests {
             Some("cron_runner.rs")
         );
         assert_eq!(
-            tool_target(&json!({"command": "\n  cargo test -p nexus-orchestrator\necho done"})).as_deref(),
+            tool_target(&json!({"command": "\n  cargo test -p nexus-orchestrator\necho done"}))
+                .as_deref(),
             Some("cargo test -p nexus-orchestrator")
         );
         assert_eq!(
             tool_target(&json!({"command": ["bash", "-lc", "bun run build"]})).as_deref(),
             Some("bun run build")
         );
-        assert_eq!(tool_target(&json!({"pattern": "RingState"})).as_deref(), Some("\"RingState\""));
         assert_eq!(
-            tool_target(&json!({"changes": [{"path": "dashboard/src/App.tsx", "kind": "update"}]})).as_deref(),
+            tool_target(&json!({"pattern": "RingState"})).as_deref(),
+            Some("\"RingState\"")
+        );
+        assert_eq!(
+            tool_target(&json!({"changes": [{"path": "dashboard/src/App.tsx", "kind": "update"}]}))
+                .as_deref(),
             Some("App.tsx")
         );
         assert_eq!(
@@ -4226,11 +4909,13 @@ mod tests {
             Some("git status --short")
         );
         assert_eq!(
-            tool_target(&json!({"command": ["bash", "-c", "echo \"$1\"", "shell", "hello"]})).as_deref(),
+            tool_target(&json!({"command": ["bash", "-c", "echo \"$1\"", "shell", "hello"]}))
+                .as_deref(),
             Some("echo \"$1\"")
         );
         assert_eq!(
-            tool_target(&json!({"command": "curl https://bob:hunter2@api.example.com/x -o out"})).as_deref(),
+            tool_target(&json!({"command": "curl https://bob:hunter2@api.example.com/x -o out"}))
+                .as_deref(),
             Some("curl https://api.example.com/x -o out")
         );
         assert_eq!(
@@ -4240,7 +4925,10 @@ mod tests {
         assert_eq!(tool_target(&json!({"description": "x"})), None);
         // Not clipped here: DLP must see the whole line before the display clip.
         let long = format!("curl -H 'Authorization: Bearer {}'", "x".repeat(300));
-        assert_eq!(tool_target(&json!({ "command": long.clone() })).as_deref(), Some(long.as_str()));
+        assert_eq!(
+            tool_target(&json!({ "command": long.clone() })).as_deref(),
+            Some(long.as_str())
+        );
         let clipped = clip_chars(&long, TOOL_TARGET_MAX_CHARS);
         assert_eq!(clipped.chars().count(), TOOL_TARGET_MAX_CHARS);
         assert!(clipped.ends_with('…'));
@@ -4565,9 +5253,14 @@ mod tests {
         std::fs::write(&claude_path, &claude_body).unwrap();
 
         let (c_msgs, c_trunc) = parse_claude_transcript_bounded(&claude_path, 900).unwrap();
-        assert!(c_trunc, "expected byte_truncated=true for oversized claude log");
         assert!(
-            c_msgs.iter().any(|m| m.content.contains("LATEST_ASSISTANT_MSG")),
+            c_trunc,
+            "expected byte_truncated=true for oversized claude log"
+        );
+        assert!(
+            c_msgs
+                .iter()
+                .any(|m| m.content.contains("LATEST_ASSISTANT_MSG")),
             "expected tail assistant msg, got: {c_msgs:?}"
         );
         assert!(
@@ -4588,9 +5281,14 @@ mod tests {
         std::fs::write(&codex_path, &codex_body).unwrap();
 
         let (x_msgs, x_trunc) = parse_codex_transcript_bounded(&codex_path, 900).unwrap();
-        assert!(x_trunc, "expected byte_truncated=true for oversized codex log");
         assert!(
-            x_msgs.iter().any(|m| m.content.contains("LATEST_CODEX_MSG")),
+            x_trunc,
+            "expected byte_truncated=true for oversized codex log"
+        );
+        assert!(
+            x_msgs
+                .iter()
+                .any(|m| m.content.contains("LATEST_CODEX_MSG")),
             "expected tail codex msg, got: {x_msgs:?}"
         );
         assert!(!x_msgs.iter().any(|m| m.content.contains("old codex #0")));
@@ -4624,6 +5322,142 @@ mod tests {
     }
 
     #[test]
+    fn claude_invocation_adds_model_and_effort_only_when_set() {
+        let none = build_external_session_invocation(
+            "claude-code",
+            "/r",
+            None,
+            "m",
+            &[],
+            &ClaudeOverrides::default(),
+        )
+        .unwrap()
+        .1;
+        assert!(!none.iter().any(|a| a == "--model" || a == "--effort"));
+
+        let o = ClaudeOverrides {
+            model: Some("claude-opus-5-6".into()),
+            effort: Some("xhigh".into()),
+            profile: None,
+        };
+        let a =
+            build_external_session_invocation("claude-code", "/r", Some("abc-123"), "m", &[], &o)
+                .unwrap()
+                .1;
+        assert!(a.windows(2).any(|w| w == ["--model", "claude-opus-5-6"]));
+        assert!(a.windows(2).any(|w| w == ["--effort", "xhigh"]));
+        assert!(a.windows(2).any(|w| w == ["--resume", "abc-123"]));
+
+        // Other CLIs never get Claude flags (agy keeps its own fixed `--model`).
+        let g = build_external_session_invocation("grok-build", "/r", None, "m", &[], &o)
+            .unwrap()
+            .1;
+        assert!(!g.iter().any(|a| a == "--effort" || a == "claude-opus-5-6"));
+
+        // A value that skipped resolve() is still refused before argv.
+        let bad = ClaudeOverrides {
+            model: Some("--dangerously-skip-permissions".into()),
+            effort: None,
+            profile: None,
+        };
+        assert!(
+            build_external_session_invocation("claude-code", "/r", None, "m", &[], &bad).is_err()
+        );
+        let bad = ClaudeOverrides {
+            model: None,
+            effort: Some("ultra".into()),
+            profile: None,
+        };
+        assert!(
+            build_external_session_invocation("claude-code", "/r", None, "m", &[], &bad).is_err()
+        );
+    }
+
+    #[test]
+    fn claude_overrides_validate_strictly() {
+        let no_env = |_: &str| None;
+        let ok = ClaudeOverrides::resolve_with(Some(" claude-opus-5-6 "), Some("XHigh"), no_env)
+            .unwrap();
+        assert_eq!(ok.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(ok.effort.as_deref(), Some("xhigh"));
+        for e in CLAUDE_EFFORT_LEVELS {
+            assert!(ClaudeOverrides::resolve_with(None, Some(e), no_env).is_ok());
+        }
+        for m in ["us.anthropic.claude-opus-5-6:1", "opus", "claude_x.y"] {
+            assert!(
+                ClaudeOverrides::resolve_with(Some(m), None, no_env).is_ok(),
+                "{m}"
+            );
+        }
+        for m in [
+            "-x",
+            "--model",
+            "a b",
+            "a;rm",
+            "a/b",
+            "ç",
+            "a\nb",
+            &"a".repeat(129),
+        ] {
+            assert!(
+                ClaudeOverrides::resolve_with(Some(m), None, no_env).is_err(),
+                "{m:?}"
+            );
+        }
+        for e in ["ultra", "x high", "-high", "1"] {
+            assert!(
+                ClaudeOverrides::resolve_with(None, Some(e), no_env).is_err(),
+                "{e}"
+            );
+        }
+        // Blank counts as unset.
+        assert!(
+            ClaudeOverrides::resolve_with(Some("  "), Some(""), no_env)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn claude_overrides_tool_args_reject_non_strings() {
+        let o =
+            ClaudeOverrides::from_tool_args(&json!({"model": "claude-opus-5-6", "effort": null}))
+                .unwrap();
+        assert_eq!(o.model.as_deref(), Some("claude-opus-5-6"));
+        assert!(o.effort.is_none());
+        assert!(
+            ClaudeOverrides::from_tool_args(&json!({}))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(ClaudeOverrides::from_tool_args(&json!({"effort": 1})).is_err());
+        assert!(ClaudeOverrides::from_tool_args(&json!({"model": true})).is_err());
+    }
+
+    #[test]
+    fn claude_overrides_fall_back_to_env() {
+        let env = |k: &str| match k {
+            CLAUDE_MODEL_ENV => Some("claude-opus-5-6".to_owned()),
+            CLAUDE_EFFORT_ENV => Some(" xhigh ".to_owned()),
+            _ => None,
+        };
+        let from_env = ClaudeOverrides::resolve_with(None, None, env).unwrap();
+        assert_eq!(from_env.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(from_env.effort.as_deref(), Some("xhigh"));
+        // The request wins over the env.
+        let explicit =
+            ClaudeOverrides::resolve_with(Some("claude-sonnet-5-5"), Some("low"), env).unwrap();
+        assert_eq!(explicit.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(explicit.effort.as_deref(), Some("low"));
+        // A bad env value is an error naming the variable, not silently ignored.
+        let bad_env = |k: &str| (k == CLAUDE_EFFORT_ENV).then(|| "turbo".to_owned());
+        let err = ClaudeOverrides::resolve_with(None, None, bad_env).unwrap_err();
+        assert!(err.contains(CLAUDE_EFFORT_ENV), "{err}");
+        // An explicit valid value bypasses a bad env.
+        assert!(ClaudeOverrides::resolve_with(None, Some("max"), bad_env).is_ok());
+    }
+
+    #[test]
     fn external_session_invocation_uses_headless_autonomous_permission_modes() {
         let (_bin, c_args, c_stdin) = build_external_session_invocation(
             "claude-code",
@@ -4631,9 +5465,14 @@ mod tests {
             Some("abc-123"),
             "check status",
             &[],
+            &ClaudeOverrides::default(),
         )
         .unwrap();
-        assert!(c_args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        assert!(
+            c_args
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "auto"])
+        );
         assert!(!c_args.iter().any(|a| a == "acceptEdits"));
         assert!(c_args.windows(2).any(|w| w == ["--resume", "abc-123"]));
         assert!(c_args.iter().any(|a| a == "--include-partial-messages"));
@@ -4645,6 +5484,7 @@ mod tests {
             None,
             "check status",
             &[],
+            &ClaudeOverrides::default(),
         )
         .unwrap();
         assert!(a_args.iter().any(|a| a == "--sandbox"));
@@ -4659,6 +5499,7 @@ mod tests {
             Some("tid-999"),
             "resume msg",
             &[],
+            &ClaudeOverrides::default(),
         )
         .unwrap();
         assert!(x_args.starts_with(&["exec".to_owned(), "resume".to_owned()]));
@@ -4671,14 +5512,31 @@ mod tests {
             None,
             "new grok task",
             &[],
+            &ClaudeOverrides::default(),
         )
         .unwrap();
-        assert!(g_new_args.windows(2).any(|w| w == ["--prompt-file", "/dev/stdin"]));
-        assert!(g_new_args.windows(2).any(|w| w == ["--output-format", "streaming-json"]));
-        assert!(g_new_args.windows(2).any(|w| w == ["--sandbox", "workspace"]));
+        assert!(
+            g_new_args
+                .windows(2)
+                .any(|w| w == ["--prompt-file", "/dev/stdin"])
+        );
+        assert!(
+            g_new_args
+                .windows(2)
+                .any(|w| w == ["--output-format", "streaming-json"])
+        );
+        assert!(
+            g_new_args
+                .windows(2)
+                .any(|w| w == ["--sandbox", "workspace"])
+        );
         assert!(g_new_args.iter().any(|a| a == "--always-approve"));
         assert!(g_new_args.windows(2).any(|w| w == ["--deny", "MCPTool"]));
-        assert!(g_new_args.windows(2).any(|w| w == ["--cwd", "/home/dev/theonebot"]));
+        assert!(
+            g_new_args
+                .windows(2)
+                .any(|w| w == ["--cwd", "/home/dev/theonebot"])
+        );
         assert!(!g_new_args.iter().any(|a| a == "--resume"));
         assert_eq!(g_new_stdin.as_deref(), Some("new grok task"));
 
@@ -4688,6 +5546,7 @@ mod tests {
             Some("01a22ed5-8132-7500-b3a7-01dc2dc3036e"),
             "resume grok",
             &[],
+            &ClaudeOverrides::default(),
         )
         .unwrap();
         assert!(
@@ -4731,7 +5590,10 @@ mod tests {
         let auto_sid = "01a22ed5-8132-7500-b3a7-01dc2dc30370";
         let sdir1 = tmp.join(".grok/sessions").join(&encoded_repo).join(sid1);
         let sdir2 = tmp.join(".grok/sessions").join(&encoded_repo).join(sid2);
-        let sdir_auto = tmp.join(".grok/sessions").join(&encoded_repo).join(auto_sid);
+        let sdir_auto = tmp
+            .join(".grok/sessions")
+            .join(&encoded_repo)
+            .join(auto_sid);
         std::fs::create_dir_all(&sdir1).unwrap();
         std::fs::create_dir_all(&sdir2).unwrap();
         std::fs::create_dir_all(&sdir_auto).unwrap();
@@ -4776,7 +5638,12 @@ mod tests {
 
         let (sessions, counts) = scan_grok_sessions(&tmp);
         assert_eq!(sessions.len(), 2, "sessions={sessions:?}");
-        assert_eq!(counts.get(&canon_repo.to_string_lossy().into_owned()).map(|c| c.0), Some(2));
+        assert_eq!(
+            counts
+                .get(&canon_repo.to_string_lossy().into_owned())
+                .map(|c| c.0),
+            Some(2)
+        );
 
         let s1 = sessions.iter().find(|s| s.session_id == sid1).unwrap();
         assert_eq!(s1.source, "grok-build");
@@ -4811,11 +5678,8 @@ mod tests {
         {
             let sym_home = tmp.join("sym-home");
             std::fs::create_dir_all(sym_home.join(".grok")).unwrap();
-            std::os::unix::fs::symlink(
-                tmp.join(".grok/sessions"),
-                sym_home.join(".grok/sessions"),
-            )
-            .unwrap();
+            std::os::unix::fs::symlink(tmp.join(".grok/sessions"), sym_home.join(".grok/sessions"))
+                .unwrap();
             assert!(grok_sessions_root(&sym_home).is_none());
             let (sym_sessions, _) = scan_grok_sessions(&sym_home);
             assert!(sym_sessions.is_empty());
@@ -4825,9 +5689,29 @@ mod tests {
     #[test]
     fn claude_extra_dir_accepts_only_one_folder_in_home() {
         for ok in [".claude-work", " ~/.claude-work/ "] {
-            assert_eq!(parse_claude_extra_dir(ok).as_deref(), Some(".claude-work"), "{ok}");
+            assert_eq!(
+                parse_claude_extra_dir(ok).as_deref(),
+                Some(".claude-work"),
+                "{ok}"
+            );
         }
-        for bad in ["", "  ", "~/", "/", "..", ".", "../other", "a/b", "/etc", ".claude", "~/.claude/", ".claude-", ".claude-a/b", ".claude-*", ".ssh"] {
+        for bad in [
+            "",
+            "  ",
+            "~/",
+            "/",
+            "..",
+            ".",
+            "../other",
+            "a/b",
+            "/etc",
+            ".claude",
+            "~/.claude/",
+            ".claude-",
+            ".claude-a/b",
+            ".claude-*",
+            ".ssh",
+        ] {
             assert_eq!(parse_claude_extra_dir(bad), None, "{bad}");
         }
     }
@@ -4907,10 +5791,12 @@ mod tests {
             resolve_claude_config_dir(&tmp, Some(work_sid)).unwrap(),
             Some(canon_work_cfg.clone())
         );
-        assert_eq!(resolve_claude_config_dir(&tmp, Some(dev_sid)).unwrap(), None);
+        assert_eq!(
+            resolve_claude_config_dir(&tmp, Some(dev_sid)).unwrap(),
+            None
+        );
         assert!(
-            resolve_claude_config_dir(&tmp, Some("99999999-9999-4999-8999-999999999999"))
-                .is_err()
+            resolve_claude_config_dir(&tmp, Some("99999999-9999-4999-8999-999999999999")).is_err()
         );
 
         // Confinement accepts valid sessions from both roots.
@@ -4948,7 +5834,10 @@ mod tests {
         .unwrap();
 
         let (sessions2, counts2) = scan_claude_sessions(&tmp);
-        let moved_s = sessions2.iter().find(|s| s.session_id == moved_sid).unwrap();
+        let moved_s = sessions2
+            .iter()
+            .find(|s| s.session_id == moved_sid)
+            .unwrap();
         assert_eq!(moved_s.repo_path, alt_repo_str.as_ref());
         assert_eq!(counts2.get(repo_str.as_ref()).map(|c| c.0), Some(3));
         assert_eq!(counts2.get(alt_repo_str.as_ref()).map(|c| c.0), Some(1));
@@ -4956,7 +5845,10 @@ mod tests {
             resolve_confined_claude_session_path(&tmp, Some(&moved_work), moved_sid).unwrap(),
             os::canonicalize(&moved_dev).unwrap()
         );
-        assert_eq!(resolve_claude_config_dir(&tmp, Some(moved_sid)).unwrap(), None);
+        assert_eq!(
+            resolve_claude_config_dir(&tmp, Some(moved_sid)).unwrap(),
+            None
+        );
 
         // Confinement rejects nested files (e.g. subagents/) and outside paths.
         let nested_dir = work_proj.join("subagents");
@@ -4972,18 +5864,131 @@ mod tests {
         // Without .claude-work, new sessions fall back to None (~/.claude).
         let dev_only_home = tmp.join("dev-only-home");
         std::fs::create_dir_all(dev_only_home.join(".claude/projects")).unwrap();
-        assert_eq!(resolve_claude_config_dir(&dev_only_home, None).unwrap(), None);
+        assert_eq!(
+            resolve_claude_config_dir(&dev_only_home, None).unwrap(),
+            None
+        );
+
+        // 3-profile separation (dev + alt + qa): profile tagging, discovery,
+        // explicit new-session profile selection, and per-owner resume resolution.
+        let tri_home = tmp.join("tri-claude-home");
+        let tri_repo = tri_home.join("work/tri");
+        let tri_dev_proj = tri_home.join(".claude/projects/-tri");
+        let tri_alt_proj = tri_home.join(".claude-alt/projects/-tri");
+        let tri_qa_proj = tri_home.join(".claude-qa/projects/-tri");
+        std::fs::create_dir_all(&tri_repo).unwrap();
+        std::fs::create_dir_all(&tri_dev_proj).unwrap();
+        std::fs::create_dir_all(&tri_alt_proj).unwrap();
+        std::fs::create_dir_all(&tri_qa_proj).unwrap();
+        let canon_tri_repo = os::canonicalize(&tri_repo).unwrap();
+        let tri_repo_json = serde_json::to_string(&canon_tri_repo.to_string_lossy()).unwrap();
+        let mk_tri_jsonl = |title: &str| {
+            format!(
+                "{{\"type\":\"user\",\"cwd\":{tri_repo_json},\"message\":{{\"role\":\"user\",\"content\":\"{title}\"}}}}\n"
+            )
+        };
+
+        let qa_sid = "66666666-6666-4666-8666-666666666666";
+        let alt_sid = "77777777-7777-4777-8777-777777777777";
+        let dev_tri_sid = "88888888-8888-4888-8888-888888888888";
+        std::fs::write(
+            tri_qa_proj.join(format!("{qa_sid}.jsonl")),
+            mk_tri_jsonl("QA review audit"),
+        )
+        .unwrap();
+        std::fs::write(
+            tri_alt_proj.join(format!("{alt_sid}.jsonl")),
+            mk_tri_jsonl("Release prep"),
+        )
+        .unwrap();
+        std::fs::write(
+            tri_dev_proj.join(format!("{dev_tri_sid}.jsonl")),
+            mk_tri_jsonl("Core fix"),
+        )
+        .unwrap();
+
+        let profiles = discover_claude_profiles(&tri_home);
+        let ids: Vec<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["dev", "alt", "qa"]);
+
+        let (tri_sessions, _) = scan_claude_sessions(&tri_home);
+        assert_eq!(
+            tri_sessions
+                .iter()
+                .find(|s| s.session_id == qa_sid)
+                .and_then(|s| s.profile.as_deref()),
+            Some("qa")
+        );
+        assert_eq!(
+            tri_sessions
+                .iter()
+                .find(|s| s.session_id == alt_sid)
+                .and_then(|s| s.profile.as_deref()),
+            Some("alt")
+        );
+        assert_eq!(
+            tri_sessions
+                .iter()
+                .find(|s| s.session_id == dev_tri_sid)
+                .and_then(|s| s.profile.as_deref()),
+            Some("dev")
+        );
+
+        let canon_tri_alt = os::canonicalize(tri_home.join(".claude-alt")).unwrap();
+        let canon_tri_qa = os::canonicalize(tri_home.join(".claude-qa")).unwrap();
+        // Sorted preference picks .claude-alt first; explicit overrides route per profile.
+        assert_eq!(
+            resolve_claude_config_dir_for(&tri_home, None, None).unwrap(),
+            Some(canon_tri_alt.clone())
+        );
+        assert_eq!(
+            resolve_claude_config_dir_for(&tri_home, None, Some("dev")).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_claude_config_dir_for(&tri_home, None, Some("qa")).unwrap(),
+            Some(canon_tri_qa.clone())
+        );
+        assert!(resolve_claude_config_dir_for(&tri_home, None, Some("../escape")).is_err());
+        assert!(resolve_claude_config_dir_for(&tri_home, None, Some("missing")).is_err());
+        // Resuming always resolves to the profile that owns that session.
+        assert_eq!(
+            resolve_claude_config_dir_for(&tri_home, Some(qa_sid), None).unwrap(),
+            Some(canon_tri_qa)
+        );
+        assert_eq!(
+            resolve_claude_config_dir_for(&tri_home, Some(dev_tri_sid), Some("qa")).unwrap(),
+            None
+        );
+
+        // `.claude-dev` is ignored/reserved so `"dev"` remains uniquely `~/.claude`.
+        std::fs::create_dir_all(tri_home.join(".claude-dev/projects")).unwrap();
+        assert_eq!(
+            discover_claude_profiles(&tri_home)
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            vec!["dev", "alt", "qa"]
+        );
+        assert!(resolve_claude_config_dir_for(&tri_home, None, Some(".claude-dev")).is_err());
+
+        // Symlinked `~/.claude` escaping home must fail closed even when explicitly requesting `dev`.
+        #[cfg(unix)]
+        {
+            let esc_home = tmp.join("esc-dev-home");
+            std::fs::create_dir_all(&esc_home).unwrap();
+            std::os::unix::fs::symlink(tmp.join(".claude-work"), esc_home.join(".claude")).unwrap();
+            assert!(resolve_claude_config_dir_for(&esc_home, None, Some("dev")).is_err());
+            assert!(resolve_claude_config_dir_for(&esc_home, None, None).is_err());
+        }
 
         // Symlinked config dir or symlinked .jsonl file is rejected.
         #[cfg(unix)]
         {
             let sym_home = tmp.join("sym-claude-home");
             std::fs::create_dir_all(&sym_home).unwrap();
-            std::os::unix::fs::symlink(
-                tmp.join(".claude-work"),
-                sym_home.join(".claude-work"),
-            )
-            .unwrap();
+            std::os::unix::fs::symlink(tmp.join(".claude-work"), sym_home.join(".claude-work"))
+                .unwrap();
             assert!(claude_projects_roots(&sym_home).is_empty());
 
             let sym_sid = "44444444-4444-4444-8444-444444444444";
@@ -4991,5 +5996,76 @@ mod tests {
             std::os::unix::fs::symlink(&outside_file, &sym_jsonl).unwrap();
             assert!(resolve_confined_claude_session_path(&tmp, Some(&sym_jsonl), sym_sid).is_err());
         }
+    }
+
+    #[test]
+    fn path_normalizer_matches_direct_lookup_and_caches_worktrees() {
+        struct CleanDir(PathBuf);
+        impl Drop for CleanDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-sessions-tmp");
+        let tmp = base.join(format!("norm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = CleanDir(tmp.clone());
+        let tmp = os::canonicalize(&tmp).unwrap();
+
+        let repo = tmp.join("apps/demo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(tmp.join(".claude-qa/projects")).unwrap();
+        let wt = format!("{}/.claude-qa/worktrees/qa-1", repo.display());
+        let uri = format!("file://{} ", repo.display());
+
+        let mut normalizer = PathNormalizer::new(&tmp);
+        let direct_wt = normalize_project_path(&wt, &tmp);
+        assert!(direct_wt.is_some());
+        assert_eq!(normalizer.normalize(&wt), direct_wt);
+        assert!(normalizer.cache.contains_key(&wt));
+        // Second call serves from in-memory cache with the exact canonical repo.
+        assert_eq!(normalizer.normalize(&wt), direct_wt);
+        assert_eq!(
+            normalizer.normalize(&uri),
+            normalize_project_path(&uri, &tmp)
+        );
+        assert_eq!(normalizer.normalize("/tmp/outside"), None);
+    }
+
+    #[test]
+    fn collect_antigravity_cli_ids_scans_non_symlink_db_and_pb() {
+        struct CleanDir(PathBuf);
+        impl Drop for CleanDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-sessions-tmp");
+        let tmp = base.join(format!("agy-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = CleanDir(tmp.clone());
+        let conv = tmp.join(ANTIGRAVITY_CLI_DIR).join("conversations");
+        std::fs::create_dir_all(&conv).unwrap();
+        let s1 = "11111111-1111-4111-8111-111111111111";
+        let s2 = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(conv.join(format!("{s1}.pb")), b"pb").unwrap();
+        std::fs::write(conv.join(format!("{s2}.db")), b"db").unwrap();
+        std::fs::write(conv.join("not_an_id!.db"), b"bad").unwrap();
+        std::fs::write(conv.join(format!("{s1}.txt")), b"ignored").unwrap();
+
+        let mut wanted = HashSet::new();
+        wanted.insert(s1.to_owned());
+        wanted.insert(s2.to_owned());
+        let ids = collect_antigravity_cli_ids_matching(&tmp, &wanted).unwrap();
+        assert!(ids.contains(s1));
+        assert!(ids.contains(s2));
+        assert_eq!(ids.len(), 2);
+
+        // When candidate ID is not in `wanted`, its metadata is not scanned.
+        let mut partial = HashSet::new();
+        partial.insert(s1.to_owned());
+        let ids_partial = collect_antigravity_cli_ids_matching(&tmp, &partial).unwrap();
+        assert!(ids_partial.contains(s1));
+        assert!(!ids_partial.contains(s2));
     }
 }

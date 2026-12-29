@@ -307,7 +307,8 @@ async fn mid_stream_rejected_probe_releases_lease() {
     };
     let (f, _b) = fake_then_mock(delta_then(rejected)).await;
     // Cooldown already expired at NOW: this call claims the probe.
-    let spec = &f.router.config().accounts.slots["fake"];
+    let cfg = f.router.config();
+    let spec = &cfg.accounts.slots["fake"];
     let transient = ProviderError::transient("down", None);
     breaker::record_failure(
         f.router.ledger(),
@@ -444,7 +445,8 @@ async fn endless_reasoning_hits_pre_output_budget_and_fails_over() {
         slot("b", &b.base_url, None)
     );
     let mut f = fixture(config(&accounts, &["spin", "b"]), &[]).await;
-    f.router.register_adapter("spin", Arc::new(EndlessReasoning));
+    f.router
+        .register_adapter("spin", Arc::new(EndlessReasoning));
     f.router.set_first_event_timeout(Duration::from_millis(80));
 
     let out = f
@@ -501,4 +503,31 @@ async fn slow_start_and_silent_stream_share_single_first_event_deadline() {
         elapsed < Duration::from_millis(240),
         "slow start + silent stream took {elapsed:?} (expected single ~140ms deadline)"
     );
+}
+
+#[tokio::test]
+async fn reload_config_swaps_slots_and_syncs_ledger() {
+    let a = Mock::start(|_| text_reply(&["from a"], 1, 1)).await;
+    let b = Mock::start(|_| text_reply(&["from b"], 1, 1)).await;
+    let f = fixture(config(&slot("a", &a.base_url, None), &["a"]), &[]).await;
+
+    let out1 = f
+        .router
+        .call("t1", &RouteQuery::role("triage"), &ask(), &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(out1.slot_id, "a");
+
+    let new_accounts = [slot("a", &a.base_url, None), slot("b", &b.base_url, None)].concat();
+    let new_cfg = config(&new_accounts, &["b", "a"]);
+    f.router.reload_config(new_cfg).await.unwrap();
+
+    let out2 = f
+        .router
+        .call("t2", &RouteQuery::role("triage"), &ask(), &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(out2.slot_id, "b");
+    assert!(f.router.config().accounts.slots.contains_key("b"));
+    assert!(f.router.reset("b").await.unwrap());
 }

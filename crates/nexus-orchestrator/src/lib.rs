@@ -6,11 +6,20 @@ pub mod cron_runner;
 pub mod dag;
 pub mod hermes_import;
 pub mod schedule;
+pub mod swarm;
 
 pub use cron_runner::{AgentCronOutcome, AgentCronRunner, CronRunReport, CronWatchdog};
-pub use dag::{CodeTaskOutcome, DagOrchestrator, PipelineStage, RecoveryItem, TaskCheckpoint};
+pub use dag::{
+    CodeTaskOptions, CodeTaskOutcome, DagOrchestrator, PipelineStage, RecoveryItem, TaskCheckpoint,
+    detect_verify_command,
+};
 pub use hermes_import::{HermesImportReport, import_hermes_crons};
 pub use schedule::{Schedule, ScheduleError, utc_minute_key};
+pub use swarm::{
+    CreateSwarmRequest, PathOverlapWarning, PlanValidationError, PlannedNode, SwarmLiveSink,
+    SwarmPlan, SwarmRunner, SwarmSnapshot, ValidatedPlan, fellow_for_source, overlaps_from_records,
+    validate_plan,
+};
 
 pub type Result<T> = std::result::Result<T, OrchestratorError>;
 

@@ -1,0 +1,413 @@
+import { useCallback, useEffect, useId, useState } from 'react';
+import {
+  ArrowLeft,
+  MessageSquarePlus,
+  Terminal,
+} from 'lucide-react';
+import type {
+  ClaudeProfileInfo,
+  ExternalSession,
+  ExternalSource,
+  ProjectInfo,
+  TaskItem,
+} from '../../api/client';
+import type { SwarmAttentionItem, SwarmAutonomyMode, SwarmSnapshot } from '../../api/swarm';
+import { useT } from '../../i18n';
+import { projectsMsg } from '../../i18n/messages/projects';
+import { swarmMsg } from '../../i18n/messages/swarm';
+import { swarmStore, useProjectSwarms } from '../../live/swarmStore';
+import type { UiMode } from '../../utils/uiMode';
+import { AttentionStrip } from './AttentionStrip';
+import { ProjectComposer } from './ProjectComposer';
+import { ProjectRoutinesPanel } from './ProjectRoutinesPanel';
+import { ProjectRulesPanel } from './ProjectRulesPanel';
+import { ProjectSessionsPane, type PendingExternalDispatch } from './ProjectSessionsPane';
+import { SwarmCommandCenter } from './SwarmCommandCenter';
+import type { InspectorTab } from './WorkerInspector';
+
+export type ShellTab = 'cockpit' | 'swarms' | 'routines' | 'rules';
+
+export interface ProjectFocusTarget {
+  seq: number;
+  tab: ShellTab;
+  swarmId?: string | null;
+  nodeKey?: string | null;
+  inspectorTab?: InspectorTab;
+}
+
+function loadAutonomy(projectId: string): SwarmAutonomyMode {
+  try {
+    const raw = localStorage.getItem(`theonebot_project_autonomy_${projectId}`);
+    if (raw === 'auto' || raw === 'assisted') return raw;
+  } catch {
+    // Ignore storage errors.
+  }
+  return 'assisted';
+}
+
+interface ProjectShellProps {
+  project: ProjectInfo;
+  tasks: TaskItem[];
+  externalSessions: ExternalSession[];
+  claudeProfiles?: ClaudeProfileInfo[];
+  selectedSession: { source: string; sessionId: string } | null;
+  draftSource: ExternalSource;
+  liveEventVersion: number;
+  uiMode?: UiMode;
+  listResetTick?: number;
+  focusTarget?: ProjectFocusTarget | null;
+  onSelectProject: (projectId: string | null) => void;
+  onSelectSession: (session: { source: string; sessionId: string } | null) => void;
+  onChangeDraftSource: (source: ExternalSource) => void;
+  onStartProjectChat: (project: ProjectInfo) => void;
+  onOpenProjectTerminal: (project: ProjectInfo) => void;
+  onRefresh: () => void;
+}
+
+function shortenRepoPath(raw: string): string {
+  const clean = raw.replace(/\/+$/, '');
+  const parts = clean.split('/').filter(Boolean);
+  if (parts.length <= 2) return raw;
+  return `…/${parts.slice(-2).join('/')}`;
+}
+
+export function ProjectShell({
+  project,
+  tasks,
+  externalSessions,
+  claudeProfiles = [],
+  selectedSession,
+  draftSource,
+  liveEventVersion,
+  uiMode = 'advanced',
+  listResetTick = 0,
+  focusTarget = null,
+  onSelectProject,
+  onSelectSession,
+  onChangeDraftSource,
+  onStartProjectChat,
+  onOpenProjectTerminal,
+  onRefresh,
+}: ProjectShellProps) {
+  const tp = useT(projectsMsg);
+  const ts = useT(swarmMsg);
+  const isSimple = uiMode === 'simple';
+  const baseId = useId();
+
+  const [tab, setTab] = useState<ShellTab>('cockpit');
+  const [swarmComposerOpen, setSwarmComposerOpen] = useState(false);
+  const [autonomyMode, setAutonomyMode] = useState<SwarmAutonomyMode>(() =>
+    loadAutonomy(project.project_id),
+  );
+  const [selectedSwarmId, setSelectedSwarmId] = useState<string | null>(null);
+  const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('live');
+  const [pendingDispatch, setPendingDispatch] = useState<PendingExternalDispatch | null>(null);
+
+  const projectSwarms = useProjectSwarms(project.project_id);
+
+  useEffect(() => {
+    setAutonomyMode(loadAutonomy(project.project_id));
+    setSelectedSwarmId(null);
+    setSelectedNodeKey(null);
+    setSwarmComposerOpen(false);
+    setTab('cockpit');
+  }, [project.project_id]);
+
+  useEffect(() => {
+    if (isSimple) {
+      setTab((cur) => (cur === 'routines' || cur === 'rules' ? 'cockpit' : cur));
+    }
+    void swarmStore.loadProjectSwarms(project.project_id).catch(() => {});
+  }, [project.project_id, liveEventVersion, isSimple]);
+
+  useEffect(() => {
+    if (!focusTarget) return;
+    setTab(
+      isSimple && focusTarget.tab !== 'cockpit' && focusTarget.tab !== 'swarms'
+        ? 'swarms'
+        : focusTarget.tab,
+    );
+    if (focusTarget.swarmId !== undefined) setSelectedSwarmId(focusTarget.swarmId);
+    if (focusTarget.nodeKey !== undefined) setSelectedNodeKey(focusTarget.nodeKey);
+    if (focusTarget.inspectorTab) setInspectorTab(focusTarget.inspectorTab);
+    if (focusTarget.swarmId) void swarmStore.loadSwarm(focusTarget.swarmId).catch(() => {});
+  }, [focusTarget, isSimple]);
+
+  useEffect(() => {
+    if (projectSwarms.length === 0) return;
+    if (!selectedSwarmId || !projectSwarms.some((s) => s.swarm_id === selectedSwarmId)) {
+      const firstId = projectSwarms[0].swarm_id;
+      setSelectedSwarmId(firstId);
+      void swarmStore.loadSwarm(firstId).catch(() => {});
+    }
+  }, [projectSwarms, selectedSwarmId]);
+
+  const setAutonomy = useCallback(
+    (next: SwarmAutonomyMode) => {
+      setAutonomyMode(next);
+      try {
+        localStorage.setItem(`theonebot_project_autonomy_${project.project_id}`, next);
+      } catch {
+        // Ignore storage errors.
+      }
+    },
+    [project.project_id],
+  );
+
+  const handleFocusAttention = useCallback((item: SwarmAttentionItem) => {
+    setSelectedSwarmId(item.swarm_id);
+    if (item.node_key) setSelectedNodeKey(item.node_key);
+    setInspectorTab(item.kind === 'awaiting_merge' ? 'diff' : 'live');
+    setTab('swarms');
+    void swarmStore.loadSwarm(item.swarm_id).catch(() => {});
+  }, []);
+
+  const handleSwarmCreated = useCallback((snap: SwarmSnapshot) => {
+    setSelectedSwarmId(snap.swarm.swarm_id);
+    setSelectedNodeKey(snap.nodes[0]?.node_key ?? null);
+    setInspectorTab('live');
+    setSwarmComposerOpen(false);
+    setTab('swarms');
+  }, []);
+
+  const handleSendChat = useCallback((text: string, source: ExternalSource) => {
+    setPendingDispatch({ id: Date.now(), text, source });
+    setTab('cockpit');
+  }, []);
+
+  const swarmAttentionCount = projectSwarms.filter(
+    (s) => s.status === 'AWAITING_PLAN' || s.node_counts.awaiting_merge > 0 || s.node_counts.blocked > 0 || s.node_counts.failed > 0,
+  ).length;
+
+  const visibleTabs = isSimple
+    ? ([
+        ['cockpit', ts('tabCockpit'), 0],
+        ['swarms', ts('tabSwarms'), swarmAttentionCount || projectSwarms.length],
+      ] as const)
+    : ([
+        ['cockpit', ts('tabCockpit'), 0],
+        ['swarms', ts('tabSwarms'), swarmAttentionCount || projectSwarms.length],
+        ['routines', ts('tabRoutines'), 0],
+        ['rules', ts('tabRules'), 0],
+      ] as const);
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const order = visibleTabs.map(([k]) => k);
+    const idx = order.indexOf(tab);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = order.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      setTab(order[nextIdx]);
+    }
+  };
+
+  const friendlyProjectName = project.name || project.project_id;
+  const friendlyProjectSubtitle = isSimple
+    ? tp('syncedConversations')
+    : shortenRepoPath(project.repo_path);
+
+  const showComposer =
+    !isSimple && tab === 'swarms' && (projectSwarms.length === 0 || swarmComposerOpen);
+
+  return (
+    <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
+      <header className="lb-header-surface w-full shrink-0 border-b px-3 py-2 sm:px-5 sm:py-2.5">
+        <div className="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                onSelectSession(null);
+                onSelectProject(null);
+              }}
+              aria-label={tp('backToAll')}
+              className={`neu-btn flex shrink-0 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted ${
+                isSimple ? 'h-10 w-10' : 'h-8 w-8'
+              }`}
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div className={isSimple ? 'min-w-0' : 'hidden min-w-0 sm:block'}>
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-bold sm:text-base">{friendlyProjectName}</h1>
+                {!isSimple && project.is_git_repo && (
+                  <span className="hidden font-mono text-2xs lb-text-muted sm:inline">git</span>
+                )}
+              </div>
+              <p
+                className={`truncate ${
+                  isSimple ? 'text-xs lb-text-muted' : 'font-mono text-2xs lb-text-dim'
+                }`}
+              >
+                {friendlyProjectSubtitle}
+              </p>
+            </div>
+          </div>
+
+          {!isSimple && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="neu-well inline-flex rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs"
+                title={autonomyMode === 'assisted' ? ts('modeHintAssisted') : ts('modeHintAuto')}
+              >
+                <button
+                  type="button"
+                  aria-pressed={autonomyMode === 'assisted'}
+                  onClick={() => setAutonomy('assisted')}
+                  className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
+                    autonomyMode === 'assisted'
+                      ? 'neu-active lb-text-accent font-semibold'
+                      : 'lb-text-muted'
+                  }`}
+                >
+                  {ts('modeAssisted')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={autonomyMode === 'auto'}
+                  onClick={() => setAutonomy('auto')}
+                  className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
+                    autonomyMode === 'auto'
+                      ? 'neu-active lb-text-accent font-semibold'
+                      : 'lb-text-muted'
+                  }`}
+                >
+                  {ts('modeAuto')}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onOpenProjectTerminal(project)}
+                title={tp('openTerminalTitle')}
+                aria-label={tp('projectTerminal')}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)]"
+              >
+                <Terminal className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartProjectChat(project)}
+                title={tp('openThread')}
+                aria-label={tp('openThread')}
+                className="hidden h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)] lg:inline-flex"
+              >
+                <MessageSquarePlus className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div
+          role="tablist"
+          aria-label={friendlyProjectName}
+          onKeyDown={handleTabKeyDown}
+          className="lb-tab-rail mt-2 flex items-center gap-5 overflow-x-auto border-t border-[var(--lb-border)] pt-0.5"
+        >
+          {visibleTabs.map(([key, label, badge]) => (
+            <button
+              key={key}
+              id={`${baseId}-tab-${key}`}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className="lb-tab-underline shrink-0"
+            >
+              <span>{label}</span>
+              {badge > 0 && (
+                <span className="font-mono text-2xs lb-text-accent tabular-nums">({badge})</span>
+              )}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <AttentionStrip projectId={project.project_id} onFocusItem={handleFocusAttention} />
+
+      <div className={showComposer ? 'shrink-0' : 'hidden'}>
+        <ProjectComposer
+          project={project}
+          autonomyMode={autonomyMode}
+          defaultSource={draftSource}
+          onSendChat={handleSendChat}
+          onSwarmCreated={handleSwarmCreated}
+        />
+      </div>
+
+      {tab === 'cockpit' && (
+        <div
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-cockpit`}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <ProjectSessionsPane
+            project={project}
+            tasks={tasks}
+            externalSessions={externalSessions}
+            claudeProfiles={claudeProfiles}
+            selectedSession={selectedSession}
+            draftSource={draftSource}
+            liveEventVersion={liveEventVersion}
+            uiMode={uiMode}
+            listResetTick={listResetTick}
+            pendingDispatch={isSimple ? null : pendingDispatch}
+            onConsumePendingDispatch={() => setPendingDispatch(null)}
+            onSelectSession={onSelectSession}
+            onChangeDraftSource={onChangeDraftSource}
+            onRefresh={onRefresh}
+          />
+        </div>
+      )}
+
+      {tab === 'swarms' && (
+        <div
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-swarms`}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <SwarmCommandCenter
+            project={project}
+            selectedSwarmId={selectedSwarmId}
+            selectedNodeKey={selectedNodeKey}
+            inspectorTab={inspectorTab}
+            composerOpen={swarmComposerOpen}
+            onToggleComposer={() => setSwarmComposerOpen((v) => !v)}
+            onSelectSwarm={(sid) => {
+              setSelectedSwarmId(sid);
+              setSelectedNodeKey(null);
+            }}
+            onSelectNode={setSelectedNodeKey}
+            onChangeInspectorTab={setInspectorTab}
+          />
+        </div>
+      )}
+
+      {!isSimple && tab === 'routines' && (
+        <div
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-routines`}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <ProjectRoutinesPanel project={project} liveEventVersion={liveEventVersion} />
+        </div>
+      )}
+
+      {!isSimple && tab === 'rules' && (
+        <div
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-rules`}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <ProjectRulesPanel project={project} />
+        </div>
+      )}
+    </div>
+  );
+}

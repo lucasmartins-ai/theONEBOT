@@ -46,6 +46,8 @@ impl LivePhase {
 struct LiveTurn {
     task_id: String,
     thread_id: Option<String>,
+    swarm_id: Option<String>,
+    node_key: Option<String>,
     source: String,
     step: usize,
     text: String,
@@ -56,7 +58,7 @@ struct LiveTurn {
 
 impl LiveTurn {
     fn frame(&self) -> Value {
-        json!({
+        let mut frame = json!({
             "event_type": "ASSISTANT_PARTIAL",
             "task_id": self.task_id,
             "thread_id": self.thread_id,
@@ -67,7 +69,14 @@ impl LiveTurn {
             "step": self.step,
             "notes": self.notes,
             "clipped": self.clipped,
-        })
+        });
+        if let Some(sid) = &self.swarm_id {
+            frame["swarm_id"] = json!(sid);
+        }
+        if let Some(nk) = &self.node_key {
+            frame["node_key"] = json!(nk);
+        }
+        frame
     }
 }
 
@@ -85,6 +94,21 @@ impl LiveTurns {
         step: usize,
         text: &str,
     ) -> Value {
+        self.write_with_meta(task_id, thread_id, None, None, source, step, text)
+    }
+
+    /// Variant of [`Self::write`] carrying optional `swarm_id` and `node_key`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_with_meta(
+        &mut self,
+        task_id: &str,
+        thread_id: Option<&str>,
+        swarm_id: Option<&str>,
+        node_key: Option<&str>,
+        source: &str,
+        step: usize,
+        text: &str,
+    ) -> Value {
         let (text, clipped) = crate::state::tail_chars(text, LIVE_PARTIAL_MAX_CHARS);
         let i = match self.0.iter().position(|t| t.task_id == task_id) {
             Some(i) => i,
@@ -95,6 +119,8 @@ impl LiveTurns {
                 self.0.push(LiveTurn {
                     task_id: task_id.to_owned(),
                     thread_id: thread_id.map(str::to_owned),
+                    swarm_id: swarm_id.map(str::to_owned),
+                    node_key: node_key.map(str::to_owned),
                     source: source.to_owned(),
                     step,
                     text: String::new(),
@@ -106,6 +132,12 @@ impl LiveTurns {
             }
         };
         let t = &mut self.0[i];
+        if t.swarm_id.is_none() && swarm_id.is_some() {
+            t.swarm_id = swarm_id.map(str::to_owned);
+        }
+        if t.node_key.is_none() && node_key.is_some() {
+            t.node_key = node_key.map(str::to_owned);
+        }
         if t.step != step {
             let said = t.text.trim();
             if !said.is_empty() {
@@ -131,10 +163,24 @@ impl LiveTurns {
         source: &str,
         phase: LivePhase,
     ) -> Value {
+        self.finish_with_meta(task_id, thread_id, None, None, source, phase)
+    }
+
+    pub(crate) fn finish_with_meta(
+        &mut self,
+        task_id: &str,
+        thread_id: Option<&str>,
+        swarm_id: Option<&str>,
+        node_key: Option<&str>,
+        source: &str,
+        phase: LivePhase,
+    ) -> Value {
         let Some(i) = self.0.iter().position(|t| t.task_id == task_id) else {
             return LiveTurn {
                 task_id: task_id.to_owned(),
                 thread_id: thread_id.map(str::to_owned),
+                swarm_id: swarm_id.map(str::to_owned),
+                node_key: node_key.map(str::to_owned),
                 source: source.to_owned(),
                 step: 0,
                 text: String::new(),
@@ -144,6 +190,12 @@ impl LiveTurns {
             }
             .frame();
         };
+        if self.0[i].swarm_id.is_none() && swarm_id.is_some() {
+            self.0[i].swarm_id = swarm_id.map(str::to_owned);
+        }
+        if self.0[i].node_key.is_none() && node_key.is_some() {
+            self.0[i].node_key = node_key.map(str::to_owned);
+        }
         self.0[i].phase = phase;
         let frame = self.0[i].frame();
         if phase != LivePhase::Paused {
@@ -430,5 +482,36 @@ mod tests {
         hub.finish_live("t1", Some("th"), "theonebot", LivePhase::Done);
         let snap: Value = serde_json::from_str(&hub.live_snapshot()).unwrap();
         assert_eq!(snap["turns"], json!([]));
+    }
+
+    #[test]
+    fn swarm_live_frames_include_swarm_id_and_node_key_when_present() {
+        let mut turns = LiveTurns::default();
+        let plain = turns.write("t_plain", Some("th"), "theonebot", 0, "hello");
+        assert!(plain.get("swarm_id").is_none());
+        assert!(plain.get("node_key").is_none());
+
+        let swarm_f = turns.write_with_meta(
+            "t_sw",
+            None,
+            Some("swm_123"),
+            Some("api"),
+            "claude",
+            0,
+            "editing routes",
+        );
+        assert_eq!(swarm_f["swarm_id"], "swm_123");
+        assert_eq!(swarm_f["node_key"], "api");
+        let done_f = turns.finish_with_meta(
+            "t_sw",
+            None,
+            Some("swm_123"),
+            Some("api"),
+            "claude",
+            LivePhase::Done,
+        );
+        assert_eq!(done_f["swarm_id"], "swm_123");
+        assert_eq!(done_f["node_key"], "api");
+        assert_eq!(done_f["done"], true);
     }
 }

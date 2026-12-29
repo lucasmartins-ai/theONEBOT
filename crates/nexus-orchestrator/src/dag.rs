@@ -8,13 +8,14 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nexus_harness::{WorktreeManager, run_cli_worker_in_worktree};
+use nexus_harness::{WorktreeManager, run_cli_worker_in_worktree_streaming};
 use nexus_ledger::{Ledger, NewApproval, NewTask, Task};
 use nexus_memory::prune_output;
-use nexus_protocol::{lang::pick, tr};
 use nexus_protocol::{EventType, ProjectSpec, ProviderKind, Sensitivity, TaskStatus, new_id};
+use nexus_protocol::{lang::pick, tr};
 use nexus_router::{
-    ChatRequest, Message, ProviderError, RouteQuery, Router, RouterError, breaker, resolve_route,
+    Candidate, ChatRequest, Message, ProviderError, RouteQuery, Router, RouterError, StreamEvent,
+    breaker, resolve_route,
 };
 use nexus_security::DlpRedactor;
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,47 @@ pub struct RecoveryItem {
     pub checkpoint: Option<TaskCheckpoint>,
 }
 
+pub type StageCallback = Arc<dyn Fn(PipelineStage) + Send + Sync>;
+pub type StreamCallback = Arc<dyn Fn(&StreamEvent) + Send + Sync>;
+
+/// Optional execution hooks and routing hints for [`DagOrchestrator::run_code_task_with_options`].
+#[derive(Clone, Default)]
+pub struct CodeTaskOptions {
+    pub preferred_source: Option<String>,
+    pub extra_instruction: Option<String>,
+    pub on_stage: Option<StageCallback>,
+    pub on_stream: Option<StreamCallback>,
+}
+
+/// Read-only helper proposing a standard deterministic verification command from
+/// top-level manifest files without running unconfigured scripts.
+pub fn detect_verify_command(repo_path: &Path) -> Option<String> {
+    if repo_path.join("Cargo.toml").is_file() {
+        return Some("cargo test".to_owned());
+    }
+    let pkg = repo_path.join("package.json");
+    if pkg.is_file()
+        && let Ok(raw) = std::fs::read_to_string(&pkg)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+        && v.get("scripts")
+            .and_then(|s| s.get("test"))
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| !t.trim().is_empty() && !t.contains("no test specified"))
+    {
+        if repo_path.join("bun.lock").is_file() || repo_path.join("bun.lockb").is_file() {
+            return Some("bun test".to_owned());
+        }
+        return Some("npm test".to_owned());
+    }
+    if repo_path.join("go.mod").is_file() {
+        return Some("go test ./...".to_owned());
+    }
+    if repo_path.join("pyproject.toml").is_file() || repo_path.join("pytest.ini").is_file() {
+        return Some("pytest".to_owned());
+    }
+    None
+}
+
 #[derive(Clone)]
 pub struct DagOrchestrator {
     ledger: Ledger,
@@ -123,6 +165,18 @@ impl DagOrchestrator {
 
     pub fn worktrees(&self) -> &WorktreeManager {
         &self.worktrees
+    }
+
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    pub fn router(&self) -> &Arc<Router> {
+        &self.router
+    }
+
+    pub fn dlp(&self) -> &DlpRedactor {
+        &self.dlp
     }
 
     /// Recruits a child sub-agent under `parent_task_id`, enforcing
@@ -258,6 +312,24 @@ impl DagOrchestrator {
         task_id: &str,
         project: &ProjectSpec,
         require_merge_approval: bool,
+    ) -> Result<CodeTaskOutcome> {
+        self.run_code_task_with_options(
+            task_id,
+            project,
+            require_merge_approval,
+            CodeTaskOptions::default(),
+        )
+        .await
+    }
+
+    /// Variant of [`Self::run_code_task`] with stage/stream callbacks, explicit
+    /// provider preference, and extra prompt instructions (used by [`SwarmRunner`]).
+    pub async fn run_code_task_with_options(
+        &self,
+        task_id: &str,
+        project: &ProjectSpec,
+        require_merge_approval: bool,
+        opts: CodeTaskOptions,
     ) -> Result<CodeTaskOutcome> {
         let task = self
             .ledger
@@ -398,8 +470,11 @@ impl DagOrchestrator {
 
             // --- Stage 1: Coder CLI worker inside isolated worktree
             if cp.stage == PipelineStage::Coding {
+                if let Some(cb) = &opts.on_stage {
+                    cb(PipelineStage::Coding);
+                }
                 match self
-                    .run_coder_stage(task_id, &task, project, &handle.worktree_path, &cp)
+                    .run_coder_stage(task_id, &task, project, &handle.worktree_path, &cp, &opts)
                     .await?
                 {
                     CoderOutcome::Completed {
@@ -482,6 +557,9 @@ impl DagOrchestrator {
 
             // --- Stage 2a: Deterministic Verifier (0 tokens)
             if cp.stage == PipelineStage::Verifying {
+                if let Some(cb) = &opts.on_stage {
+                    cb(PipelineStage::Verifying);
+                }
                 let verify = run_deterministic_verify(&handle.worktree_path, project).await;
                 self.ledger
                     .append_event(
@@ -546,6 +624,9 @@ impl DagOrchestrator {
 
             // --- Stage 2b: Cross-Family Review (author_family != reviewer_family)
             if cp.stage == PipelineStage::Reviewing {
+                if let Some(cb) = &opts.on_stage {
+                    cb(PipelineStage::Reviewing);
+                }
                 let diff = WorktreeManager::diff(&handle.worktree_path, &cp.base_sha).await?;
                 let review_prompt = self
                     .dlp
@@ -684,6 +765,9 @@ impl DagOrchestrator {
 
             // --- Stage 3: Finalizing (commit approved diff + optional atomic Tier 2 merge gate)
             if cp.stage == PipelineStage::Finalizing {
+                if let Some(cb) = &opts.on_stage {
+                    cb(PipelineStage::Finalizing);
+                }
                 if self.is_cancelled(task_id).await? {
                     return Ok(CodeTaskOutcome::Cancelled {
                         task_id: task_id.to_owned(),
@@ -702,8 +786,11 @@ impl DagOrchestrator {
                     .unwrap_or_else(|| "reviewer".into());
                 if cp.require_merge_approval {
                     cp.stage = PipelineStage::AwaitingMergeApproval;
-                    cp.approved_head_sha = WorktreeManager::head_sha(&handle.worktree_path).await.ok();
-                    cp.target_branch = WorktreeManager::current_branch(Path::new(&cp.repo_path)).await.ok();
+                    cp.approved_head_sha =
+                        WorktreeManager::head_sha(&handle.worktree_path).await.ok();
+                    cp.target_branch = WorktreeManager::current_branch(Path::new(&cp.repo_path))
+                        .await
+                        .ok();
                     let cp_json = serde_json::to_string(&cp)?;
                     let approval_id = new_id("apr");
                     let summary = format!(
@@ -774,6 +861,9 @@ impl DagOrchestrator {
                 }
 
                 cp.stage = PipelineStage::Completed;
+                if let Some(cb) = &opts.on_stage {
+                    cb(PipelineStage::Completed);
+                }
                 if !self
                     .persist_checkpoint(task_id, TaskStatus::Done, &cp, None)
                     .await?
@@ -831,7 +921,11 @@ impl DagOrchestrator {
                 ),
             )));
         }
-        if !self.ledger.has_approved_tool(task_id, "git.merge_main").await? {
+        if !self
+            .ledger
+            .has_approved_tool(task_id, "git.merge_main")
+            .await?
+        {
             return Err(OrchestratorError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!("task `{task_id}` has no APPROVED git.merge_main record"),
@@ -853,10 +947,7 @@ impl DagOrchestrator {
             .redact(&task.objective)
             .map(|r| r.text)
             .unwrap_or_else(|_| "approved task".to_owned());
-        let commit_msg = format!(
-            "merge({task_id}): {}",
-            prune_output(&safe_objective, 72)
-        );
+        let commit_msg = format!("merge({task_id}): {}", prune_output(&safe_objective, 72));
         let merge_sha = WorktreeManager::merge_branch_verified(
             &repo_path,
             &branch_name,
@@ -866,7 +957,11 @@ impl DagOrchestrator {
         )
         .await?;
         let mut cleanup_note = pick("Worktree cleaned up.", "Worktree limpo.").to_owned();
-        if let Some(wt_str) = cp.worktree_path.as_deref().or(task.worktree_path.as_deref()) {
+        if let Some(wt_str) = cp
+            .worktree_path
+            .as_deref()
+            .or(task.worktree_path.as_deref())
+        {
             let root = self.worktrees.worktrees_root();
             let wt_path = Path::new(wt_str);
             let confined = nexus_protocol::os::canonicalize(root)
@@ -878,10 +973,17 @@ impl DagOrchestrator {
                     WorktreeManager::remove(&repo_path, wt_path, Some(&branch_name), true).await
                 {
                     tracing::warn!(task_id, error = %e, "worktree cleanup after merge failed");
-                    cleanup_note = tr!("Warning: worktree cleanup failed ({e}).", "Aviso: limpeza do worktree falhou ({e}).");
+                    cleanup_note = tr!(
+                        "Warning: worktree cleanup failed ({e}).",
+                        "Aviso: limpeza do worktree falhou ({e})."
+                    );
                 }
             } else {
-                cleanup_note = pick("Warning: the worktree is outside the managed root and was not removed.", "Aviso: worktree fora da raiz gerenciada não foi removido.").to_owned();
+                cleanup_note = pick(
+                    "Warning: the worktree is outside the managed root and was not removed.",
+                    "Aviso: worktree fora da raiz gerenciada não foi removido.",
+                )
+                .to_owned();
             }
         }
         cp.stage = PipelineStage::Completed;
@@ -889,7 +991,10 @@ impl DagOrchestrator {
             .persist_checkpoint(task_id, TaskStatus::Done, &cp, None)
             .await?;
         if !saved {
-            tracing::warn!(task_id, "task checkpoint not updated after merge (possibly cancelled)");
+            tracing::warn!(
+                task_id,
+                "task checkpoint not updated after merge (possibly cancelled)"
+            );
         }
         let _ = self
             .ledger
@@ -927,11 +1032,20 @@ impl DagOrchestrator {
         project: &ProjectSpec,
         wt_path: &Path,
         cp: &TaskCheckpoint,
+        opts: &CodeTaskOptions,
     ) -> Result<CoderOutcome> {
         let mut prompt_text = format!(
             "Implement the following objective in the current git worktree:\n{}\n",
             task.objective
         );
+        if let Some(extra) = opts
+            .extra_instruction
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prompt_text.push_str(&format!("\n{extra}\n"));
+        }
         if let Some(fb) = &cp.last_feedback {
             prompt_text.push_str(&format!("\nPrevious round feedback to address:\n{fb}\n"));
         }
@@ -954,7 +1068,8 @@ impl DagOrchestrator {
             cache_affinity_slot: cp.author_slot.as_deref(),
             sensitivity: task.sensitivity,
         };
-        let mut candidates = resolve_route(self.router.config(), &query)
+        let cfg = self.router.config();
+        let mut candidates = resolve_route(&cfg, &query)
             .map_err(|e| OrchestratorError::Router(RouterError::Route(e)))?;
         if coder_override.is_none()
             && let Some(warm_slot) = query.cache_affinity_slot
@@ -963,6 +1078,16 @@ impl DagOrchestrator {
         {
             let warm = candidates.remove(pos);
             candidates.insert(0, warm);
+        }
+        if coder_override.is_none()
+            && task.sensitivity != Sensitivity::LocalOnly
+            && let Some(pref) = opts
+                .preferred_source
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        {
+            candidates = reorder_with_preferred_source(&cfg, candidates, pref);
         }
 
         let now = now_secs();
@@ -1006,7 +1131,11 @@ impl DagOrchestrator {
 
             let result = match tokio::time::timeout(
                 WORKER_TIMEOUT,
-                run_cli_worker_in_worktree(c.spec, wt_path, &req),
+                run_cli_worker_in_worktree_streaming(c.spec, wt_path, &req, |ev| {
+                    if let Some(cb) = &opts.on_stream {
+                        cb(ev);
+                    }
+                }),
             )
             .await
             {
@@ -1304,6 +1433,53 @@ fn is_review_approved(text: &str) -> bool {
         || first.starts_with("APPROVED:")
         || first.starts_with("APPROVED.")
         || first.starts_with("APPROVED!")
+}
+
+fn slot_matches_source(spec: &nexus_protocol::SlotSpec, source: &str) -> bool {
+    if spec.kind != ProviderKind::CliSub {
+        return false;
+    }
+    let norm = source.trim().to_ascii_lowercase();
+    let driver = spec.driver.as_deref().unwrap_or("");
+    let family = spec.model_family.to_ascii_lowercase();
+    match norm.as_str() {
+        "claude" | "claude-code" => driver == "claude-code" || family == "claude",
+        "codex" | "codex-cli" => driver == "codex-cli" || family == "openai",
+        "antigravity" | "gemini" => {
+            matches!(driver, "gemini-cli" | "antigravity-cli") || family == "gemini"
+        }
+        "grok" | "grok-build" => driver == "grok-build" || family == "grok" || family == "xai",
+        _ => false,
+    }
+}
+
+fn reorder_with_preferred_source<'c>(
+    config: &'c nexus_protocol::Config,
+    existing: Vec<Candidate<'c>>,
+    source: &str,
+) -> Vec<Candidate<'c>> {
+    let mut out = Vec::with_capacity(existing.len() + 2);
+    let mut seen = std::collections::HashSet::new();
+
+    for c in &existing {
+        if slot_matches_source(c.spec, source) && seen.insert(c.slot_id) {
+            out.push(*c);
+        }
+    }
+    for (slot_id, spec) in &config.accounts.slots {
+        if slot_matches_source(spec, source) && seen.insert(slot_id.as_str()) {
+            out.push(Candidate {
+                slot_id: slot_id.as_str(),
+                spec,
+            });
+        }
+    }
+    for c in existing {
+        if seen.insert(c.slot_id) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn min_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {

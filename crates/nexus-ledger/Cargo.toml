@@ -8,7 +8,9 @@ publish.workspace = true
 [dependencies]
 nexus-protocol.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 tempfile.workspace = true

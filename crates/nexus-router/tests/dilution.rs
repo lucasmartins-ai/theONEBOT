@@ -86,7 +86,8 @@ window_5h_call_cap = 10
         *counts.entry(out.slot_id).or_default() += 1;
     }
 
-    let pool_a_calls = counts.get("a1").copied().unwrap_or(0) + counts.get("a2").copied().unwrap_or(0);
+    let pool_a_calls =
+        counts.get("a1").copied().unwrap_or(0) + counts.get("a2").copied().unwrap_or(0);
     let pool_b_calls = counts.get("b1").copied().unwrap_or(0);
     assert!(
         pool_a_calls >= 2 && pool_b_calls >= 2,
@@ -243,4 +244,105 @@ base_url = "{}"
         }
         other => panic!("unexpected error: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn dilute_quota_keeps_free_slots_before_paid_and_uses_max_pool_weight() {
+    let free_a = Mock::start(|_| text_reply(&["free-a"], 100, 20)).await;
+    let free_b1 = Mock::start(|_| text_reply(&["free-b1"], 100, 20)).await;
+    let free_b2 = Mock::start(|_| text_reply(&["free-b2"], 100, 20)).await;
+    let free_b3 = Mock::start(|_| text_reply(&["free-b3"], 100, 20)).await;
+    let paid_api = Mock::start(|_| text_reply(&["paid"], 100, 20)).await;
+
+    let accounts = format!(
+        r#"
+[slots.free-a]
+kind = "local"
+provider = "openai-compat"
+model_family = "fam-a"
+model = "m-a"
+base_url = "{}"
+quota_pool = "pool-a"
+weight = 2
+window_5h_call_cap = 20
+
+[slots.free-b1]
+kind = "local"
+provider = "openai-compat"
+model_family = "fam-b"
+model = "m-b"
+base_url = "{}"
+quota_pool = "pool-b"
+weight = 2
+window_5h_call_cap = 20
+
+[slots.free-b2]
+kind = "local"
+provider = "openai-compat"
+model_family = "fam-b"
+model = "m-b"
+base_url = "{}"
+quota_pool = "pool-b"
+weight = 2
+window_5h_call_cap = 20
+
+[slots.free-b3]
+kind = "local"
+provider = "openai-compat"
+model_family = "fam-b"
+model = "m-b"
+base_url = "{}"
+quota_pool = "pool-b"
+weight = 2
+window_5h_call_cap = 20
+
+[slots.paid-api]
+kind = "local"
+provider = "openai-compat"
+model_family = "fam-p"
+model = "m-paid"
+base_url = "{}"
+quota_pool = "pool-paid"
+weight = 10
+daily_cap_usd = 16.0
+cost_per_1m_in = 15.0
+cost_per_1m_out = 75.0
+"#,
+        free_a.base_url, free_b1.base_url, free_b2.base_url, free_b3.base_url, paid_api.base_url
+    );
+
+    let f = fixture(
+        config_with_strategy(
+            &accounts,
+            "dilute_quota",
+            &["paid-api", "free-a", "free-b1", "free-b2", "free-b3"],
+        ),
+        &[],
+    )
+    .await;
+    let q = RouteQuery::role("triage");
+
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for _ in 0..8 {
+        let out = f.router.call("t1", &q, &ask(), &mut |_| {}).await.unwrap();
+        *counts.entry(out.slot_id).or_default() += 1;
+    }
+
+    assert_eq!(
+        counts.get("paid-api").copied().unwrap_or(0),
+        0,
+        "paid slot was promoted over healthy $0 slots: {counts:?}"
+    );
+    let pool_a_calls = counts.get("free-a").copied().unwrap_or(0);
+    let pool_b_calls = counts.get("free-b1").copied().unwrap_or(0)
+        + counts.get("free-b2").copied().unwrap_or(0)
+        + counts.get("free-b3").copied().unwrap_or(0);
+    assert_eq!(
+        pool_a_calls, 4,
+        "pool-a should get half the calls (no 3x inflation on pool-b): {counts:?}"
+    );
+    assert_eq!(
+        pool_b_calls, 4,
+        "pool-b should get half the calls (max weight, not sum): {counts:?}"
+    );
 }

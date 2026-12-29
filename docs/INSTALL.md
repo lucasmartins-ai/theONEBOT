@@ -96,6 +96,7 @@ Output goes to `apps/desktop/dist/`. The script only builds and packages; it nev
 
 ## Next steps
 
+- **Add extra seats, API keys & local Ollama with clicks:** manage accounts, browser OAuth sign-in, isolated `.claude-*` seats, workspace/memory sync, OS Keychain keys, and localhost discovery in [docs/ACCOUNTS.md](ACCOUNTS.md).
 - **Use from your phone (desktop app):** set up Tailscale Serve and QR pairing in [docs/REMOTE.md](REMOTE.md).
 - **Use over WhatsApp (macOS and Linux from source):** desktop packages do not ship `nexus-whatsapp`; build and run with `NEXUS_START_WHATSAPP=1` following [docs/WHATSAPP.md](WHATSAPP.md).
 - **Daily briefings and Ideas:** wire your own JSON signals script in [docs/SIGNALS.md](SIGNALS.md).
@@ -198,6 +199,7 @@ O resultado fica em `apps/desktop/dist/`. O script só compila e empacota; não 
 
 ## Próximos passos
 
+- **Cadastrar perfis extras, chaves de API e Ollama sem terminal:** gerencie contas, login OAuth pelo navegador, perfis isolados `.claude-*`, sincronização de projetos/memórias, chaves no Cofre do SO e detecção de servidores locais em [docs/ACCOUNTS.md](ACCOUNTS.md#portugu%C3%AAs).
 - **Usar pelo celular (app desktop):** configure Tailscale Serve e pareamento por QR code em [docs/REMOTE.md](REMOTE.md).
 - **Usar pelo WhatsApp (macOS e Linux pelo código):** os instaladores desktop não incluem o `nexus-whatsapp`; compile e rode com `NEXUS_START_WHATSAPP=1` seguindo [docs/WHATSAPP.md](WHATSAPP.md#whatsapp-no-theonebot).
 - **Briefings diários e Ideias:** conecte seu próprio script de sinais JSON em [docs/SIGNALS.md](SIGNALS.md#script-de-sinais).

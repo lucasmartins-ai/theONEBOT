@@ -12,6 +12,7 @@ import {
   Database,
   FileDiff,
   FolderGit2,
+  GitFork,
   HeartPulse,
   LayoutGrid,
   Lightbulb,
@@ -35,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ClaudeProfileInfo,
   ExternalSession,
   ExternalSource,
   ProjectInfo,
@@ -43,6 +45,7 @@ import type {
   ThreadSummary,
 } from '../api/client';
 import type { ColorMode } from '../theme/types';
+import type { SwarmListItem } from '../api/swarm';
 import { buildSimpleModeUrl, type UiMode } from '../utils/uiMode';
 import { RingEmblem, type RingState } from './RingEmblem';
 import { useBusyPlaces } from './MascotHub';
@@ -53,6 +56,7 @@ import { sidebarMsg } from '../i18n/messages/sidebar';
 
 export type WorkspaceView =
   | 'chat'
+  | 'swarms'
   | 'feed'
   | 'ideas'
   | 'goals'
@@ -85,10 +89,13 @@ interface SidebarProps {
   projects: ProjectInfo[];
   activeProjectId: string | null;
   externalSessions: ExternalSession[];
+  claudeProfiles?: ClaudeProfileInfo[];
   activeExternalSession: { source: string; sessionId: string } | null;
   tasks: TaskItem[];
   slots: SlotStatus[];
   approvalsCount: number;
+  swarms?: readonly SwarmListItem[];
+  swarmAttentionCount?: number;
   sseConnected: boolean;
   ringState?: RingState;
   mobileOpen: boolean;
@@ -98,6 +105,7 @@ interface SidebarProps {
   onOpenCommandPalette: () => void;
   onSelectThread: (threadId: string) => void;
   onNewThread: () => void;
+  onQuickNewSwarm?: (projectId?: string) => void;
   onSelectProject: (projectId: string | null) => void;
   onSelectExternalSession: (projectId: string, source: string, sessionId: string) => void;
   onStartNewExternalSession: (projectId: string, source: ExternalSource) => void;
@@ -162,10 +170,13 @@ export function Sidebar({
   projects,
   activeProjectId,
   externalSessions,
+  claudeProfiles = [],
   activeExternalSession,
   tasks,
   slots,
   approvalsCount,
+  swarms = [],
+  swarmAttentionCount = 0,
   sseConnected,
   ringState = 'idle',
   mobileOpen,
@@ -175,6 +186,7 @@ export function Sidebar({
   onOpenCommandPalette,
   onSelectThread,
   onNewThread,
+  onQuickNewSwarm,
   onSelectProject,
   onSelectExternalSession,
   onStartNewExternalSession,
@@ -198,6 +210,7 @@ export function Sidebar({
   const [threadsExpanded, setThreadsExpanded] = useState(true);
   const [projectSearch, setProjectSearch] = useState('');
   const [projectSourceFilter, setProjectSourceFilter] = useState<'all' | ExternalSource>('all');
+  const [projectProfileFilter, setProjectProfileFilter] = useState<'all' | string>('all');
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [showAllProjects, setShowAllProjects] = useState(false);
   const [threadSearch, setThreadSearch] = useState('');
@@ -279,6 +292,9 @@ export function Sidebar({
     const map = new Map<string, ExternalSession[]>();
     for (const s of externalSessions) {
       if (projectSourceFilter !== 'all' && s.source !== projectSourceFilter) continue;
+      if (projectProfileFilter !== 'all' && !(s.source === 'claude-code' && s.profile === projectProfileFilter)) {
+        continue;
+      }
       const arr = map.get(s.project_id);
       if (arr) {
         arr.push(s);
@@ -287,11 +303,20 @@ export function Sidebar({
       }
     }
     return map;
-  }, [externalSessions, projectSourceFilter]);
+  }, [externalSessions, projectSourceFilter, projectProfileFilter]);
+
+  const realProjects = useMemo(
+    () =>
+      projects.filter(
+        (p) => !p.project_id.startsWith('tsk_') && !p.repo_path.includes('/runtime/worktrees/'),
+      ),
+    [projects],
+  );
 
   const filteredProjects = useMemo(() => {
     const q = projectSearch.trim().toLowerCase();
-    return projects.filter((p) => {
+    return realProjects.filter((p) => {
+      if (projectProfileFilter !== 'all' && !sessionsByProject.has(p.project_id)) return false;
       if (projectSourceFilter === 'claude-code' && (p.counts?.claude ?? 0) === 0) return false;
       if (projectSourceFilter === 'antigravity' && (p.counts?.antigravity ?? 0) === 0)
         return false;
@@ -304,7 +329,7 @@ export function Sidebar({
         p.repo_path.toLowerCase().includes(q)
       );
     });
-  }, [projects, projectSearch, projectSourceFilter]);
+  }, [realProjects, projectSearch, projectSourceFilter, projectProfileFilter, sessionsByProject]);
 
   const visibleProjects =
     showAllProjects || projectSearch.trim().length > 0
@@ -326,10 +351,37 @@ export function Sidebar({
     setExpandedProjectIds((prev) => ({ ...prev, [projectId]: !prev[projectId] }));
   };
 
+  const swarmStats = useMemo(() => {
+    const byProject = new Map<string, { active: number; attention: number }>();
+    let activeTotal = 0;
+    for (const s of swarms) {
+      const isActive =
+        s.status === 'PLANNING' ||
+        s.status === 'AWAITING_PLAN' ||
+        s.status === 'RUNNING' ||
+        s.status === 'PAUSED';
+      const needsOk =
+        s.status !== 'DONE' &&
+        s.status !== 'CANCELLED' &&
+        (s.status === 'AWAITING_PLAN' ||
+          s.node_counts.awaiting_merge > 0 ||
+          s.node_counts.blocked > 0 ||
+          s.node_counts.failed > 0);
+      if (isActive) activeTotal += 1;
+      if (!s.project_id) continue;
+      const cur = byProject.get(s.project_id) ?? { active: 0, attention: 0 };
+      if (isActive) cur.active += 1;
+      if (needsOk) cur.attention += 1;
+      byProject.set(s.project_id, cur);
+    }
+    return { byProject, activeTotal };
+  }, [swarms]);
+
   const tools: {
     id: Exclude<
       WorkspaceView,
       | 'chat'
+      | 'swarms'
       | 'feed'
       | 'ideas'
       | 'goals'
@@ -458,6 +510,17 @@ export function Sidebar({
           {(
             [
               { id: 'chat', label: c('navMain'), icon: MessageSquare, badge: undefined },
+              {
+                id: 'swarms',
+                label: tr('swarms'),
+                icon: GitFork,
+                badge:
+                  swarmAttentionCount > 0
+                    ? swarmAttentionCount
+                    : swarmStats.activeTotal > 0
+                      ? swarmStats.activeTotal
+                      : undefined,
+              },
               {
                 id: 'feed',
                 label: c('navFeed'),
@@ -834,53 +897,155 @@ export function Sidebar({
           </div>
         </button>
 
-        <button
-          type="button"
-          onClick={onCollapseDesktop}
-          title={tr('collapseSidebar')}
-          className="neu-btn hidden h-8 pointer-coarse:h-11 w-8 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted md:flex"
-        >
-          <PanelLeftClose className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label={tr('closeMenu')}
-          className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-muted md:hidden"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onOpenCommandPalette();
+            }}
+            title={tr('commandPalette')}
+            aria-label={tr('commandPalette')}
+            className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-muted md:hidden"
+          >
+            <Search className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onCollapseDesktop}
+            title={tr('collapseSidebar')}
+            className="neu-btn hidden h-8 pointer-coarse:h-11 w-8 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted md:flex"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label={tr('closeMenu')}
+            className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-muted md:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Primary New Chat + Quick Palette */}
+      {/* Primary New Swarm + New Chat */}
       <div className="flex items-center gap-1.5 px-3.5 pb-3">
+        <button
+          type="button"
+          onClick={() => {
+            if (onQuickNewSwarm) onQuickNewSwarm();
+            else onSelectView('swarms');
+            onCloseMobile();
+          }}
+          className="neu-btn-gold flex min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold tracking-wide"
+        >
+          <GitFork className="h-3.5 w-3.5 shrink-0 stroke-[2.2]" />
+          <span className="truncate">{tr('newSwarm')}</span>
+        </button>
         <button
           type="button"
           onClick={() => {
             onNewThread();
             onCloseMobile();
           }}
-          className="neu-btn-gold flex flex-1 items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold tracking-wide"
+          className="neu-btn flex min-w-0 flex-1 items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium lb-text"
         >
-          <Plus className="h-4 w-4 stroke-[2.4]" />
-          <span>{tr('newChat')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            onCloseMobile();
-            onOpenCommandPalette();
-          }}
-          title={tr('commandPalette')}
-          className="neu-btn flex h-10 pointer-coarse:h-11 items-center justify-center gap-1 px-2.5 font-mono text-2xs lb-text-muted"
-        >
-          <Search className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">⌘K</span>
+          <Plus className="h-3.5 w-3.5 shrink-0 stroke-[2.2]" />
+          <span className="truncate">{tr('newChat')}</span>
         </button>
       </div>
 
-      {/* Scrollable T3-Style Projects Tree + Conversations */}
+      {/* Scrollable T3-Style Workspace + Projects Tree + Conversations */}
       <div className="lb-scroll-y flex-1 space-y-4 px-3 pb-3">
+        {/* WORKSPACE ENTRY POINTS (Swarms-first) */}
+        <nav aria-label={tr('workspace')} className="space-y-0.5">
+          <span className="mb-1 block px-1 font-mono text-2xs font-semibold uppercase tracking-[0.14em] text-[var(--lb-text-dim)]">
+            {tr('workspace')}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              onSelectView('swarms');
+              onCloseMobile();
+            }}
+            className={`flex min-h-[34px] pointer-coarse:min-h-[44px] w-full items-center justify-between gap-2 rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 text-[12.5px] font-medium transition ${
+              view === 'swarms'
+                ? 'neu-active text-[color:var(--lb-gold-hi)]'
+                : 'text-[var(--lb-text-muted)] hover:bg-[var(--lb-surface-hi)] hover:text-[var(--lb-text)]'
+            }`}
+          >
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <GitFork
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  view === 'swarms' ? 'lb-text-accent' : 'lb-text-dim'
+                }`}
+              />
+              <span className="truncate">{tr('swarms')}</span>
+            </span>
+            {(swarmAttentionCount > 0 || swarmStats.activeTotal > 0) && (
+              <span
+                className={`inline-flex items-center gap-1 font-mono text-2xs font-semibold tabular-nums ${
+                  swarmAttentionCount > 0 ? 'text-amber-400' : 'text-emerald-300'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    swarmAttentionCount > 0 ? 'bg-amber-400' : 'animate-pulse bg-emerald-400'
+                  }`}
+                />
+                <span>{swarmAttentionCount > 0 ? swarmAttentionCount : swarmStats.activeTotal}</span>
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onOpenProjects();
+              onCloseMobile();
+            }}
+            className={`flex min-h-[34px] pointer-coarse:min-h-[44px] w-full items-center justify-between gap-2 rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 text-[12.5px] font-medium transition ${
+              view === 'projects' && activeProjectId === null
+                ? 'neu-active text-[color:var(--lb-gold-hi)]'
+                : 'text-[var(--lb-text-muted)] hover:bg-[var(--lb-surface-hi)] hover:text-[var(--lb-text)]'
+            }`}
+          >
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <FolderGit2
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  view === 'projects' ? 'lb-text-accent' : 'lb-text-dim'
+                }`}
+              />
+              <span className="truncate">{tr('projectsCount', { n: realProjects.length })}</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (mainThreadId) onSelectThread(mainThreadId);
+              else onSelectView('chat');
+              onCloseMobile();
+            }}
+            className={`flex min-h-[34px] pointer-coarse:min-h-[44px] w-full items-center justify-between gap-2 rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 text-[12.5px] font-medium transition ${
+              view === 'chat' && (!mainThreadId || activeThreadId === mainThreadId)
+                ? 'neu-active text-[color:var(--lb-gold-hi)]'
+                : 'text-[var(--lb-text-muted)] hover:bg-[var(--lb-surface-hi)] hover:text-[var(--lb-text)]'
+            }`}
+          >
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <MessageSquare
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  view === 'chat' ? 'lb-text-accent' : 'lb-text-dim'
+                }`}
+              />
+              <span className="truncate">{tr('chat')}</span>
+            </span>
+          </button>
+        </nav>
+
         {/* PROJECTS TREE SECTION (T3 Code Style) */}
         <section>
           <div className="mb-1.5 flex items-center justify-between px-1">
@@ -936,6 +1101,33 @@ export function Sidebar({
                   </button>
                 ))}
               </div>
+
+              {claudeProfiles.length > 1 && (
+                <div aria-label={tr('filterByAccount')} className="lb-tabs lb-tabs-tight px-1">
+                  <button
+                    type="button"
+                    onClick={() => setProjectProfileFilter('all')}
+                    aria-pressed={projectProfileFilter === 'all'}
+                    className="lb-tab"
+                  >
+                    {tr('allUsers')}
+                  </button>
+                  {claudeProfiles.map((prof) => (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      onClick={() => {
+                        setProjectProfileFilter(prof.id);
+                        setProjectSourceFilter('claude-code');
+                      }}
+                      aria-pressed={projectProfileFilter === prof.id}
+                      className="lb-tab"
+                    >
+                      {prof.id.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {projects.length > 6 && (
                 <div className="relative px-0.5">
@@ -1010,7 +1202,7 @@ export function Sidebar({
                             </span>
 
                             <span
-                              className="flex shrink-0 items-center"
+                              className="flex shrink-0 items-center gap-1.5"
                               title={[
                                 claudeCnt > 0 ? `${claudeCnt} Claude Code` : '',
                                 agyCnt > 0 ? `${agyCnt} Antigravity` : '',
@@ -1020,13 +1212,31 @@ export function Sidebar({
                                 .filter(Boolean)
                                 .join(' · ')}
                             >
-                              {counts && counts.active > 0 && (
-                                <span
-                                  role="img"
-                                  aria-label={tr('agentWorking')}
-                                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--lb-accent)]"
-                                />
-                              )}
+                              {(() => {
+                                const pSwarm = swarmStats.byProject.get(p.project_id);
+                                if (pSwarm && pSwarm.attention > 0) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1 font-mono text-2xs font-bold text-amber-400 tabular-nums">
+                                      <span
+                                        role="img"
+                                        aria-label={tr('waitingForYou')}
+                                        className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400"
+                                      />
+                                      <span>{pSwarm.attention}</span>
+                                    </span>
+                                  );
+                                }
+                                if ((pSwarm && pSwarm.active > 0) || (counts && counts.active > 0)) {
+                                  return (
+                                    <span
+                                      role="img"
+                                      aria-label={tr('agentWorking')}
+                                      className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--lb-accent)]"
+                                    />
+                                  );
+                                }
+                                return null;
+                              })()}
                             </span>
                           </button>
                         </div>
@@ -1034,21 +1244,37 @@ export function Sidebar({
                         {/* Nested T3 Conversations under Project */}
                         {isTreeOpen && (
                           <div className="mt-0.5 ml-3.5 space-y-0.5 border-l border-[var(--lb-border)] pl-2 pb-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const defaultEngine: ExternalSource =
-                                  projectSourceFilter === 'all'
-                                    ? 'claude-code'
-                                    : projectSourceFilter;
-                                onStartNewExternalSession(p.project_id, defaultEngine);
-                                onCloseMobile();
-                              }}
-                              className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 font-mono text-2xs text-[color:var(--lb-accent)]/90 transition hover:bg-[color:var(--lb-accent)]/10 hover:text-[color:var(--lb-gold-hi)]"
-                            >
-                              <Plus className="h-3 w-3" />
-                              <span>{tr('newChatHere')}</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const defaultEngine: ExternalSource =
+                                    projectSourceFilter === 'all'
+                                      ? 'claude-code'
+                                      : projectSourceFilter;
+                                  onStartNewExternalSession(p.project_id, defaultEngine);
+                                  onCloseMobile();
+                                }}
+                                className="flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs text-[color:var(--lb-accent)]/90 transition hover:bg-[color:var(--lb-accent)]/10 hover:text-[color:var(--lb-gold-hi)]"
+                              >
+                                <Plus className="h-3 w-3" />
+                                <span>{tr('newChatHere')}</span>
+                              </button>
+                              {p.is_git_repo !== false && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (onQuickNewSwarm) onQuickNewSwarm(p.project_id);
+                                    else onSelectProject(p.project_id);
+                                    onCloseMobile();
+                                  }}
+                                  className="flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs text-emerald-300/90 transition hover:bg-emerald-400/10 hover:text-emerald-200"
+                                >
+                                  <GitFork className="h-3 w-3" />
+                                  <span>{tr('newSwarmHere')}</span>
+                                </button>
+                              )}
+                            </div>
 
                             {pSessions.length === 0 ? (
                               <p className="px-2 py-1 font-mono text-2xs text-[var(--lb-text-dim)]">
@@ -1093,7 +1319,14 @@ export function Sidebar({
                                           {s.title || `${sourceShortLabel(s.source)} · ${s.session_id.slice(0, 8)}`}
                                         </span>
                                       </span>
-                                      <span className="shrink-0 font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">
+                                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">
+                                        {claudeProfiles.length > 1 &&
+                                          s.source === 'claude-code' &&
+                                          s.profile && (
+                                            <span className="rounded-[4px] border border-[var(--lb-border-strong)] px-1 text-[9px] uppercase lb-text-muted">
+                                              {s.profile.toUpperCase()}
+                                            </span>
+                                          )}
                                         {busy.sessions.has(`${s.source}:${s.session_id}`) ? (
                                           <span className="lb-text-accent">{tr('agentWorking')}</span>
                                         ) : (

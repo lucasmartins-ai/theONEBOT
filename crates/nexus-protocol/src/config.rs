@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{ProviderKind, UnknownVariant};
 
@@ -83,8 +83,14 @@ impl fmt::Display for KeyRef {
     }
 }
 
+impl Serialize for KeyRef {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 /// One `[slots.<slot_id>]` table.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlotSpec {
     pub kind: ProviderKind,
@@ -103,11 +109,8 @@ pub struct SlotSpec {
     /// Optional profile/config directory for multi-account CLI subscriptions
     /// (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`).
     pub profile_dir: Option<String>,
-    /// Optional extra environment variables injected into the CLI child process.
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
     /// Optional extra CLI flags appended to the driver's default command.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
     /// Logical upstream subscription / billing pool shared across slots
     /// (e.g. `"antigravity"`, `"claude-cli"`, `"codex-cli"`, `"local"`).
@@ -132,16 +135,29 @@ pub struct SlotSpec {
     /// Optional USD cost per 1M output tokens (used for `http_api` spend tracking & `daily_cap_usd`).
     #[serde(default)]
     pub cost_per_1m_out: Option<f64>,
+    /// Optional extra environment variables injected into the CLI child process.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 impl SlotSpec {
     /// Effective quota pool identifier: explicit `quota_pool`, else CLI driver
     /// or HTTP provider, else the slot id itself.
     pub fn effective_quota_pool<'a>(&'a self, slot_id: &'a str) -> &'a str {
-        if let Some(pool) = self.quota_pool.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(pool) = self
+            .quota_pool
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return pool;
         }
-        if let Some(drv) = self.driver.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(drv) = self
+            .driver
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return drv;
         }
         if let Some(prov) = self.provider {
@@ -162,14 +178,14 @@ impl SlotSpec {
 }
 
 /// `accounts.toml`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Accounts {
     pub slots: BTreeMap<String, SlotSpec>,
 }
 
 /// `[global]` in `routing.toml`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GlobalRouting {
     pub max_delegation_depth: u32,
@@ -178,7 +194,7 @@ pub struct GlobalRouting {
 }
 
 /// One `[roles.<role>]` table.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleSpec {
     pub strategy: Strategy,
@@ -187,7 +203,7 @@ pub struct RoleSpec {
 }
 
 /// `routing.toml`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Routing {
     pub global: GlobalRouting,
@@ -815,5 +831,25 @@ mod tests {
             .is_err()
         );
         assert!(toml::from_str::<Routing>(&format!("{base}[roles]\n[other]\n")).is_err());
+    }
+
+    #[test]
+    fn accounts_and_routing_roundtrip_toml_including_env() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["accounts", "routing", "memory"] {
+            let file = format!("{name}.example.toml");
+            std::fs::copy(repo_config_dir().join(&file), dir.path().join(&file)).unwrap();
+        }
+        let mut cfg = Config::load(dir.path()).unwrap();
+        if let Some(first) = cfg.accounts.slots.values_mut().next() {
+            first.env.insert("FOO".to_owned(), "bar".to_owned());
+        }
+        let acc_toml = toml::to_string_pretty(&cfg.accounts).unwrap();
+        let rt_toml = toml::to_string_pretty(&cfg.routing).unwrap();
+        let parsed_acc: Accounts = toml::from_str(&acc_toml).unwrap();
+        let parsed_rt: Routing = toml::from_str(&rt_toml).unwrap();
+        assert_eq!(parsed_acc, cfg.accounts);
+        assert_eq!(parsed_rt, cfg.routing);
+        validate(&parsed_acc, &parsed_rt).unwrap();
     }
 }

@@ -14,8 +14,8 @@ use nexus_ledger::{Ledger, NewTask, NewThread};
 use nexus_memory::{MemoryEngine, search_memory, sync_vault};
 use nexus_orchestrator::{CodeTaskOutcome, CronWatchdog, DagOrchestrator, import_hermes_crons};
 use nexus_protocol::{
-    ApprovalDecision, AutonomyMode, CircuitState, Config, EventType, KeyRef, MemoryConfig, NexusHome, PoliciesConfig, ProjectsConfig, Sensitivity, TaskStatus,
-    new_id,
+    ApprovalDecision, AutonomyMode, CircuitState, Config, EventType, KeyRef, MemoryConfig,
+    NexusHome, PoliciesConfig, ProjectsConfig, Sensitivity, TaskStatus, new_id,
 };
 use nexus_router::{ChatRequest, Message, RouteQuery, Router, RouterError, StreamEvent};
 use nexus_security::{DlpRedactor, Secret, SecretStore};
@@ -384,7 +384,7 @@ pub async fn run(cli: Cli, home: &NexusHome, secrets: Arc<dyn SecretStore>, io: 
             }
             Command::Cron(cmd) => cron_cmd(router, dlp, cmd, out).await,
             Command::Approvals(cmd) => approvals_cmd(router.ledger(), cmd, out).await,
-                Command::Tasks(cmd) => tasks_cmd(home, router, dlp, cmd, out).await,
+            Command::Tasks(cmd) => tasks_cmd(home, router, dlp, cmd, out).await,
             Command::Worktrees(WorktreesCommand::List) => worktrees_list(home, out),
             Command::Pc(cmd) => pc_cmd(home, cmd, out).await,
             Command::Browser(cmd) => browser_cmd(home, dlp, cmd, out).await,
@@ -508,15 +508,13 @@ async fn slots_reset(router: &Router, slot_id: &str, out: &mut dyn Write) -> any
     Ok(())
 }
 
-fn configured_slot<'a>(
-    router: &'a Router,
-    slot_id: &str,
-) -> anyhow::Result<&'a nexus_protocol::SlotSpec> {
+fn configured_slot(router: &Router, slot_id: &str) -> anyhow::Result<nexus_protocol::SlotSpec> {
     router
         .config()
         .accounts
         .slots
         .get(slot_id)
+        .cloned()
         .with_context(|| format!("unknown slot `{slot_id}`"))
 }
 
@@ -543,7 +541,7 @@ async fn slots_check(router: &Router, slot_id: &str, out: &mut dyn Write) -> any
         Some(format!("cap_24h_calls {c24}"))
     } else if over(spec.daily_token_cap, t24) {
         Some(format!("cap_24h_tokens {t24}"))
-    } else if !router.within_daily_cap(slot_id, spec).await? {
+    } else if !router.within_daily_cap(slot_id, &spec).await? {
         Some("cap_usd".to_owned())
     } else {
         None
@@ -610,7 +608,7 @@ async fn slots_record(
                 detail,
             };
             let until =
-                nexus_router::breaker::record_failure(ledger, slot_id, spec, &e, probe, now)
+                nexus_router::breaker::record_failure(ledger, slot_id, &spec, &e, probe, now)
                     .await?;
             if tokens_in > 0 || tokens_out > 0 || cache_read_tokens > 0 || cost > 0.0 {
                 ledger

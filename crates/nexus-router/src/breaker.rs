@@ -10,10 +10,10 @@ use crate::provider::ProviderError;
 /// Seconds an `OPEN` (auth-failed) slot waits before one re-probe.
 pub const OPEN_REPROBE_SECS: i64 = 3600;
 pub const DEFAULT_COOLDOWN_SECS: u64 = 60;
-/// Cap of the exponential backoff.
+/// Cap of exponential backoff.
 pub const BACKOFF_CAP_SECS: u64 = 3600;
-/// Cap of a provider-sent `Retry-After`.
-pub const RETRY_AFTER_CAP_SECS: u64 = 86_400;
+/// Cap of a provider-sent `Retry-After` or parsed quota reset window (7 days).
+pub const RETRY_AFTER_CAP_SECS: u64 = 7 * 86_400;
 /// How long a claimed half-open probe holds the slot before another caller may re-claim it.
 // ponytail: the probe lease is time-based, not owner-based. A probe that
 // outlives it (a stream longer than the lease) can overlap one more probe, and
@@ -122,6 +122,133 @@ pub async fn reset(ledger: &Ledger, slot_id: &str, now: i64) -> nexus_ledger::Re
     ledger.reset_slot(slot_id, now).await
 }
 
+/// Parses provider quota reset hints from rate-limit error text so multi-hour
+/// or multi-day limits (e.g. `"Resets in 116h52m46s"`, `"try again at Dec 26th, 2026 10:00 PM"`)
+/// park the slot until the real reset window instead of retrying every 15 minutes.
+pub fn parse_reset_delay_secs(detail: &str, now: i64) -> Option<u64> {
+    let lower = detail.to_ascii_lowercase();
+
+    for marker in ["resets in ", "retry in ", "try again in "] {
+        if let Some(idx) = lower.find(marker) {
+            let rest = &lower[idx + marker.len()..];
+            if let Some(secs) = parse_compact_duration(rest)
+                && secs > 0
+            {
+                return Some(secs.min(RETRY_AFTER_CAP_SECS));
+            }
+        }
+    }
+
+    if let Some(idx) = lower.find("try again at ") {
+        let rest = &lower[idx + "try again at ".len()..];
+        if let Some(target_epoch) = parse_month_day_year_time(rest)
+            && target_epoch > now
+        {
+            return Some(((target_epoch - now) as u64).min(RETRY_AFTER_CAP_SECS));
+        }
+    }
+
+    None
+}
+
+fn parse_compact_duration(s: &str) -> Option<u64> {
+    let mut total: u64 = 0;
+    let mut matched = false;
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let num_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == num_start {
+            break;
+        }
+        let n: u64 = s[num_start..i].parse().ok()?;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let unit_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let unit = &s[unit_start..i];
+        let mult = match unit {
+            "d" | "day" | "days" => 86_400,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1,
+            _ => break,
+        };
+        total = total.saturating_add(n.saturating_mul(mult));
+        matched = true;
+    }
+    matched.then_some(total)
+}
+
+fn parse_month_day_year_time(s: &str) -> Option<i64> {
+    let tokens: Vec<&str> = s
+        .split(|c: char| c.is_ascii_whitespace() || c == ',' || c == '.')
+        .filter(|t| !t.is_empty())
+        .take(6)
+        .collect();
+    if tokens.len() < 4 {
+        return None;
+    }
+    let month: u32 = match tokens[0] {
+        "jan" | "january" => 1,
+        "feb" | "february" => 2,
+        "mar" | "march" => 3,
+        "apr" | "april" => 4,
+        "may" => 5,
+        "jun" | "june" => 6,
+        "jul" | "july" => 7,
+        "aug" | "august" => 8,
+        "sep" | "sept" | "september" => 9,
+        "oct" | "october" => 10,
+        "nov" | "november" => 11,
+        "dec" | "december" => 12,
+        _ => return None,
+    };
+    let day_digits: String = tokens[1]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let day: u32 = day_digits.parse().ok()?;
+    let year: i64 = tokens[2].parse().ok()?;
+    if !(1..=31).contains(&day) || !(2024..=2100).contains(&year) {
+        return None;
+    }
+    let (h_str, m_str) = tokens[3].split_once(':')?;
+    let mut hour: u32 = h_str.parse().ok()?;
+    let minute: u32 = m_str
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    let ampm = tokens.get(4).copied().unwrap_or("");
+    if ampm.starts_with("pm") && hour < 12 {
+        hour += 12;
+    } else if ampm.starts_with("am") && hour == 12 {
+        hour = 0;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    Some(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60)
+}
+
 /// Persists a failed call. Returns the new `cooldown_until` when the slot
 /// went to `COOLDOWN`. `probe` = this call held the half-open probe.
 /// `error.detail()` must already be sanitized.
@@ -134,7 +261,10 @@ pub async fn record_failure(
     now: i64,
 ) -> nexus_ledger::Result<Option<i64>> {
     let retry_after = match error {
-        ProviderError::RateLimited { retry_after, .. } => *retry_after,
+        ProviderError::RateLimited {
+            retry_after,
+            detail,
+        } => (*retry_after).or_else(|| parse_reset_delay_secs(detail, now)),
         ProviderError::Transient { .. } => None,
         ProviderError::Auth { .. } => {
             ledger.record_open(slot_id, now, &error.to_string()).await?;
@@ -405,12 +535,22 @@ mod tests {
     #[tokio::test]
     async fn sign_in_check_reopens_only_an_open_slot() {
         let (_d, l) = ledger().await;
-        let limited = ProviderError::RateLimited { retry_after: None, detail: "x".into() };
-        record_failure(&l, "s", &spec(Some(10)), &limited, false, T0).await.unwrap();
+        let limited = ProviderError::RateLimited {
+            retry_after: None,
+            detail: "x".into(),
+        };
+        record_failure(&l, "s", &spec(Some(10)), &limited, false, T0)
+            .await
+            .unwrap();
         assert!(!l.reopen_slot("s", T0).await.unwrap());
         assert_eq!(state(&l).await.0, CircuitState::Cooldown);
-        let auth = ProviderError::Auth { status: 401, detail: "x".into() };
-        record_failure(&l, "s", &spec(Some(10)), &auth, false, T0).await.unwrap();
+        let auth = ProviderError::Auth {
+            status: 401,
+            detail: "x".into(),
+        };
+        record_failure(&l, "s", &spec(Some(10)), &auth, false, T0)
+            .await
+            .unwrap();
         assert!(l.reopen_slot("s", T0).await.unwrap());
         assert_eq!(state(&l).await, (CircuitState::Closed, None, 0));
     }
@@ -427,9 +567,15 @@ mod tests {
         assert_eq!(until, None);
         assert_eq!(state(&l).await, (CircuitState::Closed, None, 0));
         let denied = std::io::ErrorKind::PermissionDenied.into();
-        assert_eq!(ProviderError::from_spawn("claude", None, &denied).reason(), "transient");
+        assert_eq!(
+            ProviderError::from_spawn("claude", None, &denied).reason(),
+            "transient"
+        );
         let gone = Some(std::path::Path::new("/no/such/worktree"));
-        assert_eq!(ProviderError::from_spawn("claude", gone, &not_found).reason(), "transient");
+        assert_eq!(
+            ProviderError::from_spawn("claude", gone, &not_found).reason(),
+            "transient"
+        );
     }
 
     #[tokio::test]
@@ -440,13 +586,18 @@ mod tests {
             status: 401,
             detail: "no".into(),
         };
-        record_failure(&l, "s", &sp, &auth, false, T0).await.unwrap();
+        record_failure(&l, "s", &sp, &auth, false, T0)
+            .await
+            .unwrap();
         let later = T0 + OPEN_REPROBE_SECS;
         assert_eq!(acquire(&l, "s", later).await.unwrap(), PROBE);
         // A second caller while the probe is in flight is skipped.
         assert!(matches!(
             acquire(&l, "s", later).await.unwrap(),
-            Acquire::Skip { reason: "probe_in_flight", .. }
+            Acquire::Skip {
+                reason: "probe_in_flight",
+                ..
+            }
         ));
         record_success(&l, "s", true, later + 1).await.unwrap();
         assert_eq!(state(&l).await.0, CircuitState::Closed);
@@ -563,5 +714,34 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(state(&l).await.0, CircuitState::Cooldown);
+    }
+
+    #[test]
+    fn parses_real_provider_reset_windows() {
+        let agy = "Third-party quota reached. Resets in 116h52m46s.";
+        assert_eq!(
+            parse_reset_delay_secs(agy, T0),
+            Some(116 * 3600 + 52 * 60 + 46)
+        );
+        let dec24_noon = parse_month_day_year_time("dec 24th, 2026 12:00 pm").unwrap();
+        let codex = "You've hit your usage limit. try again at Dec 26th, 2026 10:00 PM.";
+        assert_eq!(parse_reset_delay_secs(codex, dec24_noon), Some(58 * 3600));
+        assert_eq!(
+            parse_reset_delay_secs("Please retry in 5 minutes", T0),
+            Some(300)
+        );
+        assert_eq!(parse_reset_delay_secs("no hint here", T0), None);
+        // Non-ASCII UTF-8 bytes and zero-duration hint falling through to absolute timestamp
+        assert_eq!(
+            parse_reset_delay_secs("Atenção ⚠️ resets in 2h30m — obrigado", T0),
+            Some(2 * 3600 + 30 * 60)
+        );
+        assert_eq!(
+            parse_reset_delay_secs(
+                "resets in 0s; try again at Dec. 26th, 2026 10:00 PM",
+                dec24_noon
+            ),
+            Some(58 * 3600)
+        );
     }
 }

@@ -123,15 +123,7 @@ export function applyExpiry(s: LiveState, now: number): LiveState {
  * takes its place: the saved reply, or a newer message of the user after a turn that
  * stopped without one.
  */
-export function liveTurnFor(
-  turns: Record<string, LiveTurn>,
-  threadId: string | null,
-  messages: ThreadMessage[],
-): LiveTurn | null {
-  if (!threadId) return null;
-  const turn = Object.values(turns)
-    .filter((t) => t.threadId === threadId)
-    .at(-1);
+export function visibleThreadTurn(turn: LiveTurn | null, messages: ThreadMessage[]): LiveTurn | null {
   if (!turn || turn.expired) return null;
   if (messages.some((m) => m.role === 'assistant' && m.task_id === turn.taskId)) return null;
   if (turn.endedAt !== null && turn.phase !== 'done') {
@@ -141,6 +133,18 @@ export function liveTurnFor(
     }
   }
   return turn;
+}
+
+export function liveTurnFor(
+  turns: Record<string, LiveTurn>,
+  threadId: string | null,
+  messages: ThreadMessage[],
+): LiveTurn | null {
+  if (!threadId) return null;
+  const turn = Object.values(turns)
+    .filter((t) => t.threadId === threadId)
+    .at(-1) ?? null;
+  return visibleThreadTurn(turn, messages);
 }
 
 /** Where a task happens: a conversation, or a session of a project. */
@@ -162,12 +166,38 @@ function place(taskId: string, at: TaskPlace) {
 let lastSeq = 0;
 
 let state = emptyLiveState;
-let expiryTimer: number | null = null;
+let activeWritingIds: string[] = [];
+let latestByThread: Record<string, LiveTurn> = {};
+let expiryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 const listeners = new Set<() => void>();
+
+function syncDerivedCaches(next: LiveState) {
+  const nextActive: string[] = [];
+  const nextByThread: Record<string, LiveTurn> = {};
+  for (const t of Object.values(next.turns)) {
+    if (t.phase === 'writing') nextActive.push(t.taskId);
+    if (t.threadId) nextByThread[t.threadId] = t;
+  }
+  if (
+    nextActive.length !== activeWritingIds.length ||
+    nextActive.some((id, idx) => id !== activeWritingIds[idx])
+  ) {
+    activeWritingIds = nextActive;
+  }
+  const prevKeys = Object.keys(latestByThread);
+  const nextKeys = Object.keys(nextByThread);
+  if (
+    prevKeys.length !== nextKeys.length ||
+    nextKeys.some((k) => latestByThread[k] !== nextByThread[k])
+  ) {
+    latestByThread = nextByThread;
+  }
+}
 
 function set(next: LiveState) {
   if (next === state) return;
   state = next;
+  syncDerivedCaches(next);
   // A page opened mid-turn did not see the task start.
   for (const t of Object.values(next.turns)) {
     if (t.threadId && !places[t.taskId]) place(t.taskId, { threadId: t.threadId });
@@ -176,10 +206,10 @@ function set(next: LiveState) {
   const waiting = Object.values(state.turns)
     .filter((t) => t.phase === 'done' && !t.expired && t.endedAt !== null)
     .map((t) => (t.endedAt as number) + REPLY_GRACE_MS);
-  if (expiryTimer !== null) window.clearTimeout(expiryTimer);
+  if (expiryTimer !== null) globalThis.clearTimeout(expiryTimer);
   expiryTimer = null;
   if (waiting.length > 0) {
-    expiryTimer = window.setTimeout(
+    expiryTimer = globalThis.setTimeout(
       () => {
         expiryTimer = null;
         set(applyExpiry(state, Date.now()));
@@ -230,6 +260,24 @@ export function useLiveTurns(): Record<string, LiveTurn> {
   return useSyncExternalStore(liveTurns.subscribe, get, get);
 }
 
+/** Focused selector for one task: re-renders only when that task changes. */
+export function useLiveTurnForTask(taskId: string | null | undefined): LiveTurn | null {
+  const get = () => (taskId ? (state.turns[taskId] ?? null) : null);
+  return useSyncExternalStore(liveTurns.subscribe, get, get);
+}
+
+/** Focused selector for the latest turn on a thread: ignores unrelated threads. */
+export function useLiveTurnForThread(threadId: string | null): LiveTurn | null {
+  const get = () => (threadId ? (latestByThread[threadId] ?? null) : null);
+  return useSyncExternalStore(liveTurns.subscribe, get, get);
+}
+
+/** Ordered IDs of turns currently writing (referentially stable unless set changes). */
+export function useActiveWritingTaskIds(): string[] {
+  const get = () => activeWritingIds;
+  return useSyncExternalStore(liveTurns.subscribe, get, get);
+}
+
 /** Tool steps per task. Changes once per step. */
 export function useTurnSteps(): Record<string, TurnStep[]> {
   const get = () => state.steps;
@@ -240,4 +288,16 @@ export function useTurnSteps(): Record<string, TurnStep[]> {
 export function useTaskPlaces(): Record<string, TaskPlace> {
   const get = () => places;
   return useSyncExternalStore(liveTurns.subscribe, get, get);
+}
+
+export function resetLiveTurnsForTest() {
+  if (expiryTimer !== null) {
+    globalThis.clearTimeout(expiryTimer);
+  }
+  expiryTimer = null;
+  state = emptyLiveState;
+  places = {};
+  activeWritingIds = [];
+  latestByThread = {};
+  lastSeq = 0;
 }

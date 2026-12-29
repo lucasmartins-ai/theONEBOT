@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTheme } from '../theme/ThemeProvider';
 
-/** Above this the text is shown as it comes: rebuilding a long reply 30 times a second is waste. */
+/** Above this the text is shown as it comes: rebuilding a long reply every frame is waste. */
 const MAX_SMOOTH_CHARS = 6_000;
-const TICK_MS = 33;
 
-/** How much of `target` to show next, given `shown`. Catches up in about a fifth of a second. */
+/** How much of `target` to show next, given `shown`. Catches up crisply over a few frames. */
 export function nextReveal(shown: string, target: string): string {
   // The daemon rewrote the text (a new step): start from what both have in common.
   if (!target.startsWith(shown)) {
@@ -15,10 +14,10 @@ export function nextReveal(shown: string, target: string): string {
   }
   const left = target.length - shown.length;
   if (left <= 0) return target;
-  return target.slice(0, shown.length + Math.max(2, Math.ceil(left / 5)));
+  return target.slice(0, shown.length + Math.max(4, Math.ceil(left / 3)));
 }
 
-/** Text that arrives in chunks, revealed at a steady pace. */
+/** Text that arrives in chunks, revealed in sync with display frames. */
 export function useSmoothText(target: string, active: boolean): string {
   const { preferences } = useTheme();
   const reduced =
@@ -32,8 +31,18 @@ export function useSmoothText(target: string, active: boolean): string {
   const pending = smooth && shown !== target;
   useEffect(() => {
     if (!pending) return;
-    const id = window.setInterval(() => setShown((s) => nextReveal(s, targetRef.current)), TICK_MS);
-    return () => window.clearInterval(id);
+    let alive = true;
+    let rafId = 0;
+    const step = () => {
+      if (!alive) return;
+      setShown((s) => nextReveal(s, targetRef.current));
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      alive = false;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [pending]);
   return smooth ? (target.startsWith(shown) ? shown : nextReveal(shown, target)) : target;
 }
