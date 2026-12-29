@@ -6225,8 +6225,12 @@ chain = ["gemini-sub"]
         let cp2 =
             ExternalResumeCheckpoint::parse(parked2.checkpoint_json.as_deref().unwrap()).unwrap();
         assert_eq!(cp2.attempts_done(), 2);
+    }
 
-        // Finalizing turns (`begin_finalize_external_turn`) are excluded from abort-time parking.
+    #[tokio::test]
+    async fn abort_all_external_ids_excludes_finalizing_turns() {
+        let runners = crate::state::CodeRunnerHub::new();
+        let now = crate::state::now_secs();
         let noop_fin = tokio::spawn(std::future::pending::<()>());
         let noop_act = tokio::spawn(std::future::pending::<()>());
         let mk_turn = |id: &str| crate::state::ActiveExternalTurn {
@@ -6241,17 +6245,13 @@ chain = ["gemini-sub"]
             steps: Vec::new(),
             steps_dropped: 0,
             partial_reply: None,
-            started_at: now2,
-            updated_at: now2,
+            started_at: now,
+            updated_at: now,
         };
-        state
-            .code_runners
-            .start_external_turn(mk_turn("tsk_fin"), noop_fin.abort_handle());
-        state
-            .code_runners
-            .start_external_turn(mk_turn("tsk_act"), noop_act.abort_handle());
-        assert!(state.code_runners.begin_finalize_external_turn("tsk_fin"));
-        let abortable = state.code_runners.abort_all_external_ids();
+        runners.start_external_turn(mk_turn("tsk_fin"), noop_fin.abort_handle());
+        runners.start_external_turn(mk_turn("tsk_act"), noop_act.abort_handle());
+        assert!(runners.begin_finalize_external_turn("tsk_fin"));
+        let abortable = runners.abort_all_external_ids();
         assert_eq!(abortable, vec!["tsk_act".to_owned()]);
     }
 

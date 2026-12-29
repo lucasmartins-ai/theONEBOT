@@ -563,14 +563,19 @@ fn claude_project_slug(path_str: &str) -> String {
 
 fn is_syncable_workspace_path(home: &Path, p_str: &str) -> bool {
     if p_str.is_empty()
-        || p_str.starts_with("/tmp")
-        || p_str.starts_with("/private/tmp")
         || p_str.contains("--claude-worktrees-")
         || p_str.contains("/.claude-worktrees/")
+        || p_str.contains("\\.claude-worktrees\\")
     {
         return false;
     }
     let p = Path::new(p_str);
+    // Allow temp-rooted test homes (e.g. Linux `/tmp/.tmp...`), while still
+    // skipping ad-hoc scratch workspaces outside the user's home directory.
+    let under_home = p.starts_with(home);
+    if !under_home && (p_str.starts_with("/tmp") || p_str.starts_with("/private/tmp")) {
+        return false;
+    }
     if !p.is_dir() {
         return false;
     }
@@ -778,6 +783,61 @@ fn sync_claude_profile_from_default(
     })
 }
 
+#[cfg(any(not(unix), test))]
+const MAX_COPY_MEMORY_DEPTH: usize = 8;
+#[cfg(any(not(unix), test))]
+const MAX_COPY_MEMORY_FILES: usize = 512;
+#[cfg(any(not(unix), test))]
+const MAX_COPY_MEMORY_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[cfg(any(not(unix), test))]
+fn copy_memory_tree(src: &Path, dst: &Path, depth: usize, copied: &mut usize) -> bool {
+    if depth > MAX_COPY_MEMORY_DEPTH {
+        return false;
+    }
+    if !matches!(reject_symlink(src), Ok(true)) || reject_symlink(dst).is_err() {
+        return false;
+    }
+    if std::fs::create_dir_all(dst).is_err() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&src_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let dst_path = dst.join(entry.file_name());
+        if meta.is_dir() {
+            if !copy_memory_tree(&src_path, &dst_path, depth + 1, copied) {
+                return false;
+            }
+        } else if meta.is_file() {
+            if meta.len() > MAX_COPY_MEMORY_FILE_BYTES || *copied >= MAX_COPY_MEMORY_FILES {
+                continue;
+            }
+            if reject_symlink(&dst_path).is_err() {
+                continue;
+            }
+            if std::fs::copy(&src_path, &dst_path).is_ok() {
+                *copied += 1;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(any(not(unix), test))]
+fn copy_memory_dir(src_mem: &Path, dst_mem: &Path) -> bool {
+    let mut copied = 0usize;
+    copy_memory_tree(src_mem, dst_mem, 0, &mut copied)
+}
+
 #[cfg(unix)]
 fn link_memory_dir(src_mem: &Path, dst_mem: &Path) -> bool {
     match std::fs::symlink_metadata(dst_mem) {
@@ -799,8 +859,8 @@ fn link_memory_dir(src_mem: &Path, dst_mem: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn link_memory_dir(_src_mem: &Path, _dst_mem: &Path) -> bool {
-    false
+fn link_memory_dir(src_mem: &Path, dst_mem: &Path) -> bool {
+    copy_memory_dir(src_mem, dst_mem)
 }
 
 fn inspect_claude_profile_counts(home: &Path, profile_dir: &str) -> (Option<usize>, Option<usize>) {
@@ -2701,6 +2761,66 @@ chain = ["primary-cli"]
                 .unwrap(),
             "# notes"
         );
+    }
+
+    #[test]
+    fn copy_memory_dir_mirrors_nested_files_and_skips_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src_mem");
+        let dst = tmp.path().join("dst_mem");
+        std::fs::create_dir_all(src.join("nested")).unwrap();
+        std::fs::write(src.join("MEMORY.md"), "# v1").unwrap();
+        std::fs::write(src.join("nested/note.md"), "detail").unwrap();
+
+        #[cfg(unix)]
+        {
+            let secret = tmp.path().join("secret.txt");
+            std::fs::write(&secret, "do-not-copy").unwrap();
+            std::os::unix::fs::symlink(&secret, src.join("link.txt")).unwrap();
+        }
+
+        assert!(copy_memory_dir(&src, &dst));
+        assert_eq!(
+            std::fs::read_to_string(dst.join("MEMORY.md")).unwrap(),
+            "# v1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dst.join("nested/note.md")).unwrap(),
+            "detail"
+        );
+        #[cfg(unix)]
+        assert!(!dst.join("link.txt").exists());
+
+        std::fs::write(src.join("MEMORY.md"), "# v2").unwrap();
+        assert!(copy_memory_dir(&src, &dst));
+        assert_eq!(
+            std::fs::read_to_string(dst.join("MEMORY.md")).unwrap(),
+            "# v2"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_workspace_filter_allows_tmp_only_when_inside_home() {
+        let tmp_home = tempfile::tempdir_in("/tmp").unwrap();
+        let inside_repo = tmp_home.path().join("work/alpha");
+        let hidden_repo = tmp_home.path().join(".hidden/proj");
+        std::fs::create_dir_all(&inside_repo).unwrap();
+        std::fs::create_dir_all(&hidden_repo).unwrap();
+
+        let outside_scratch = tempfile::tempdir_in("/tmp").unwrap();
+        assert!(is_syncable_workspace_path(
+            tmp_home.path(),
+            &inside_repo.to_string_lossy()
+        ));
+        assert!(!is_syncable_workspace_path(
+            tmp_home.path(),
+            &hidden_repo.to_string_lossy()
+        ));
+        assert!(!is_syncable_workspace_path(
+            tmp_home.path(),
+            &outside_scratch.path().to_string_lossy()
+        ));
     }
 
     #[test]

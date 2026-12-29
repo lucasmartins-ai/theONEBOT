@@ -50,6 +50,10 @@ case "$os" in
     command -v theonebot >/dev/null || fail "theonebot is not on PATH"
     Xvfb :99 -screen 0 1280x800x24 >"$work/xvfb.log" 2>&1 &
     display_pid=$!
+    for _ in $(seq 1 50); do
+      [[ -S /tmp/.X11-unix/X99 ]] && break
+      sleep 0.1
+    done
     DISPLAY=:99 theonebot >"$work/app.log" 2>&1 &
     pid=$!
     ;;
