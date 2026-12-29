@@ -8,13 +8,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use nexus_harness::WorktreeManager;
 use nexus_ledger::{Ledger, NewTask, NewThread};
 use nexus_memory::{MemoryEngine, search_memory};
-use nexus_orchestrator::{CodeTaskOutcome, CronWatchdog, DagOrchestrator, TaskCheckpoint};
+use nexus_orchestrator::{
+    CodeTaskOutcome, CronWatchdog, DagOrchestrator, SwarmRunner, TaskCheckpoint,
+};
 use nexus_pc::BrowserRouter;
-use nexus_protocol::{lang::pick, os, tr};
 use nexus_protocol::{
     ApprovalDecision, AutonomyMode, CircuitState, EventType, PoliciesConfig, ProjectsConfig,
     Sensitivity, TaskStatus, new_id,
 };
+use nexus_protocol::{lang::pick, os, tr};
 use nexus_router::Router;
 use nexus_security::{DlpRedactor, PolicyDecision, PolicyEngine, Secret};
 use serde::Serialize;
@@ -72,7 +74,11 @@ impl ActiveExternalTurn {
     /// Records a tool step, keeping only the newest `MAX_TURN_STEPS`.
     pub fn push_step(&mut self, tool: String, target: Option<String>, at_ms: i64) {
         self.last_tool = Some(tool.clone());
-        self.steps.push(TurnStep { tool, target, at_ms });
+        self.steps.push(TurnStep {
+            tool,
+            target,
+            at_ms,
+        });
         if self.steps.len() > MAX_TURN_STEPS {
             let extra = self.steps.len() - MAX_TURN_STEPS;
             self.steps.drain(..extra);
@@ -154,8 +160,8 @@ pub(crate) fn resolve_confined_worktree(
     if !wt.exists() {
         return Ok(None);
     }
-    let canon_root = os::canonicalize(worktrees_root)
-        .map_err(|_| "worktrees root does not exist".to_owned())?;
+    let canon_root =
+        os::canonicalize(worktrees_root).map_err(|_| "worktrees root does not exist".to_owned())?;
     let canon_wt = os::canonicalize(wt).map_err(|e| format!("invalid worktree path: {e}"))?;
     if !canon_wt.starts_with(&canon_root) || canon_wt == canon_root || !canon_wt.is_dir() {
         return Err("recorded worktree path escapes configured worktrees root".to_owned());
@@ -292,7 +298,7 @@ pub struct CodeRunnerHub {
 }
 
 /// Minimum interval between two live partial-text frames for the same turn.
-pub const LIVE_PARTIAL_INTERVAL: Duration = Duration::from_millis(200);
+pub const LIVE_PARTIAL_INTERVAL: Duration = Duration::from_millis(60);
 /// Live partial text keeps only this many trailing chars per frame. Long enough
 /// that a reply never loses its beginning while it is being written.
 pub const LIVE_PARTIAL_MAX_CHARS: usize = 32_000;
@@ -308,7 +314,7 @@ impl CodeRunnerHub {
         Self {
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CODE_TASKS)),
             registry: Arc::new(Mutex::new(RunnerRegistry::default())),
-            live_tx: broadcast::channel(256).0,
+            live_tx: broadcast::channel(512).0,
             live_turns: Arc::default(),
         }
     }
@@ -331,6 +337,42 @@ impl CodeRunnerHub {
     ) {
         let mut turns = self.live_turns.lock().unwrap_or_else(|e| e.into_inner());
         let frame = turns.write(task_id, thread_id, source, step, text);
+        self.send_live(&frame);
+    }
+
+    pub fn publish_partial_swarm(
+        &self,
+        swarm_id: &str,
+        node_key: &str,
+        task_id: &str,
+        source: &str,
+        step: usize,
+        text: &str,
+    ) {
+        let mut turns = self.live_turns.lock().unwrap_or_else(|e| e.into_inner());
+        let frame = turns.write_with_meta(
+            task_id,
+            None,
+            Some(swarm_id),
+            Some(node_key),
+            source,
+            step,
+            text,
+        );
+        self.send_live(&frame);
+    }
+
+    pub fn finish_live_swarm(
+        &self,
+        swarm_id: &str,
+        node_key: &str,
+        task_id: &str,
+        source: &str,
+        phase: crate::live::LivePhase,
+    ) {
+        let mut turns = self.live_turns.lock().unwrap_or_else(|e| e.into_inner());
+        let frame =
+            turns.finish_with_meta(task_id, None, Some(swarm_id), Some(node_key), source, phase);
         self.send_live(&frame);
     }
 
@@ -480,7 +522,9 @@ impl CodeRunnerHub {
                     handed_off_from: ext.handed_off_from,
                     status: "CANCELLED".to_owned(),
                     reply: None,
-                    error: Some(pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned()),
+                    error: Some(
+                        pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned(),
+                    ),
                     finished_at: now_secs(),
                 });
                 while reg.external_recent.len() > MAX_RECENT_EXTERNAL_TURNS {
@@ -498,16 +542,32 @@ impl CodeRunnerHub {
         false
     }
 
-    pub fn abort_all(&self) {
-        let handles: Vec<tokio::task::AbortHandle> = if let Ok(mut reg) = self.registry.lock() {
-            reg.external_active.clear();
-            reg.handles.drain().map(|(_, h)| h).collect()
-        } else {
-            Vec::new()
-        };
+    /// Atomically collects external turn task IDs that are still cancellable
+    /// (excluding turns that have already claimed finalization via
+    /// `begin_finalize_external_turn`) and aborts all active handles.
+    pub fn abort_all_external_ids(&self) -> Vec<String> {
+        let (abortable_ids, handles): (Vec<String>, Vec<tokio::task::AbortHandle>) =
+            if let Ok(mut reg) = self.registry.lock() {
+                let ids = reg
+                    .external_active
+                    .keys()
+                    .filter(|tid| reg.handles.contains_key(*tid))
+                    .cloned()
+                    .collect();
+                reg.external_active.clear();
+                let handles = reg.handles.drain().map(|(_, h)| h).collect();
+                (ids, handles)
+            } else {
+                (Vec::new(), Vec::new())
+            };
         for h in handles {
             h.abort();
         }
+        abortable_ids
+    }
+
+    pub fn abort_all(&self) {
+        let _ = self.abort_all_external_ids();
     }
 }
 
@@ -636,13 +696,21 @@ pub(crate) fn resolve_session_id_hint(
     raw_hint: &str,
 ) -> Result<String, String> {
     let hint = raw_hint.trim();
-    if hint.eq_ignore_ascii_case("last") || hint.eq_ignore_ascii_case("ultima") || hint.eq_ignore_ascii_case("última") {
+    if hint.eq_ignore_ascii_case("last")
+        || hint.eq_ignore_ascii_case("ultima")
+        || hint.eq_ignore_ascii_case("última")
+    {
         return index
             .sessions
             .iter()
             .find(|s| s.project_id == project_id && s.source == source)
             .map(|s| s.session_id.clone())
-            .ok_or_else(|| tr!("no `{source}` session found in `{project_id}`", "nenhuma sessão `{source}` encontrada em `{project_id}`"));
+            .ok_or_else(|| {
+                tr!(
+                    "no `{source}` session found in `{project_id}`",
+                    "nenhuma sessão `{source}` encontrada em `{project_id}`"
+                )
+            });
     }
     if index
         .sessions
@@ -656,9 +724,7 @@ pub(crate) fn resolve_session_id_hint(
             .sessions
             .iter()
             .filter(|s| {
-                s.project_id == project_id
-                    && s.source == source
-                    && s.session_id.starts_with(hint)
+                s.project_id == project_id && s.source == source && s.session_id.starts_with(hint)
             })
             .map(|s| s.session_id.as_str())
             .collect();
@@ -677,9 +743,7 @@ pub(crate) fn resolve_session_id_hint(
             .sessions
             .iter()
             .filter(|s| {
-                s.project_id != project_id
-                    && s.source == source
-                    && s.session_id.starts_with(hint)
+                s.project_id != project_id && s.source == source && s.session_id.starts_with(hint)
             })
             .collect();
         if other_matches.len() == 1 {
@@ -699,7 +763,10 @@ pub(crate) fn resolve_session_id_hint(
     if crate::sessions::is_valid_session_id(hint) {
         return Ok(hint.to_owned());
     }
-    Err(tr!("invalid session_id: `{hint}`", "session_id inválido: `{hint}`"))
+    Err(tr!(
+        "invalid session_id: `{hint}`",
+        "session_id inválido: `{hint}`"
+    ))
 }
 
 fn looks_like_session_hint(
@@ -741,7 +808,86 @@ pub struct WhatsAppReply {
     pub reply: String,
     pub thread_id: String,
     pub slot_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_role: Option<String>,
     pub zero_token: bool,
+}
+
+/// Bridges `SwarmRunner` worker streams and tool calls to the daemon's SSE `live`
+/// feed and SQLite event ledger after passing through `DlpRedactor`.
+pub struct DaemonSwarmLiveSink {
+    pub ledger: Ledger,
+    pub code_runners: CodeRunnerHub,
+    pub dlp: DlpRedactor,
+}
+
+impl DaemonSwarmLiveSink {
+    pub fn new(ledger: Ledger, code_runners: CodeRunnerHub, dlp: DlpRedactor) -> Self {
+        Self {
+            ledger,
+            code_runners,
+            dlp,
+        }
+    }
+}
+
+impl nexus_orchestrator::SwarmLiveSink for DaemonSwarmLiveSink {
+    fn on_partial(
+        &self,
+        swarm_id: &str,
+        node_key: &str,
+        task_id: &str,
+        source: &str,
+        step: usize,
+        text: &str,
+    ) {
+        let safe = match self.dlp.redact(text) {
+            Ok(r) => r.text,
+            Err(_) => "[content blocked by DLP]".to_owned(),
+        };
+        self.code_runners
+            .publish_partial_swarm(swarm_id, node_key, task_id, source, step, &safe);
+    }
+
+    fn on_tool_call(
+        &self,
+        swarm_id: &str,
+        node_key: &str,
+        task_id: &str,
+        tool: &str,
+        target: Option<&str>,
+    ) {
+        let safe_target = target.map(|t| match self.dlp.redact(t) {
+            Ok(r) => r.text,
+            Err(_) => "[redacted]".to_owned(),
+        });
+        let ledger = self.ledger.clone();
+        let tid = task_id.to_owned();
+        let payload = json!({
+            "tool": tool,
+            "target": safe_target,
+            "swarm_id": swarm_id,
+            "node_key": node_key,
+        })
+        .to_string();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = ledger
+                    .append_event(&tid, EventType::ToolCall, &payload)
+                    .await;
+            });
+        }
+    }
+
+    fn on_finish(&self, swarm_id: &str, node_key: &str, task_id: &str, source: &str, failed: bool) {
+        let phase = if failed {
+            crate::live::LivePhase::Failed
+        } else {
+            crate::live::LivePhase::Done
+        };
+        self.code_runners
+            .finish_live_swarm(swarm_id, node_key, task_id, source, phase);
+    }
 }
 
 #[derive(Clone)]
@@ -753,6 +899,7 @@ pub struct DaemonState {
     pub dlp: DlpRedactor,
     pub watchdog: CronWatchdog,
     pub orchestrator: DagOrchestrator,
+    pub swarm_runner: Arc<SwarmRunner>,
     pub pty_hub: PtyHub,
     pub code_runners: CodeRunnerHub,
     pub browser: BrowserRouter,
@@ -763,6 +910,7 @@ pub struct DaemonState {
     pub tailscale_sessions: TailscaleSessionStore,
     /// Remote access from a phone: Tailscale Serve identity, paired devices, LAN listener.
     pub remote: crate::remote::RemoteAccess,
+    pub config_dir: PathBuf,
     pub projects: ProjectsConfig,
     pub policies: PoliciesConfig,
     /// Ephemeral per-boot 256-bit token for authenticated Unix socket IPC sidecars.
@@ -838,7 +986,13 @@ impl DaemonState {
             return Err(LaunchCodeTaskError::UnknownProject(project_id.to_owned()));
         };
         if !Path::new(&project.repo_path).join(".git").exists() {
-            return Err(LaunchCodeTaskError::Internal(anyhow::anyhow!("{}", tr!("project `{project_id}` is not a git repository (use native Conversations or the Terminal)", "projeto `{project_id}` não é um repositório git (use Conversas nativas ou Terminal)"))));
+            return Err(LaunchCodeTaskError::Internal(anyhow::anyhow!(
+                "{}",
+                tr!(
+                    "project `{project_id}` is not a git repository (use native Conversations or the Terminal)",
+                    "projeto `{project_id}` não é um repositório git (use Conversas nativas ou Terminal)"
+                )
+            )));
         }
         let Some(permit) = self.code_runners.try_acquire() else {
             return Err(LaunchCodeTaskError::ConcurrencyLimit);
@@ -939,13 +1093,16 @@ impl DaemonState {
                 }
                 Ok(CodeTaskOutcome::Cancelled { .. }) => {}
                 Ok(CodeTaskOutcome::Failed { reason, .. }) => {
-                        if notify_whatsapp {
-                            let safe = redact_for_whatsapp(&state.dlp, &reason);
-                            let (snippet, _) = head_chars(&safe, 600);
-                            let text = tr!("❌ Task `{tid_c}` (`{proj_id_c}`) failed: {snippet}", "❌ Tarefa `{tid_c}` (`{proj_id_c}`) falhou: {snippet}");
-                            state.record_whatsapp_outbound("daemon_bg", &text).await;
-                            state.push_notification("whatsapp.send_message", json!({ "text": text }));
-                        }
+                    if notify_whatsapp {
+                        let safe = redact_for_whatsapp(&state.dlp, &reason);
+                        let (snippet, _) = head_chars(&safe, 600);
+                        let text = tr!(
+                            "❌ Task `{tid_c}` (`{proj_id_c}`) failed: {snippet}",
+                            "❌ Tarefa `{tid_c}` (`{proj_id_c}`) falhou: {snippet}"
+                        );
+                        state.record_whatsapp_outbound("daemon_bg", &text).await;
+                        state.push_notification("whatsapp.send_message", json!({ "text": text }));
+                    }
                 }
                 Err(e) => {
                     tracing::warn!(task_id = %tid_c, error = %e, "background code task failed");
@@ -1018,6 +1175,7 @@ impl DaemonState {
         session_id: Option<&str>,
         message: &str,
         notify_whatsapp: bool,
+        overrides: crate::sessions::ClaudeOverrides,
     ) -> Result<LaunchedExternalTurn, LaunchExternalTurnError> {
         if !matches!(
             source,
@@ -1027,6 +1185,34 @@ impl DaemonState {
                 "unsupported source `{source}`"
             )));
         }
+        // Explicit `model` / `effort` / `profile` only make sense for Claude Code; the
+        // `NEXUS_CLAUDE_*` env fallbacks apply to Claude Code launches only.
+        let claude = if source == "claude-code" {
+            crate::sessions::ClaudeOverrides::resolve(
+                overrides.model.as_deref(),
+                overrides.effort.as_deref(),
+            )
+            .and_then(|o| o.with_profile(overrides.profile.as_deref()))
+            .map_err(LaunchExternalTurnError::BadRequest)?
+        } else if overrides
+            .model
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || overrides
+                .effort
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || overrides
+                .profile
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(LaunchExternalTurnError::BadRequest(format!(
+                "`model` / `effort` / `profile` apply only to claude-code, not `{source}`"
+            )));
+        } else {
+            crate::sessions::ClaudeOverrides::default()
+        };
         let mut index = crate::sessions::get_workspace_index(&self.projects).await;
         let Some(proj) = index.find_project(project_id).cloned() else {
             return Err(LaunchExternalTurnError::NotFound(format!(
@@ -1167,11 +1353,8 @@ impl DaemonState {
                             "falha ao ler histórico da sessão Desktop `{sid}`: {e}"
                         ))
                     })?;
-            let handoff = crate::sessions::build_desktop_handoff_prompt(
-                sid,
-                Some(&desktop_tr),
-                &prompt_text,
-            );
+            let handoff =
+                crate::sessions::build_desktop_handoff_prompt(sid, Some(&desktop_tr), &prompt_text);
             prompt_text = self
                 .dlp
                 .redact(&handoff)
@@ -1324,6 +1507,7 @@ impl DaemonState {
                     progress_path: progress_path_c,
                     resume: None,
                     started_at: now,
+                    claude,
                 },
                 permit,
                 Some(res_tx),
@@ -1336,7 +1520,11 @@ impl DaemonState {
             Ok(Err(e)) => return Err(LaunchExternalTurnError::Internal(e)),
             Err(_) => {
                 return Err(LaunchExternalTurnError::Internal(
-                    pick("the external session was cancelled while starting", "sessão externa foi cancelada durante a inicialização").into(),
+                    pick(
+                        "the external session was cancelled while starting",
+                        "sessão externa foi cancelada durante a inicialização",
+                    )
+                    .into(),
                 ));
             }
         }
@@ -1395,12 +1583,11 @@ impl DaemonState {
         attachment_path: Option<&str>,
         attachment_mime: Option<&str>,
         quoted_text: Option<&str>,
+        is_audio: bool,
     ) -> anyhow::Result<WhatsAppReply> {
         let mut combined = raw_text.trim().to_owned();
         let is_slash = combined.starts_with('/');
-        if !is_slash
-            && let Some(q) = quoted_text.map(str::trim).filter(|s| !s.is_empty())
-        {
+        if !is_slash && let Some(q) = quoted_text.map(str::trim).filter(|s| !s.is_empty()) {
             let escaped = q
                 .replace("</quoted_message>", "</quoted_message_escaped>")
                 .replace("<quoted_message", "<quoted_message_escaped")
@@ -1422,22 +1609,44 @@ impl DaemonState {
             let mime = attachment_mime.unwrap_or("application/octet-stream");
             let tag = format!("[Attachment received: `{p}` (mime={mime})]");
             if combined.is_empty() {
-                combined =
-                    format!("{tag}\nInspect or process the attachment above as needed.");
+                combined = format!("{tag}\nInspect or process the attachment above as needed.");
             } else {
                 combined = format!("{combined}\n\n{tag}");
             }
         }
-        self.handle_whatsapp_text(&combined).await
+        let input = crate::wa_router::WaRouteInput {
+            raw_text: &combined,
+            is_audio,
+            attachment_path,
+            attachment_mime,
+            quoted_text,
+        };
+        self.handle_whatsapp_routed(&combined, &input).await
     }
 
     /// Handles an incoming message from WhatsApp (`self-chat`):
     /// - Deterministic 0-token slash commands (`/status`, `/quotas`, `/tasks`,
-    ///   `/crons`, `/goals`, `/goal`, `/triggers`, `/pin`, `/unpin`, `/auto`,
-    ///   `/balanced`, `/memory`, `/approve`, `/reject`, `/compact`, `/new`, `/help`).
-    /// - Normal prose routed through the full Autonomous Multi-Step Agentic Loop
-    ///   (3-layer `MemoryEngine` + unified `ToolRegistry` + quota dilution + resumable approvals).
+    ///   `/crons`, `/goals`, `/goal`, `/triggers`, `/pin`, `/unpin`, `/route`,
+    ///   `/auto`, `/balanced`, `/memory`, `/approve`, `/reject`, `/compact`, `/new`, `/help`).
+    /// - Normal prose and audio transcripts classified by [`crate::wa_router`] and
+    ///   routed through the Autonomous Multi-Step Agentic Loop.
     pub async fn handle_whatsapp_text(&self, raw_text: &str) -> anyhow::Result<WhatsAppReply> {
+        let (_, detected_audio) = crate::wa_router::strip_audio_prefix(raw_text);
+        let input = crate::wa_router::WaRouteInput {
+            raw_text,
+            is_audio: detected_audio,
+            attachment_path: None,
+            attachment_mime: None,
+            quoted_text: None,
+        };
+        self.handle_whatsapp_routed(raw_text, &input).await
+    }
+
+    async fn handle_whatsapp_routed(
+        &self,
+        raw_text: &str,
+        route_input: &crate::wa_router::WaRouteInput<'_>,
+    ) -> anyhow::Result<WhatsAppReply> {
         let text = raw_text.trim();
         let thread_id = self.active_whatsapp_thread().await?;
 
@@ -1446,6 +1655,7 @@ impl DaemonState {
                 reply: pick("Empty message.", "Mensagem vazia.").into(),
                 thread_id,
                 slot_id: None,
+                route_role: None,
                 zero_token: true,
             });
         }
@@ -1456,6 +1666,7 @@ impl DaemonState {
                 reply,
                 thread_id: active_tid,
                 slot_id: None,
+                route_role: None,
                 zero_token: true,
             });
         }
@@ -1471,6 +1682,7 @@ impl DaemonState {
                     .into(),
                 thread_id,
                 slot_id: None,
+                route_role: None,
                 zero_token: true,
             });
         }
@@ -1481,13 +1693,17 @@ impl DaemonState {
             .await?
             .map_or(AutonomyMode::Balanced, |t| t.autonomy_mode);
 
+        let decision =
+            crate::wa_router::classify_whatsapp_turn(self, &thread_id, route_input).await;
+        let chosen_role = decision.role.clone();
+
         let req = crate::agent::AgentRunRequest {
             existing_task_id: None,
             root_task_id: None,
             depth: 0,
             thread_id: Some(thread_id.clone()),
-            role: "chat".to_owned(),
-            explicit_slots: Vec::new(),
+            role: chosen_role.clone(),
+            explicit_slots: decision.explicit_slots.clone(),
             objective: text.to_owned(),
             autonomy,
             max_steps: crate::agent::DEFAULT_MAX_AGENT_STEPS,
@@ -1496,11 +1712,17 @@ impl DaemonState {
             persist_to_thread: true,
         };
 
-        match crate::agent::run_autonomous_task_sync_whatsapp(self, req).await {
+        match crate::agent::run_autonomous_task_sync_whatsapp_with_route(self, req, Some(decision))
+            .await
+        {
             Ok(outcome) => {
                 let zero_token = outcome.is_paused();
                 let clean = if outcome.reply.trim().is_empty() {
-                    pick("(the model returned no text)", "(sem texto retornado pelo modelo)").to_owned()
+                    pick(
+                        "(the model returned no text)",
+                        "(sem texto retornado pelo modelo)",
+                    )
+                    .to_owned()
                 } else {
                     outcome.reply
                 };
@@ -1508,6 +1730,7 @@ impl DaemonState {
                     reply: clean,
                     thread_id,
                     slot_id: outcome.slot_id,
+                    route_role: Some(chosen_role),
                     zero_token,
                 })
             }
@@ -1533,6 +1756,7 @@ impl DaemonState {
                     reply: err_msg,
                     thread_id,
                     slot_id: None,
+                    route_role: None,
                     zero_token: true,
                 })
             }
@@ -1567,6 +1791,7 @@ impl DaemonState {
                     pick("/pty [list|new [target]|send <id> <cmd>|read [id]|kill <id>] — PTY terminal", "/pty [list|new [alvo]|send <id> <cmd>|read [id]|kill <id>] — terminal PTY"),
                     pick("/sh <command> — run a quick command in the `wa_shell` PTY", "/sh <comando> — executar comando rápido no PTY `wa_shell`"),
                     pick("/pin <slot> | /unpin — pin or release a subscription", "/pin <slot> | /unpin — fixar ou soltar assinatura"),
+                    pick("/route <message> — inspect which role/model a message recruits", "/route <mensagem> — inspecionar qual papel/modelo uma mensagem recruta"),
                     pick("/auto [scopes] [ttl] | /balanced — full or scoped autonomy (e.g. /auto browser.*,pc.* 60m)", "/auto [escopos] [ttl] | /balanced — autonomia total ou escopada (ex: /auto browser.*,pc.* 60m)"),
                     pick("/memory <search> — search the notes vault + history", "/memory <busca> — buscar no vault de notas + histórico"),
                     pick("/approve [all|session|code] | /reject [all|code] — approve/reject the latest pending request, no code needed (/approvals lists them)", "/approve [all|session|código] | /reject [all|código] — aprovar/rejeitar última pendência sem precisar de código (/approvals lista)"),
@@ -1771,6 +1996,7 @@ impl DaemonState {
                         maybe_sid.as_deref(),
                         message,
                         true,
+                        crate::sessions::ClaudeOverrides::default(),
                     )
                     .await
                 {
@@ -1892,7 +2118,8 @@ impl DaemonState {
                 let pool_win = self.ledger.pool_usage_windows(now).await.unwrap_or_default();
                 let in_flight = self.router.in_flight_counts();
                 let mut lines = vec![pick("Subscriptions / quota dilution:", "Assinaturas / Diluição de Cotas:").to_owned()];
-                for (id, spec) in &self.router.config().accounts.slots {
+                let cfg = self.router.config();
+                for (id, spec) in &cfg.accounts.slots {
                     let h = health.iter().find(|x| &x.slot_id == id);
                     let st = h.map_or(CircuitState::Closed, |x| x.circuit_state);
                     let cd = match (st, h.and_then(|x| x.cooldown_until)) {
@@ -2051,6 +2278,68 @@ impl DaemonState {
                 self.ledger.set_thread_pin(thread_id, None).await?;
                 Ok((
                     pick("Pin removed; automatic routing is on.", "Pin removido; roteamento automático ativo.").into(),
+                    thread_id.to_owned(),
+                ))
+            }
+            "/route" => {
+                if rest.is_empty() {
+                    return Ok((
+                        pick("Usage: `/route <message>`", "Uso: `/route <mensagem>`").into(),
+                        thread_id.to_owned(),
+                    ));
+                }
+                let input = crate::wa_router::WaRouteInput {
+                    raw_text: rest,
+                    is_audio: false,
+                    attachment_path: None,
+                    attachment_mime: None,
+                    quoted_text: None,
+                };
+                let decision = crate::wa_router::classify_whatsapp_turn(self, thread_id, &input).await;
+                let top_slots = if decision.source == crate::wa_router::WaRouteSource::Pinned {
+                    self.ledger
+                        .get_thread(thread_id)
+                        .await?
+                        .and_then(|t| t.pinned_slot)
+                        .unwrap_or_else(|| "-".to_owned())
+                } else {
+                    let live_override = (!decision.explicit_slots.is_empty())
+                        .then_some(decision.explicit_slots.as_slice());
+                    let query = nexus_router::RouteQuery {
+                        role: &decision.role,
+                        live_override,
+                        project_override: None,
+                        exclude_family: None,
+                        cache_affinity_slot: None,
+                        sensitivity: Sensitivity::Standard,
+                    };
+                    let cfg = self.router.config();
+                    nexus_router::resolve_route(&cfg, &query)
+                        .map(|cs| {
+                            let list = cs
+                                .into_iter()
+                                .take(3)
+                                .map(|c| c.slot_id.to_owned())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            if list.is_empty() { "-".to_owned() } else { list }
+                        })
+                        .unwrap_or_else(|_| "-".to_owned())
+                };
+                let spec_flag = if decision.needs_specialists {
+                    pick("yes", "sim")
+                } else {
+                    pick("no", "não")
+                };
+                Ok((
+                    tr!(
+                        "Route: `{}` · candidates: `{top_slots}`\nsource: {} · reason: {} · confidence: {:.2} · specialists: {spec_flag}",
+                        "Rota: `{}` · candidatos: `{top_slots}`\nfonte: {} · motivo: {} · confiança: {:.2} · especialistas: {spec_flag}",
+                        decision.role,
+                        decision.source.as_str(),
+                        decision.reason,
+                        decision.confidence,
+                    ),
                     thread_id.to_owned(),
                 ))
             }
@@ -2317,9 +2606,16 @@ impl DaemonState {
         };
         let Some(task) = task else {
             return Ok(if rest.is_empty() {
-                pick("No task with a worktree found. Use `/diff <task_id>`.", "Nenhuma tarefa com worktree encontrada. Use `/diff <task_id>`.").into()
+                pick(
+                    "No task with a worktree found. Use `/diff <task_id>`.",
+                    "Nenhuma tarefa com worktree encontrada. Use `/diff <task_id>`.",
+                )
+                .into()
             } else {
-                tr!("Task `{rest}` not found.", "Tarefa `{rest}` não encontrada.")
+                tr!(
+                    "Task `{rest}` not found.",
+                    "Tarefa `{rest}` não encontrada."
+                )
             });
         };
         let Some(wt) = task.worktree_path.as_deref() else {
@@ -2339,7 +2635,13 @@ impl DaemonState {
                         task.task_id
                     ));
                 }
-                Err(e) => return Ok(tr!("Invalid worktree for `{}`: {e}", "Worktree inválido para `{}`: {e}", task.task_id)),
+                Err(e) => {
+                    return Ok(tr!(
+                        "Invalid worktree for `{}`: {e}",
+                        "Worktree inválido para `{}`: {e}",
+                        task.task_id
+                    ));
+                }
             };
         let base_ref = task
             .checkpoint_json
@@ -2392,7 +2694,10 @@ impl DaemonState {
             snippet.trim_end()
         );
         if clipped || diff.truncated {
-            out.push_str(pick("\n_(diff truncated; see all of it in the X-Ray panel)_", "\n_(diff truncado; veja completo no Painel X-Ray)_"));
+            out.push_str(pick(
+                "\n_(diff truncated; see all of it in the X-Ray panel)_",
+                "\n_(diff truncado; veja completo no Painel X-Ray)_",
+            ));
         }
         Ok(out)
     }
@@ -2419,7 +2724,11 @@ impl DaemonState {
                 })
                 .collect();
             if filtered.is_empty() {
-                return Ok(pick("No cron found for that filter.", "Nenhum cron encontrado para esse filtro.").into());
+                return Ok(pick(
+                    "No cron found for that filter.",
+                    "Nenhum cron encontrado para esse filtro.",
+                )
+                .into());
             }
             let total = filtered.len();
             let mut lines = vec![format!("Crons ({total}):")];
@@ -2441,7 +2750,13 @@ impl DaemonState {
                     total - 15
                 ));
             }
-            lines.push(pick("\nRun one now: `/cron run <name_or_id>`", "\nRodar manual: `/cron run <nome_ou_id>`").into());
+            lines.push(
+                pick(
+                    "\nRun one now: `/cron run <name_or_id>`",
+                    "\nRodar manual: `/cron run <nome_ou_id>`",
+                )
+                .into(),
+            );
             return Ok(lines.join("\n"));
         }
 
@@ -2466,9 +2781,16 @@ impl DaemonState {
             jobs.len()
         );
         if !failed.is_empty() {
-            msg.push_str(&tr!("\nRecent failures: {}", "\nFalhas recentes: {}", failed.join(", ")));
+            msg.push_str(&tr!(
+                "\nRecent failures: {}",
+                "\nFalhas recentes: {}",
+                failed.join(", ")
+            ));
         }
-        msg.push_str(pick("\nUse `/crons list [filter]`, `/crons failed` or `/cron run <name_or_id>`.", "\nUse `/crons list [filtro]`, `/crons failed` ou `/cron run <nome_ou_id>`."));
+        msg.push_str(pick(
+            "\nUse `/crons list [filter]`, `/crons failed` or `/cron run <name_or_id>`.",
+            "\nUse `/crons list [filtro]`, `/crons failed` ou `/cron run <nome_ou_id>`.",
+        ));
         Ok(msg)
     }
 
@@ -2548,9 +2870,19 @@ impl DaemonState {
             let enable = action == "resume";
             self.ledger.set_cron_enabled(&job.cron_id, enable).await?;
             return Ok(if enable {
-                tr!("▶️ Cron `{}` (`{}`) resumed.", "▶️ Cron `{}` (`{}`) reativado.", job.name, job.cron_id)
+                tr!(
+                    "▶️ Cron `{}` (`{}`) resumed.",
+                    "▶️ Cron `{}` (`{}`) reativado.",
+                    job.name,
+                    job.cron_id
+                )
             } else {
-                tr!("⏸️ Cron `{}` (`{}`) paused.", "⏸️ Cron `{}` (`{}`) pausado.", job.name, job.cron_id)
+                tr!(
+                    "⏸️ Cron `{}` (`{}`) paused.",
+                    "⏸️ Cron `{}` (`{}`) pausado.",
+                    job.name,
+                    job.cron_id
+                )
             });
         }
 
@@ -2585,7 +2917,10 @@ impl DaemonState {
                 }
                 Err(e) => {
                     let safe_err = redact_for_whatsapp(&dlp, &e.to_string());
-                    tr!("❌ Error running cron `{cron_name}`: {safe_err}", "❌ Erro ao rodar cron `{cron_name}`: {safe_err}")
+                    tr!(
+                        "❌ Error running cron `{cron_name}`: {safe_err}",
+                        "❌ Erro ao rodar cron `{cron_name}`: {safe_err}"
+                    )
                 }
             };
             if let Err(msg) = tx.send(formatted) {
@@ -2716,7 +3051,10 @@ impl DaemonState {
             (sanitize_pty_id(&format!("pty_{target}")), p)
         } else if let Some(task) = self.ledger.get_task(target).await? {
             let Some(wt) = task.worktree_path.as_deref() else {
-                return Ok(tr!("Task `{target}` has no worktree.", "Tarefa `{target}` não possui worktree."));
+                return Ok(tr!(
+                    "Task `{target}` has no worktree.",
+                    "Tarefa `{target}` não possui worktree."
+                ));
             };
             match resolve_confined_worktree(&worktrees_root, wt) {
                 Ok(Some(confined)) => (sanitize_pty_id(target), confined),
@@ -2726,7 +3064,12 @@ impl DaemonState {
                         "Worktree da tarefa `{target}` não existe em disco."
                     ));
                 }
-                Err(e) => return Ok(tr!("Invalid worktree for `{target}`: {e}", "Worktree inválido para `{target}`: {e}")),
+                Err(e) => {
+                    return Ok(tr!(
+                        "Invalid worktree for `{target}`: {e}",
+                        "Worktree inválido para `{target}`: {e}"
+                    ));
+                }
             }
         } else {
             std::fs::create_dir_all(&worktrees_root)?;
@@ -2764,7 +3107,9 @@ impl DaemonState {
                 "Limit of {max} PTY sessions reached. Close one with `/pty kill <id>`.",
                 "Limite de {max} sessões PTY atingido. Encerre uma com `/pty kill <id>`."
             )),
-            Err(PtyHubError::Spawn(e)) => Ok(tr!("Error opening the PTY: {e}", "Erro ao abrir PTY: {e}")),
+            Err(PtyHubError::Spawn(e)) => {
+                Ok(tr!("Error opening the PTY: {e}", "Erro ao abrir PTY: {e}"))
+            }
         }
     }
 
@@ -2810,7 +3155,12 @@ impl DaemonState {
                         just_spawned = true;
                         s
                     }
-                    Err(e) => return Ok(tr!("Could not open PTY `{session_id}`: {e}", "Não foi possível abrir PTY `{session_id}`: {e}")),
+                    Err(e) => {
+                        return Ok(tr!(
+                            "Could not open PTY `{session_id}`: {e}",
+                            "Não foi possível abrir PTY `{session_id}`: {e}"
+                        ));
+                    }
                 }
             }
             None => {
@@ -2832,7 +3182,10 @@ impl DaemonState {
         match tokio::time::timeout(Duration::from_secs(2), write_join).await {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(e))) => {
-                return Ok(tr!("Error writing to PTY `{session_id}`: {e}", "Erro ao escrever no PTY `{session_id}`: {e}"));
+                return Ok(tr!(
+                    "Error writing to PTY `{session_id}`: {e}",
+                    "Erro ao escrever no PTY `{session_id}`: {e}"
+                ));
             }
             Ok(Err(e)) => {
                 return Ok(tr!(
@@ -2900,6 +3253,8 @@ pub(crate) struct ExternalTurnRun {
     pub resume: Option<crate::external_resume::ExternalResumeCheckpoint>,
     /// Unix time this attempt started (the first attempt seeds the 12 h budget).
     pub started_at: i64,
+    /// Resolved `--model` / `--effort` (claude-code only; empty otherwise).
+    pub claude: crate::sessions::ClaudeOverrides,
 }
 
 /// Runs one external CLI turn already registered as RUNNING in the ledger and in
@@ -2922,6 +3277,7 @@ pub(crate) async fn run_external_turn_worker(
         progress_path,
         resume,
         started_at,
+        claude,
     } = run;
     let resume_attempt = resume
         .as_ref()
@@ -2946,12 +3302,35 @@ pub(crate) async fn run_external_turn_worker(
                     handed_off_from: handoff_c,
                     status: "CANCELLED".to_owned(),
                     reply: None,
-                    error: Some(pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned()),
+                    error: Some(
+                        pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned(),
+                    ),
                     finished_at: now_secs(),
                 },
             );
         }
         return;
+    }
+
+    if source_c == "claude-code"
+        && let Some(ref sid) = eff_sid_c
+    {
+        let cp = crate::external_resume::checkpoint_for_running_turn(
+            resume.as_ref(),
+            &source_c,
+            &proj_id_c,
+            &repo_path_c,
+            sid,
+            handoff_c.as_deref(),
+            notify_whatsapp,
+            progress_path.as_deref(),
+            started_at,
+            claude.model.as_deref(),
+            claude.effort.as_deref(),
+        );
+        if let Ok(raw) = serde_json::to_string(&cp) {
+            let _ = state.ledger.set_running_task_checkpoint(&tid_c, &raw).await;
+        }
     }
 
     let last_sse_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10)));
@@ -2960,6 +3339,11 @@ pub(crate) async fn run_external_turn_worker(
     let progress_source = source_c.clone();
     let progress_proj = proj_id_c.clone();
     let progress_sse = Arc::clone(&last_sse_emit);
+    let cb_repo_path = repo_path_c.clone();
+    let cb_handoff = handoff_c.clone();
+    let cb_progress_path = progress_path.clone();
+    let cb_resume = resume.clone();
+    let cb_claude = claude.clone();
 
     let res = crate::sessions::run_external_session_turn_with_progress_and_permit(
         &source_c,
@@ -2971,6 +3355,7 @@ pub(crate) async fn run_external_turn_worker(
         progress_path
             .as_deref()
             .and_then(crate::external_resume::progress_add_dir),
+        &claude,
         move |ev| {
             let mut force_emit = false;
             let event_payload = match ev {
@@ -2984,6 +3369,28 @@ pub(crate) async fn run_external_turn_worker(
                                 t.stage = "running".to_owned();
                             }
                         });
+                    if progress_source == "claude-code" {
+                        let cp = crate::external_resume::checkpoint_for_running_turn(
+                            cb_resume.as_ref(),
+                            &progress_source,
+                            &progress_proj,
+                            &cb_repo_path,
+                            &sid,
+                            cb_handoff.as_deref(),
+                            notify_whatsapp,
+                            cb_progress_path.as_deref(),
+                            started_at,
+                            cb_claude.model.as_deref(),
+                            cb_claude.effort.as_deref(),
+                        );
+                        if let Ok(raw) = serde_json::to_string(&cp) {
+                            let ledger = progress_state.ledger.clone();
+                            let tid_cp = progress_tid.clone();
+                            tokio::spawn(async move {
+                                let _ = ledger.set_running_task_checkpoint(&tid_cp, &raw).await;
+                            });
+                        }
+                    }
                     Some(json!({
                         "stage": "session_bound",
                         "source": progress_source,
@@ -3121,7 +3528,10 @@ pub(crate) async fn run_external_turn_worker(
                             handed_off_from: handoff_c,
                             status: "CANCELLED".to_owned(),
                             reply: None,
-                            error: Some(pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned()),
+                            error: Some(
+                                pick("Cancelled by the user.", "Cancelado pelo usuário.")
+                                    .to_owned(),
+                            ),
                             finished_at: now_secs(),
                         },
                     );
@@ -3193,7 +3603,10 @@ pub(crate) async fn run_external_turn_worker(
                     ));
                 }
                 let suffix = if cut {
-                    pick("\n_(truncated — see all of it in the app)_", "\n_(truncado — veja completo no app)_")
+                    pick(
+                        "\n_(truncated — see all of it in the app)_",
+                        "\n_(truncado — veja completo no app)_",
+                    )
                 } else {
                     ""
                 };
@@ -3239,7 +3652,7 @@ pub(crate) async fn run_external_turn_worker(
                 .or_else(|| eff_sid_c.clone())
                 .filter(|_| failure.timed_out && source_c == "claude-code");
             if let Some(sid) = resumable_sid {
-                let cp = crate::external_resume::record_timeout(
+                let mut cp = crate::external_resume::record_timeout(
                     resume.clone(),
                     &crate::external_resume::TimedOutTurn {
                         source: &source_c,
@@ -3254,6 +3667,9 @@ pub(crate) async fn run_external_turn_worker(
                         reason: &failure.message,
                     },
                 );
+                // The resumed attempt keeps this turn's model and effort.
+                cp.model = claude.model.clone();
+                cp.effort = claude.effort.clone();
                 match crate::external_resume::decide_resume(
                     cp.attempts_done(),
                     cp.first_started_at,
@@ -3303,7 +3719,11 @@ pub(crate) async fn run_external_turn_worker(
             }
             let safe_err = match state.dlp.redact(&err) {
                 Ok(safe) => safe.text,
-                Err(_) => pick("the external session failed to run", "falha ao executar sessão externa").to_owned(),
+                Err(_) => pick(
+                    "the external session failed to run",
+                    "falha ao executar sessão externa",
+                )
+                .to_owned(),
             };
             match state
                 .ledger
@@ -3321,7 +3741,10 @@ pub(crate) async fn run_external_turn_worker(
                             handed_off_from: handoff_c,
                             status: "CANCELLED".to_owned(),
                             reply: None,
-                            error: Some(pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned()),
+                            error: Some(
+                                pick("Cancelled by the user.", "Cancelado pelo usuário.")
+                                    .to_owned(),
+                            ),
                             finished_at: now_secs(),
                         },
                     );
@@ -3360,7 +3783,12 @@ pub(crate) async fn run_external_turn_worker(
             );
             if notify_whatsapp {
                 let (snippet, _) = head_chars(&safe_err, 600);
-                let wa_text = tr!("❌ `[{}]` `{}` failed: {snippet}", "❌ `[{}]` `{}` falhou: {snippet}", source_c, proj_id_c);
+                let wa_text = tr!(
+                    "❌ `[{}]` `{}` failed: {snippet}",
+                    "❌ `[{}]` `{}` falhou: {snippet}",
+                    source_c,
+                    proj_id_c
+                );
                 state
                     .record_whatsapp_outbound("external_session", &wa_text)
                     .await;
@@ -3435,7 +3863,9 @@ pub(crate) async fn suspend_external_turn_for_resume(
                     handed_off_from: cp.handed_off_from.clone(),
                     status: "CANCELLED".to_owned(),
                     reply: None,
-                    error: Some(pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned()),
+                    error: Some(
+                        pick("Cancelled by the user.", "Cancelado pelo usuário.").to_owned(),
+                    ),
                     finished_at: now_secs(),
                 },
             );
@@ -3536,7 +3966,11 @@ fn approval_thread_id(a: &nexus_ledger::Approval) -> Option<String> {
     a.payload_json
         .as_deref()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|v| v.get("thread_id").and_then(|t| t.as_str()).map(str::to_owned))
+        .and_then(|v| {
+            v.get("thread_id")
+                .and_then(|t| t.as_str())
+                .map(str::to_owned)
+        })
 }
 
 fn format_pending_approvals_list(pending: &[nexus_ledger::Approval]) -> String {
@@ -3601,7 +4035,10 @@ fn resolve_approval_ref(
         .filter(|a| a.approval_id.to_ascii_lowercase().ends_with(&typed))
         .collect();
     match hits.as_slice() {
-        [] => Err(tr!("No pending approval with code `{typed}`.", "Nenhuma aprovação pendente com código `{typed}`.")),
+        [] => Err(tr!(
+            "No pending approval with code `{typed}`.",
+            "Nenhuma aprovação pendente com código `{typed}`."
+        )),
         [one] => Ok(one.approval_id.clone()),
         many => Err(tr!(
             "Code `{typed}` is ambiguous. Use the full id:\n{}",
@@ -3686,7 +4123,9 @@ mod unit_tests {
         let err = resolve_approval_ref("/reject", "4c5d6e", &[a.clone(), b.clone(), c.clone()])
             .unwrap_err();
         assert!(
-            err.contains("is ambiguous") && err.contains(&a.approval_id) && err.contains(&c.approval_id),
+            err.contains("is ambiguous")
+                && err.contains(&a.approval_id)
+                && err.contains(&c.approval_id),
             "{err}"
         );
         assert!(!err.contains(&b.approval_id), "{err}");
@@ -3697,7 +4136,10 @@ mod unit_tests {
         );
         // List formatter shows newest first with helpful hints.
         let listed = format_pending_approvals_list(&[a.clone(), b.clone()]);
-        assert!(listed.contains("4cff00") && listed.contains("4c5d6e"), "{listed}");
+        assert!(
+            listed.contains("4cff00") && listed.contains("4c5d6e"),
+            "{listed}"
+        );
     }
 
     #[test]
@@ -3750,6 +4192,7 @@ mod unit_tests {
                 size_bytes: 100,
                 message_count: Some(4),
                 resumable: true,
+                profile: None,
             },
             crate::sessions::ExternalSession {
                 source: "claude-code".into(),
@@ -3762,6 +4205,7 @@ mod unit_tests {
                 size_bytes: 100,
                 message_count: Some(2),
                 resumable: true,
+                profile: None,
             },
             crate::sessions::ExternalSession {
                 source: "claude-code".into(),
@@ -3774,6 +4218,7 @@ mod unit_tests {
                 size_bytes: 100,
                 message_count: Some(2),
                 resumable: true,
+                profile: None,
             },
         ];
 
@@ -3796,7 +4241,12 @@ mod unit_tests {
         );
         assert!(resolve_session_id_hint(&idx, "other", "claude-code", "last").is_err());
         // Cross-project short prefix is recognized as a hint and rejected rather than launched as a new prompt.
-        assert!(looks_like_session_hint(&idx, "other", "claude-code", "3c4d5e6f"));
+        assert!(looks_like_session_hint(
+            &idx,
+            "other",
+            "claude-code",
+            "3c4d5e6f"
+        ));
         assert!(
             resolve_session_id_hint(&idx, "other", "claude-code", "3c4d5e6f")
                 .unwrap_err()
@@ -3804,9 +4254,24 @@ mod unit_tests {
         );
 
         // Plain dates / numbers not matching an indexed session are NOT eaten as session hints.
-        assert!(!looks_like_session_hint(&idx, "theonebot", "claude-code", "20261201"));
-        assert!(looks_like_session_hint(&idx, "theonebot", "claude-code", "3c4d5e6f"));
-        assert!(looks_like_session_hint(&idx, "theonebot", "claude-code", "last"));
+        assert!(!looks_like_session_hint(
+            &idx,
+            "theonebot",
+            "claude-code",
+            "20261201"
+        ));
+        assert!(looks_like_session_hint(
+            &idx,
+            "theonebot",
+            "claude-code",
+            "3c4d5e6f"
+        ));
+        assert!(looks_like_session_hint(
+            &idx,
+            "theonebot",
+            "claude-code",
+            "last"
+        ));
         assert!(looks_like_session_hint(
             &idx,
             "theonebot",
@@ -3853,7 +4318,10 @@ mod unit_tests {
         assert_eq!(active[0].last_tool.as_deref(), Some("Bash"));
         assert_eq!(active[0].steps.len(), MAX_TURN_STEPS);
         assert_eq!(active[0].steps_dropped, 4);
-        assert_eq!(active[0].steps.last().unwrap().target.as_deref(), Some("cargo test"));
+        assert_eq!(
+            active[0].steps.last().unwrap().target.as_deref(),
+            Some("cargo test")
+        );
         assert_eq!(active[0].steps[0].target.as_deref(), Some("f4.rs"));
         assert!(recent.is_empty());
 

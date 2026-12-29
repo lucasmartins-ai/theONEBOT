@@ -42,6 +42,7 @@ interface Props {
   telemetry?: TokenTelemetryResponse | null;
   mcp?: McpToolsResponse | null;
   onRefresh: () => void;
+  onOpenSetup?: () => void;
 }
 
 const CIRCUIT_STYLE: Record<SlotStatus['circuit_state'], string> = {
@@ -83,6 +84,7 @@ export function QuotasCronsView({
   telemetry,
   mcp,
   onRefresh,
+  onOpenSetup,
 }: Props) {
   const t = useT(quotasMsg);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -411,11 +413,23 @@ export function QuotasCronsView({
 
         {/* Subscription Pool & Circuit Breakers */}
         <section>
-          <div className="mb-3 flex items-center gap-2">
-            <Cpu className="h-4 w-4 text-[color:var(--lb-accent)]" />
-            <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
-              {t('circuitsTitle')}
-            </h2>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Cpu className="h-4 w-4 text-[color:var(--lb-accent)]" />
+              <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
+                {t('circuitsTitle')}
+              </h2>
+            </div>
+            {onOpenSetup && (
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs text-[var(--lb-text)]"
+              >
+                <Plus className="h-3.5 w-3.5 text-[color:var(--lb-accent)]" />
+                {t('addAccount')}
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {slots.map((s) => (

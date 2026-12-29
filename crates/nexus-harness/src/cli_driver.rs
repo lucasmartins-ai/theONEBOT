@@ -66,7 +66,7 @@ impl CliKind {
         }
     }
 
-    const fn profile_env_var(self) -> &'static str {
+    pub const fn profile_env_var(self) -> &'static str {
         match self {
             Self::ClaudeCode => "CLAUDE_CONFIG_DIR",
             Self::CodexCli => "CODEX_HOME",
@@ -111,6 +111,20 @@ pub async fn run_cli_worker_in_worktree(
     worktree_path: &std::path::Path,
     request: &ChatRequest,
 ) -> Result<(String, Option<Usage>), ProviderError> {
+    run_cli_worker_in_worktree_streaming(slot, worktree_path, request, |_| {}).await
+}
+
+/// Like [`run_cli_worker_in_worktree`], forwarding parsed [`StreamEvent`]s as
+/// they arrive so callers can broadcast live partial speech and tool calls.
+pub async fn run_cli_worker_in_worktree_streaming<F>(
+    slot: &SlotSpec,
+    worktree_path: &std::path::Path,
+    request: &ChatRequest,
+    mut on_event: F,
+) -> Result<(String, Option<Usage>), ProviderError>
+where
+    F: FnMut(&StreamEvent) + Send,
+{
     let driver = slot
         .driver
         .as_deref()
@@ -140,6 +154,10 @@ pub async fn run_cli_worker_in_worktree(
 
     for key in [
         "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
         "GEMINI_API_KEY",
@@ -225,7 +243,9 @@ pub async fn run_cli_worker_in_worktree(
     let mut text = String::new();
     let mut usage = None;
     while let Some(item) = stream.next().await {
-        match item? {
+        let ev = item?;
+        on_event(&ev);
+        match ev {
             StreamEvent::TextDelta(t) => text.push_str(&t),
             StreamEvent::Usage(u) => usage = Some(u),
             StreamEvent::Done { .. } => break,
@@ -436,7 +456,12 @@ pub fn windows_prompt(
     // CreateProcess allows 32,767 UTF-16 units; the rest is for the program path
     // and the escaping of quotes.
     const MAX_ARGV_UNITS: usize = 30_000;
-    if args.iter().map(|a| a.encode_utf16().count() + 3).sum::<usize>() > MAX_ARGV_UNITS {
+    if args
+        .iter()
+        .map(|a| a.encode_utf16().count() + 3)
+        .sum::<usize>()
+        > MAX_ARGV_UNITS
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "the prompt is too long for a Windows command line; use a model that reads it from stdin",
@@ -449,7 +474,10 @@ pub fn windows_prompt(
         return Ok(None);
     };
     // Created in the user's temp folder, whose ACL is already per user.
-    let mut file = tempfile::Builder::new().prefix("nexus-prompt-").suffix(".md").tempfile()?;
+    let mut file = tempfile::Builder::new()
+        .prefix("nexus-prompt-")
+        .suffix(".md")
+        .tempfile()?;
     file.write_all(std::mem::take(stdin).as_bytes())?;
     file.flush()?;
     *path = file.path().to_string_lossy().into_owned();
@@ -511,6 +539,10 @@ async fn spawn_cli(
     // entries below can still override if intentionally configured.
     for key in [
         "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
         "GEMINI_API_KEY",
@@ -1001,7 +1033,7 @@ fn claude_account_for_slot(kind: CliKind, slot: &SlotSpec) -> Option<String> {
     Some(crate::quota_probe::claude_account_key(dir.as_deref()))
 }
 
-fn expand_tilde(path: &str) -> String {
+pub fn expand_tilde(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("~/")
         && let Ok(home) = os::home_var()
     {
@@ -1836,11 +1868,17 @@ mod tests {
                 .count()
         };
         let plain = slot_from_toml("claude-code");
-        assert_eq!(count(&build_invocation(CliKind::ClaudeCode, "c", &plain, &req)), 1);
+        assert_eq!(
+            count(&build_invocation(CliKind::ClaudeCode, "c", &plain, &req)),
+            1
+        );
 
         let mut chosen = slot_from_toml("claude-code");
         chosen.extra_args = vec!["--strict-mcp-config".into()];
-        assert_eq!(count(&build_invocation(CliKind::ClaudeCode, "c", &chosen, &req)), 1);
+        assert_eq!(
+            count(&build_invocation(CliKind::ClaudeCode, "c", &chosen, &req)),
+            1
+        );
     }
 
     #[test]
@@ -1988,7 +2026,10 @@ mod tests {
         let file = windows_prompt(&mut args, &mut stdin).unwrap().unwrap();
         assert!(stdin.is_empty());
         assert_eq!(args[1], file.path().to_string_lossy());
-        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "line one\nline two");
+        assert_eq!(
+            std::fs::read_to_string(file.path()).unwrap(),
+            "line one\nline two"
+        );
 
         let mut args = vec!["exec".to_owned(), "-".to_owned()];
         let mut stdin = "hi".to_owned();
@@ -3037,7 +3078,11 @@ mod windows_tests {
         )
         .unwrap();
         // No extension, as `accounts.toml` has it.
-        let binary = dir.path().join("codex").to_string_lossy().replace('\\', "/");
+        let binary = dir
+            .path()
+            .join("codex")
+            .to_string_lossy()
+            .replace('\\', "/");
         let slot: SlotSpec = toml::from_str(&format!(
             "kind = \"cli_sub\"\ndriver = \"codex-cli\"\nmodel_family = \"openai\"\nmodel = \"default\"\nbinary = \"{binary}\"\n"
         ))
@@ -3046,7 +3091,9 @@ mod windows_tests {
             messages: vec![Message::user("first line\nsecond line")],
             ..ChatRequest::default()
         };
-        let mut stream = spawn_cli(CliKind::CodexCli, "codex", &slot, &request).await.unwrap();
+        let mut stream = spawn_cli(CliKind::CodexCli, "codex", &slot, &request)
+            .await
+            .unwrap();
         let mut text = String::new();
         while let Some(event) = stream.next_event().await {
             match event.unwrap() {

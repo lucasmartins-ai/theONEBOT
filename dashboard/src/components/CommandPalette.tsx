@@ -8,6 +8,7 @@ import {
   Database,
   FileDiff,
   FolderGit2,
+  GitFork,
   HeartPulse,
   LayoutGrid,
   Languages,
@@ -15,6 +16,7 @@ import {
   MessageSquare,
   Newspaper,
   Palette,
+  PanelRight,
   Plus,
   RefreshCw,
   Search,
@@ -43,6 +45,7 @@ interface CommandPaletteProps {
   onSelectProject: (projectId: string) => void;
   onSelectExternalSession: (projectId: string, source: string, sessionId: string) => void;
   onOpenMemory: () => void;
+  onToggleOpsIsle?: () => void;
   onOpenLearnings?: () => void;
   onPulseNow?: () => void;
   showIdeas?: boolean;
@@ -72,6 +75,7 @@ export function CommandPalette({
   onSelectProject,
   onSelectExternalSession,
   onOpenMemory,
+  onToggleOpsIsle,
   onOpenLearnings,
   onPulseNow,
   showIdeas = true,
@@ -219,6 +223,18 @@ export function CommandPalette({
         icon: Plus,
         action: onNewThread,
       },
+      ...(onToggleOpsIsle
+        ? [
+            {
+              id: 'act-toggle-ops',
+              group: t('groupQuick'),
+              title: t('toggleOpsIsle'),
+              subtitle: t('toggleOpsIsleSub'),
+              icon: PanelRight,
+              action: onToggleOpsIsle,
+            },
+          ]
+        : []),
       {
         id: 'act-studio',
         group: t('groupQuick'),
@@ -254,6 +270,14 @@ export function CommandPalette({
         subtitle: t('switchLangSub'),
         icon: Languages,
         action: () => chooseLang(lang === 'en' ? 'pt' : 'en'),
+      },
+      {
+        id: 'view-swarms',
+        group: t('groupNav'),
+        title: t('goSwarms'),
+        subtitle: t('goSwarmsSub'),
+        icon: GitFork,
+        action: () => onSelectView('swarms'),
       },
       {
         id: 'view-chat',

@@ -20,12 +20,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::extract::{Path, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -41,8 +41,62 @@ const LAN_DEVICE_TTL_SECS: i64 = 7 * 24 * 3600;
 const MAX_PAIR_CODES: usize = 8;
 const MAX_DEVICES: usize = 32;
 const CLI_TIMEOUT: Duration = Duration::from_secs(20);
+const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEVICE_TOKEN_PREFIX: &str = "pdev_";
 const TAILSCALE_ADMIN_DNS_URL: &str = "https://login.tailscale.com/admin/dns";
+
+/// Verified peer identity returned by `tailscale whois --json <ip>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhoisPeer {
+    pub login_name: String,
+    pub addresses: Vec<IpAddr>,
+}
+
+/// Parses `tailscale whois --json <ip>` output into an authoritative user login
+/// and the node's assigned tailnet IPs. Rejects tagged (non-user) nodes and
+/// missing/empty identities so callers fail closed.
+pub fn parse_tailscale_whois(raw: &str) -> Result<WhoisPeer, String> {
+    let v: Value = serde_json::from_str(raw).map_err(|e| format!("invalid whois json: {e}"))?;
+    let has_tags_or_invalid = match v.get("Node").and_then(|node| node.get("Tags")) {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(tags)) => !tags.is_empty(),
+        Some(_) => true,
+    };
+    if has_tags_or_invalid {
+        return Err("tagged tailscale node cannot authenticate as user".to_owned());
+    }
+    let login_name = v["UserProfile"]["LoginName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "whois missing UserProfile.LoginName".to_owned())?
+        .to_owned();
+    let addresses: Vec<IpAddr> = v["Node"]["Addresses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str())
+        .filter_map(|cidr| {
+            let (ip_str, prefix) = match cidr.split_once('/') {
+                Some((ip, p)) => (ip.trim(), Some(p.trim())),
+                None => (cidr.trim(), None),
+            };
+            let ip = ip_str.parse::<IpAddr>().ok()?.to_canonical();
+            match (ip, prefix) {
+                (IpAddr::V4(_), None | Some("32")) => Some(ip),
+                (IpAddr::V6(_), None | Some("128")) => Some(ip),
+                _ => None,
+            }
+        })
+        .collect();
+    if addresses.is_empty() {
+        return Err("whois missing Node.Addresses".to_owned());
+    }
+    Ok(WhoisPeer {
+        login_name,
+        addresses,
+    })
+}
 
 // ---------------------------------------------------------------------------
 // `tailscale status --json` / `tailscale serve status --json` parsers
@@ -153,15 +207,19 @@ pub fn parse_serve_status(raw: &str) -> Result<ServeStatus, String> {
                 continue;
             };
             entry(&mut ports, p);
-            let Some(handlers) = cfg["Handlers"].as_object() else { continue };
+            let Some(handlers) = cfg["Handlers"].as_object() else {
+                continue;
+            };
             if let Some(sp) = ports.get_mut(&p) {
                 for (path, h) in handlers {
-                    let target = h["Proxy"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            if h.get("Path").is_some() { "file" } else { "text" }.to_owned()
-                        });
+                    let target = h["Proxy"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                        if h.get("Path").is_some() {
+                            "file"
+                        } else {
+                            "text"
+                        }
+                        .to_owned()
+                    });
                     sp.handlers.push(ServeHandler {
                         path: path.clone(),
                         target,
@@ -242,10 +300,9 @@ pub fn plan_serve(
             .handlers
             .iter()
             .any(|h| h.path == "/" && proxies_to_daemon(&h.target, daemon_port));
-        let auth_ready = sp
-            .handlers
-            .iter()
-            .any(|h| h.path == AUTH_MOUNT && constant_time_eq(h.target.as_bytes(), auth_target.as_bytes()));
+        let auth_ready = sp.handlers.iter().any(|h| {
+            h.path == AUTH_MOUNT && constant_time_eq(h.target.as_bytes(), auth_target.as_bytes())
+        });
         let shared_port = sp.handlers.iter().any(|h| {
             !(h.path == "/" && proxies_to_daemon(&h.target, daemon_port)) && h.path != AUTH_MOUNT
         });
@@ -253,7 +310,10 @@ pub fn plan_serve(
         // one aimed anywhere else belongs to someone else.
         let auth_foreign = !auth_ready
             && sp.handlers.iter().any(|h| {
-                h.path == AUTH_MOUNT && !auth_prefixes.iter().any(|p| h.target.starts_with(p.as_str()))
+                h.path == AUTH_MOUNT
+                    && !auth_prefixes
+                        .iter()
+                        .any(|p| h.target.starts_with(p.as_str()))
             });
         ServePlan {
             port: sp.port,
@@ -340,7 +400,11 @@ pub fn owned_after_enable(plan: &ServePlan, before: Option<&OwnedServe>) -> Owne
 
 /// Removes only the mounts we own that still point at this daemon (someone
 /// may have replaced one by hand since), one path at a time.
-pub fn disable_commands(owned: &OwnedServe, serve: &ServeStatus, daemon_port: u16) -> Vec<Vec<String>> {
+pub fn disable_commands(
+    owned: &OwnedServe,
+    serve: &ServeStatus,
+    daemon_port: u16,
+) -> Vec<Vec<String>> {
     let handlers: &[ServeHandler] = serve
         .ports
         .iter()
@@ -352,7 +416,10 @@ pub fn disable_commands(owned: &OwnedServe, serve: &ServeStatus, daemon_port: u1
         .iter()
         .any(|h| h.path == "/" && proxies_to_daemon(&h.target, daemon_port));
     let still_auth = handlers.iter().any(|h| {
-        h.path == AUTH_MOUNT && auth_prefixes.iter().any(|p| h.target.starts_with(p.as_str()))
+        h.path == AUTH_MOUNT
+            && auth_prefixes
+                .iter()
+                .any(|p| h.target.starts_with(p.as_str()))
     });
     let https = format!("--https={}", owned.port);
     let mut cmds = Vec::new();
@@ -388,7 +455,10 @@ pub fn public_url(dns_name: &str, port: u16) -> String {
 pub fn extract_consent_url(output: &str) -> Option<String> {
     output
         .split_whitespace()
-        .find(|w| w.starts_with("https://login.tailscale.com/") || w.starts_with("https://controlplane.tailscale.com/"))
+        .find(|w| {
+            w.starts_with("https://login.tailscale.com/")
+                || w.starts_with("https://controlplane.tailscale.com/")
+        })
         .map(|w| w.trim_end_matches(['.', ',', ')', '"', '\'']).to_owned())
 }
 
@@ -400,11 +470,17 @@ fn tailscale_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
-            out.push(dir.join(if cfg!(windows) { "tailscale.exe" } else { "tailscale" }));
+            out.push(dir.join(if cfg!(windows) {
+                "tailscale.exe"
+            } else {
+                "tailscale"
+            }));
         }
     }
     if cfg!(target_os = "macos") {
-        out.push(PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"));
+        out.push(PathBuf::from(
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ));
         out.push(PathBuf::from("/opt/homebrew/bin/tailscale"));
         out.push(PathBuf::from("/usr/local/bin/tailscale"));
     } else if cfg!(windows) {
@@ -429,14 +505,24 @@ pub struct CliOutput {
 }
 
 async fn run_cli(bin: &FsPath, args: &[String]) -> Result<CliOutput, String> {
+    run_cli_with_timeout(bin, args, CLI_TIMEOUT).await
+}
+
+async fn run_cli_with_timeout(
+    bin: &FsPath,
+    args: &[String],
+    timeout: Duration,
+) -> Result<CliOutput, String> {
     let mut cmd = tokio::process::Command::from(nexus_protocol::os::command(bin));
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let child = cmd.spawn().map_err(|e| format!("cannot start tailscale: {e}"))?;
-    match tokio::time::timeout(CLI_TIMEOUT, child.wait_with_output()).await {
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start tailscale: {e}"))?;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(out)) => Ok(CliOutput {
             ok: out.status.success(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -505,6 +591,8 @@ struct PairCode {
     via: &'static str,
 }
 
+type WhoisResolver = Arc<dyn Fn(IpAddr) -> Result<WhoisPeer, String> + Send + Sync>;
+
 struct Inner {
     path: Option<PathBuf>,
     file: RwLock<RemoteFile>,
@@ -513,6 +601,8 @@ struct Inner {
     lan_generation: AtomicU64,
     /// Serializes tailscale serve changes (enable/disable).
     serve_lock: tokio::sync::Mutex<()>,
+    /// Optional test override for `tailscale whois --json <ip>` lookups.
+    whois_override: Option<WhoisResolver>,
 }
 
 /// Runtime remote-access state shared by the HTTP handlers.
@@ -528,7 +618,16 @@ fn sha256_hex(s: &str) -> String {
 impl RemoteAccess {
     /// State that is never written to disk (tests).
     pub fn in_memory() -> Self {
-        Self::with(None, RemoteFile::default())
+        Self::with(None, RemoteFile::default(), None)
+    }
+
+    /// In-memory state with a deterministic `whois` verifier (tests only).
+    #[cfg(test)]
+    pub fn in_memory_with_whois<F>(resolver: F) -> Self
+    where
+        F: Fn(IpAddr) -> Result<WhoisPeer, String> + Send + Sync + 'static,
+    {
+        Self::with(None, RemoteFile::default(), Some(Arc::new(resolver)))
     }
 
     /// Loads `path` when present; a missing or malformed file starts empty.
@@ -540,10 +639,14 @@ impl RemoteAccess {
         // The LAN listener is not persisted, so neither are its devices.
         let mut file = file;
         file.devices.retain(|d| d.via != "lan");
-        Self::with(Some(path), file)
+        Self::with(Some(path), file, None)
     }
 
-    fn with(path: Option<PathBuf>, file: RemoteFile) -> Self {
+    fn with(
+        path: Option<PathBuf>,
+        file: RemoteFile,
+        whois_override: Option<WhoisResolver>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 path,
@@ -552,8 +655,38 @@ impl RemoteAccess {
                 lan: Mutex::new(None),
                 lan_generation: AtomicU64::new(0),
                 serve_lock: tokio::sync::Mutex::new(()),
+                whois_override,
             }),
         }
+    }
+
+    /// Verifies `peer_ip` against the local Tailscale daemon (`tailscale whois --json <ip>`),
+    /// ensuring the IP belongs to a real user node on this tailnet and returning its authoritative
+    /// `LoginName`. Fails closed on any CLI error, timeout, parse failure, or IP mismatch.
+    pub async fn whois_peer(&self, peer_ip: IpAddr) -> Result<WhoisPeer, String> {
+        let peer_ip = peer_ip.to_canonical();
+        let peer = if let Some(resolver) = &self.inner.whois_override {
+            resolver(peer_ip)?
+        } else {
+            let bin = find_tailscale().ok_or_else(|| "tailscale binary not found".to_owned())?;
+            let out = run_cli_with_timeout(
+                &bin,
+                &["whois".to_owned(), "--json".to_owned(), peer_ip.to_string()],
+                WHOIS_TIMEOUT,
+            )
+            .await?;
+            if out.timed_out {
+                return Err("tailscale whois timed out".to_owned());
+            }
+            if !out.ok {
+                return Err("tailscale whois peer not found".to_owned());
+            }
+            parse_tailscale_whois(&out.stdout)?
+        };
+        if !peer.addresses.iter().any(|a| a.to_canonical() == peer_ip) {
+            return Err("whois peer addresses do not match forwarded ip".to_owned());
+        }
+        Ok(peer)
     }
 
     fn persist(&self, file: &RemoteFile) -> Result<(), String> {
@@ -617,7 +750,12 @@ impl RemoteAccess {
 
     /// Records the Tailscale identity and host allowed to auto-login, and the
     /// proxy secret mounted in `tailscale serve`.
-    pub fn record_tailscale(&self, secret: &str, user: Option<&str>, host: &str) -> Result<(), String> {
+    pub fn record_tailscale(
+        &self,
+        secret: &str,
+        user: Option<&str>,
+        host: &str,
+    ) -> Result<(), String> {
         let secret = secret.to_owned();
         let user = user.map(|u| u.trim().to_ascii_lowercase());
         let host = host.trim().to_ascii_lowercase();
@@ -628,7 +766,11 @@ impl RemoteAccess {
             {
                 f.allowed_users.push(u);
             }
-            if !f.allowed_hosts.iter().any(|x| x.eq_ignore_ascii_case(&host)) {
+            if !f
+                .allowed_hosts
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&host))
+            {
                 f.allowed_hosts.push(host);
             }
         })
@@ -645,7 +787,10 @@ impl RemoteAccess {
             .map_err(|_| "pairing store poisoned".to_owned())?;
         codes.retain(|_, c| c.expires > now);
         while codes.len() >= MAX_PAIR_CODES {
-            let oldest = codes.iter().min_by_key(|(_, c)| c.expires).map(|(k, _)| k.clone());
+            let oldest = codes
+                .iter()
+                .min_by_key(|(_, c)| c.expires)
+                .map(|(k, _)| k.clone());
             match oldest {
                 Some(k) => {
                     codes.remove(&k);
@@ -694,10 +839,19 @@ impl RemoteAccess {
             .to_owned();
         let device = PairedDevice {
             id: uuid::Uuid::new_v4().simple().to_string()[..12].to_owned(),
-            label: if label.is_empty() { "Phone".to_owned() } else { label },
+            label: if label.is_empty() {
+                "Phone".to_owned()
+            } else {
+                label
+            },
             token_sha256: sha256_hex(&token),
             created_at: now_secs(),
-            expires_at: now_secs() + if via == "lan" { LAN_DEVICE_TTL_SECS } else { DEVICE_TTL_SECS },
+            expires_at: now_secs()
+                + if via == "lan" {
+                    LAN_DEVICE_TTL_SECS
+                } else {
+                    DEVICE_TTL_SECS
+                },
             via: via.to_owned(),
         };
         self.update(move |f| {
@@ -726,7 +880,9 @@ impl RemoteAccess {
         let f = self.inner.file.read().ok()?;
         f.devices
             .iter()
-            .find(|d| d.expires_at > now && constant_time_eq(d.token_sha256.as_bytes(), digest.as_bytes()))
+            .find(|d| {
+                d.expires_at > now && constant_time_eq(d.token_sha256.as_bytes(), digest.as_bytes())
+            })
             .map(|d| d.via.clone())
     }
 
@@ -793,7 +949,10 @@ fn write_private(path: &FsPath, body: &[u8]) -> std::io::Result<()> {
 fn write_private(path: &FsPath, body: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let _ = std::fs::remove_file(path);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
     f.write_all(body)?;
     f.sync_all()
 }
@@ -813,9 +972,8 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// dashboard but not change how it is exposed.
 #[allow(clippy::result_large_err)] // an axum Response, built once on the error path
 pub(crate) fn require_master(st: &DaemonState, headers: &HeaderMap) -> Result<(), Response> {
-    let ok = bearer(headers).is_some_and(|t| {
-        constant_time_eq(t.as_bytes(), st.dashboard_token.expose().as_bytes())
-    });
+    let ok = bearer(headers)
+        .is_some_and(|t| constant_time_eq(t.as_bytes(), st.dashboard_token.expose().as_bytes()));
     if ok {
         Ok(())
     } else {
@@ -851,12 +1009,20 @@ pub fn effective_proxy_secret(st: &DaemonState) -> Option<String> {
 /// there revokes them); otherwise the identity recorded at enable time.
 pub fn effective_allowed_users(st: &DaemonState) -> Vec<String> {
     let policy = &st.policies.network.tailscale_allowed_users;
-    if policy.is_empty() { st.remote.allowed_users() } else { policy.clone() }
+    if policy.is_empty() {
+        st.remote.allowed_users()
+    } else {
+        policy.clone()
+    }
 }
 
 pub fn effective_allowed_hosts(st: &DaemonState) -> Vec<String> {
     let policy = &st.policies.network.tailscale_allowed_hosts;
-    if policy.is_empty() { st.remote.allowed_hosts() } else { policy.clone() }
+    if policy.is_empty() {
+        st.remote.allowed_hosts()
+    } else {
+        policy.clone()
+    }
 }
 
 struct Probe {
@@ -905,13 +1071,20 @@ async fn probe_tailscale() -> (Option<PathBuf>, Probe) {
         Err(e) => probe.error = Some(e),
     }
     if probe.status.as_ref().is_some_and(|s| s.logged_in) {
-        match run_cli(&bin, &["serve".to_owned(), "status".to_owned(), "--json".to_owned()]).await {
+        match run_cli(
+            &bin,
+            &["serve".to_owned(), "status".to_owned(), "--json".to_owned()],
+        )
+        .await
+        {
             Ok(out) if out.ok => match parse_serve_status(&out.stdout) {
                 Ok(s) => probe.serve = Some(s),
                 Err(e) => probe.error = Some(e),
             },
             // Unknown config is never treated as empty: we could pick a busy port.
-            Ok(out) if out.timed_out => probe.error = Some("tailscale serve did not answer".to_owned()),
+            Ok(out) if out.timed_out => {
+                probe.error = Some("tailscale serve did not answer".to_owned())
+            }
             Ok(out) => {
                 probe.error = Some(
                     out.stderr
@@ -998,7 +1171,10 @@ pub async fn http_tailscale_enable(State(st): State<DaemonState>, headers: Heade
     let _serve_guard = st.remote.inner.serve_lock.lock().await;
     let (bin, probe) = probe_tailscale().await;
     let Some(bin) = bin else {
-        return err(StatusCode::CONFLICT, "Tailscale is not installed on this computer");
+        return err(
+            StatusCode::CONFLICT,
+            "Tailscale is not installed on this computer",
+        );
     };
     let Some(status) = probe.status.clone().filter(|s| s.logged_in) else {
         return err(StatusCode::CONFLICT, "Open Tailscale and sign in first");
@@ -1097,7 +1273,10 @@ pub async fn http_tailscale_disable(State(st): State<DaemonState>, headers: Head
     }
     let _serve_guard = st.remote.inner.serve_lock.lock().await;
     let Some(bin) = find_tailscale() else {
-        return err(StatusCode::CONFLICT, "Tailscale is not installed on this computer");
+        return err(
+            StatusCode::CONFLICT,
+            "Tailscale is not installed on this computer",
+        );
     };
     let Some(owned) = st.remote.serve_owned().filter(|o| o.root || o.auth) else {
         return err(
@@ -1292,14 +1471,18 @@ pub fn lan_blocked_path(path: &str) -> bool {
         "/api/v1/auth/tailscale",
         "/api/v1/remote",
         "/api/v1/onboarding",
+        "/api/v1/accounts",
         "/api/v1/pty",
         "/api/v1/pc/",
         "/api/v1/tasks/code",
+        "/api/v1/sessions/external",
+        "/api/v1/swarms",
         "/api/v1/whatsapp/",
         "/api/v1/health/heal",
     ];
     let p = path.to_ascii_lowercase();
     PREFIXES.iter().any(|x| p.starts_with(x))
+        || (p.starts_with("/api/v1/projects/") && p.trim_end_matches('/').ends_with("/swarms"))
         || (p.starts_with("/api/v1/tasks/") && p.trim_end_matches('/').ends_with("/pty"))
         || p == "/send"
         || p == "/health"
@@ -1324,20 +1507,30 @@ pub struct ViaWifi;
 /// sessions are refused because they would travel in clear text.
 async fn lan_guard(State(st): State<DaemonState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    let read = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+    let read = matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
     // PATCH on a chat sets how much it may do on its own.
     let settings = *req.method() == axum::http::Method::PATCH;
     if lan_blocked_path(path) || settings || (!read && lan_read_only_path(path)) {
         return err(StatusCode::FORBIDDEN, "not available over Wi-Fi access");
     }
     if path.starts_with("/api/") && path != "/api/v1/auth/pair" {
-        let ticket = req.uri().query().is_some_and(|q| {
-            q.split('&').any(|kv| kv.starts_with("ticket="))
-        });
+        let ticket = req
+            .uri()
+            .query()
+            .is_some_and(|q| q.split('&').any(|kv| kv.starts_with("ticket=")));
         match bearer(req.headers()) {
             Some(tok) if st.remote.device_via(tok).as_deref() == Some("lan") => {}
-            Some(_) => return err(StatusCode::FORBIDDEN, "Wi-Fi access accepts only devices paired over Wi-Fi"),
-            None if ticket => {}
+            Some(_) => {
+                return err(
+                    StatusCode::FORBIDDEN,
+                    "Wi-Fi access accepts only devices paired over Wi-Fi",
+                );
+            }
+            // Stream tickets only authenticate the read-only SSE event stream, never other API routes.
+            None if read && ticket && path == "/api/v1/stream" => {}
             None => return err(StatusCode::UNAUTHORIZED, "pair this device first"),
         }
     }
@@ -1359,7 +1552,10 @@ struct KillableStream {
 }
 
 fn killed() -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "Wi-Fi access turned off")
+    std::io::Error::new(
+        std::io::ErrorKind::ConnectionAborted,
+        "Wi-Fi access turned off",
+    )
 }
 
 impl tokio::io::AsyncRead for KillableStream {
@@ -1450,10 +1646,20 @@ pub async fn http_lan_enable(State(st): State<DaemonState>, headers: HeaderMap) 
     let addr = SocketAddr::new(IpAddr::V4(ip), daemon_port(&st));
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
-        Err(e) => return err(StatusCode::CONFLICT, format!("cannot listen on {addr}: {e}")),
+        Err(e) => {
+            return err(
+                StatusCode::CONFLICT,
+                format!("cannot listen on {addr}: {e}"),
+            );
+        }
     };
     let kill = Arc::new(AtomicBool::new(false));
-    let generation = st.remote.inner.lan_generation.fetch_add(1, Ordering::AcqRel) + 1;
+    let generation = st
+        .remote
+        .inner
+        .lan_generation
+        .fetch_add(1, Ordering::AcqRel)
+        + 1;
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let router = lan_router(&st);
     let mut shutdown = st.shutdown.clone();
@@ -1531,7 +1737,10 @@ mod tests {
         let s = parse_tailscale_status(STATUS_RUNNING).unwrap();
         assert!(s.logged_in);
         assert_eq!(s.backend_state, "Running");
-        assert_eq!(s.dns_name.as_deref(), Some("my-laptop.example-tailnet.ts.net"));
+        assert_eq!(
+            s.dns_name.as_deref(),
+            Some("my-laptop.example-tailnet.ts.net")
+        );
         assert_eq!(s.login_name.as_deref(), Some("owner@example.com"));
         assert!(s.magic_dns);
         assert!(s.https_enabled);
@@ -1586,7 +1795,14 @@ mod tests {
             ]
         );
         let owned = owned_after_enable(&plan, None);
-        assert_eq!(owned, OwnedServe { port: 443, root: true, auth: true });
+        assert_eq!(
+            owned,
+            OwnedServe {
+                port: 443,
+                root: true,
+                auth: true
+            }
+        );
         // Nothing mounted yet: nothing to remove.
         assert!(disable_commands(&owned, &serve, 4747).is_empty());
         let live = parse_serve_status(&format!(
@@ -1598,7 +1814,12 @@ mod tests {
         assert_eq!(
             disable_commands(&owned, &live, 4747),
             vec![
-                vec!["serve", "--https=443", "--set-path=/api/v1/auth/tailscale", "off"],
+                vec![
+                    "serve",
+                    "--https=443",
+                    "--set-path=/api/v1/auth/tailscale",
+                    "off"
+                ],
                 vec!["serve", "--https=443", "--set-path=/", "off"],
             ]
         );
@@ -1624,9 +1845,20 @@ mod tests {
         assert_eq!(plan.port, 443);
         assert!(plan.auth_foreign && !plan.auth_ready);
         let cmds = enable_commands(&plan, 4747, SECRET);
-        assert_eq!(cmds, vec![vec!["serve", "--bg", "--https=443", "http://127.0.0.1:4747"]]);
+        assert_eq!(
+            cmds,
+            vec![vec![
+                "serve",
+                "--bg",
+                "--https=443",
+                "http://127.0.0.1:4747"
+            ]]
+        );
         let owned = owned_after_enable(&plan, None);
-        assert!(owned.root && !owned.auth, "never remove the other app's mount");
+        assert!(
+            owned.root && !owned.auth,
+            "never remove the other app's mount"
+        );
     }
 
     #[test]
@@ -1671,7 +1903,8 @@ mod tests {
 
     #[test]
     fn consent_url_is_extracted() {
-        let out = "To enable HTTPS, visit:\n\n    https://login.tailscale.com/f/serve?node=abc123\n";
+        let out =
+            "To enable HTTPS, visit:\n\n    https://login.tailscale.com/f/serve?node=abc123\n";
         assert_eq!(
             extract_consent_url(out).as_deref(),
             Some("https://login.tailscale.com/f/serve?node=abc123")
@@ -1717,7 +1950,9 @@ mod tests {
     #[test]
     fn lan_devices_are_short_lived_and_dropped_with_the_listener() {
         let ra = RemoteAccess::in_memory();
-        let lan = ra.redeem_pair_code(&ra.issue_pair_code("lan").unwrap(), "").unwrap();
+        let lan = ra
+            .redeem_pair_code(&ra.issue_pair_code("lan").unwrap(), "")
+            .unwrap();
         let ts = ra
             .redeem_pair_code(&ra.issue_pair_code("tailscale").unwrap(), "")
             .unwrap();
@@ -1759,11 +1994,19 @@ mod tests {
         assert!(!is_private_lan(Ipv4Addr::new(100, 64, 0, 1)));
         assert!(!is_private_lan(Ipv4Addr::new(8, 8, 8, 8)));
         assert!(lan_blocked_path("/api/v1/remote/status"));
+        assert!(lan_blocked_path("/api/v1/accounts"));
+        assert!(lan_blocked_path("/api/v1/accounts/x/login"));
         assert!(lan_blocked_path("/api/v1/auth/tailscale/x"));
         assert!(lan_blocked_path("/api/v1/pty/spawn"));
         assert!(lan_blocked_path("/api/v1/tasks/abc/pty"));
         assert!(lan_blocked_path("/API/V1/PC/screenshot"));
         assert!(lan_blocked_path("/api/v1/tasks/code"));
+        assert!(lan_blocked_path("/api/v1/sessions/external/send"));
+        assert!(lan_blocked_path("/api/v1/sessions/external"));
+        assert!(lan_blocked_path("/api/v1/swarms"));
+        assert!(lan_blocked_path("/api/v1/swarms/swm_1/resume"));
+        assert!(lan_blocked_path("/api/v1/projects/proj_a/swarms"));
+        assert!(lan_blocked_path("/API/V1/Projects/proj_a/Swarms/"));
         assert!(lan_blocked_path("/health"));
         assert!(!lan_blocked_path("/api/v1/threads"));
         assert!(!lan_blocked_path("/api/v1/tasks/abc/events"));
@@ -1779,5 +2022,53 @@ mod tests {
         let svg = qr_svg("https://my-laptop.example-tailnet.ts.net/#pair=abc").unwrap();
         assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"));
         assert!(svg.contains("</svg>"));
+    }
+
+    #[test]
+    fn parse_tailscale_whois_validates_user_addresses_and_rejects_tags() {
+        let valid = r#"{
+            "Node": {
+                "Addresses": ["100.91.100.83/32", "fd7a:115c:a1e0::9e4f:6454/128"]
+            },
+            "UserProfile": {
+                "LoginName": "owner@example.com"
+            }
+        }"#;
+        let peer = parse_tailscale_whois(valid).unwrap();
+        assert_eq!(peer.login_name, "owner@example.com");
+        assert!(peer.addresses.contains(&"100.91.100.83".parse().unwrap()));
+
+        let tagged = r#"{
+            "Node": {
+                "Tags": ["tag:server"],
+                "Addresses": ["100.91.100.83/32"]
+            },
+            "UserProfile": {
+                "LoginName": "tagged-devices"
+            }
+        }"#;
+        assert!(parse_tailscale_whois(tagged).is_err());
+
+        let malformed_tags = r#"{
+            "Node": {
+                "Tags": "tag:bot",
+                "Addresses": ["100.91.100.83/32"]
+            },
+            "UserProfile": {
+                "LoginName": "owner@example.com"
+            }
+        }"#;
+        assert!(parse_tailscale_whois(malformed_tags).is_err());
+
+        let missing_login = r#"{"Node": {"Addresses": ["100.91.100.83/32"]}, "UserProfile": {}}"#;
+        assert!(parse_tailscale_whois(missing_login).is_err());
+
+        let missing_addrs = r#"{"Node": {}, "UserProfile": {"LoginName": "owner@example.com"}}"#;
+        assert!(parse_tailscale_whois(missing_addrs).is_err());
+
+        let non_host_cidr = r#"{"Node": {"Addresses": ["0.0.0.0/0"]}, "UserProfile": {"LoginName": "owner@example.com"}}"#;
+        assert!(parse_tailscale_whois(non_host_cidr).is_err());
+
+        assert!(parse_tailscale_whois("not json").is_err());
     }
 }

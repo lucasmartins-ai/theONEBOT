@@ -9,8 +9,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use nexus_protocol::{lang::pick, tr};
 use nexus_protocol::EventType;
+use nexus_protocol::{lang::pick, tr};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -48,6 +48,11 @@ pub struct ExternalResumeCheckpoint {
     pub first_started_at: i64,
     #[serde(default)]
     pub progress_path: Option<String>,
+    /// `--model` / `--effort` of the original claude-code launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Every attempt so far, all of which ended in a daemon timeout.
     pub attempts: Vec<ExternalAttempt>,
 }
@@ -63,6 +68,47 @@ impl ExternalResumeCheckpoint {
     pub fn attempts_done(&self) -> u32 {
         u32::try_from(self.attempts.len()).unwrap_or(u32::MAX)
     }
+}
+
+/// Builds or updates the resumable checkpoint for an in-flight `claude-code`
+/// turn as soon as its `session_id` is known, so a daemon restart (graceful
+/// or crash) can resume the session instead of marking the task `FAILED`.
+#[allow(clippy::too_many_arguments)]
+pub fn checkpoint_for_running_turn(
+    prev: Option<&ExternalResumeCheckpoint>,
+    source: &str,
+    project_id: &str,
+    repo_path: &str,
+    session_id: &str,
+    handed_off_from: Option<&str>,
+    notify_whatsapp: bool,
+    progress_path: Option<&Path>,
+    started_at: i64,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> ExternalResumeCheckpoint {
+    let mut cp = prev.cloned().unwrap_or_else(|| ExternalResumeCheckpoint {
+        kind: EXTERNAL_RESUME_KIND.to_owned(),
+        source: source.to_owned(),
+        project_id: project_id.to_owned(),
+        repo_path: repo_path.to_owned(),
+        session_id: session_id.to_owned(),
+        handed_off_from: handed_off_from.map(str::to_owned),
+        notify_whatsapp,
+        first_started_at: started_at,
+        progress_path: progress_path.and_then(Path::to_str).map(str::to_owned),
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+        attempts: Vec::new(),
+    });
+    cp.session_id = session_id.to_owned();
+    if cp.model.is_none() {
+        cp.model = model.map(str::to_owned);
+    }
+    if cp.effort.is_none() {
+        cp.effort = effort.map(str::to_owned);
+    }
+    cp
 }
 
 /// Identity of the turn that just timed out.
@@ -95,6 +141,8 @@ pub fn record_timeout(
         notify_whatsapp: turn.notify_whatsapp,
         first_started_at: turn.started_at,
         progress_path: turn.progress_path.and_then(Path::to_str).map(str::to_owned),
+        model: None,
+        effort: None,
         attempts: Vec::new(),
     });
     // Always resume the latest bound session (a resume may fork a new id).
@@ -185,6 +233,24 @@ pub fn resume_prompt(progress_path: Option<&str>, attempt: u32) -> String {
     };
     format!(
         "[nexus] Automatic resume (attempt {attempt}/{MAX_ATTEMPTS}): the previous turn was cut off by a timeout. Continue from {source}; read it before acting and do not repeat side effects already recorded in it. Update the file at each step. End with an honest status: DONE (with evidence), WAITING_APPROVAL (what needs approval) or BLOCKED (concrete reason)."
+    )
+}
+
+/// Short continuation prompt tailored to whether the previous attempt ended
+/// because of a daemon restart or a timeout.
+pub fn resume_prompt_for(cp: &ExternalResumeCheckpoint, attempt: u32) -> String {
+    let was_restart = cp.attempts.last().is_some_and(|a| {
+        a.reason.contains("daemon restarted") || a.reason.contains("daemon reiniciado")
+    });
+    if !was_restart {
+        return resume_prompt(cp.progress_path.as_deref(), attempt);
+    }
+    let source = match cp.progress_path.as_deref() {
+        Some(p) => format!("the progress file `{p}`"),
+        None => "where it stopped".to_owned(),
+    };
+    format!(
+        "[nexus] Automatic resume (attempt {attempt}/{MAX_ATTEMPTS}): the previous turn was interrupted by a daemon restart. Continue from {source}; read it before acting and do not repeat side effects already recorded in it. Update the file at each step. End with an honest status: DONE (with evidence), WAITING_APPROVAL (what needs approval) or BLOCKED (concrete reason)."
     )
 }
 
@@ -305,8 +371,7 @@ pub fn append_progress_note(path: &Path, line: &str) {
     let opened = opts.open(path);
     #[cfg(windows)]
     let opened = nexus_protocol::os::open_nofollow(&mut opts, path);
-    let res = opened
-        .and_then(|mut f| writeln!(f, "\n> [nexus-daemon] {line}"));
+    let res = opened.and_then(|mut f| writeln!(f, "\n> [nexus-daemon] {line}"));
     if let Err(e) = res {
         tracing::warn!(path = %path.display(), error = %e, "failed to append progress note");
     }
@@ -329,14 +394,16 @@ async fn fail_exhausted(
         )
         .await;
     if let Some(p) = cp.progress_path.as_deref() {
-        append_progress_note(
-            Path::new(p),
-            "resume budget spent; task marked FAILED",
-        );
+        append_progress_note(Path::new(p), "resume budget spent; task marked FAILED");
     }
     if cp.notify_whatsapp {
         let snippet: String = msg.chars().take(600).collect();
-        let wa_text = tr!("❌ `[{}]` `{}` failed: {snippet}", "❌ `[{}]` `{}` falhou: {snippet}", cp.source, cp.project_id);
+        let wa_text = tr!(
+            "❌ `[{}]` `{}` failed: {snippet}",
+            "❌ `[{}]` `{}` falhou: {snippet}",
+            cp.source,
+            cp.project_id
+        );
         state
             .record_whatsapp_outbound("external_session", &wa_text)
             .await;
@@ -371,25 +438,40 @@ pub async fn recover_orphaned_resume(
             progress_path: progress.as_deref().map(Path::new),
             started_at: claimed_at,
             ended_at: now,
-            reason: pick("daemon restarted during the attempt", "daemon reiniciado durante a tentativa"),
+            reason: pick(
+                "daemon restarted during the attempt",
+                "daemon reiniciado durante a tentativa",
+            ),
         },
     );
     match decide_resume(cp.attempts_done(), cp.first_started_at, now) {
         ResumeDecision::Resume { resume_at, .. } => {
+            let effective_resume_at = if cp.attempts_done() == 1 {
+                now.saturating_add(5)
+            } else {
+                resume_at
+            };
             let Ok(raw) = serde_json::to_string(&cp) else {
                 return false;
             };
-            state
+            let parked = state
                 .ledger
-                .save_task_checkpoint(
+                .park_running_task_checkpoint(
                     task_id,
                     nexus_protocol::TaskStatus::SuspendedQuota,
                     0,
                     &raw,
-                    Some(resume_at),
+                    Some(effective_resume_at),
                 )
                 .await
-                .unwrap_or(false)
+                .unwrap_or(false);
+            if parked && let Some(p) = cp.progress_path.as_deref() {
+                append_progress_note(
+                    Path::new(p),
+                    "interrupted by daemon restart; automatic resume scheduled",
+                );
+            }
+            parked
         }
         ResumeDecision::Exhausted => {
             let failed = state
@@ -403,6 +485,117 @@ pub async fn recover_orphaned_resume(
             failed
         }
     }
+}
+
+/// Parks any in-flight checkpointed `claude-code` turns as `SUSPENDED_QUOTA`
+/// during graceful daemon shutdown so the new daemon resumes them at boot.
+/// Leaves tasks without a checkpoint or already finalized (`DONE`/`FAILED`/`CANCELLED`)
+/// untouched.
+pub async fn park_active_turns_for_restart(
+    state: &DaemonState,
+    task_ids: &[String],
+    now: i64,
+) -> usize {
+    let mut parked = 0usize;
+    for task_id in task_ids {
+        let Ok(Some(task)) = state.ledger.get_task(task_id).await else {
+            continue;
+        };
+        if task.status != nexus_protocol::TaskStatus::Running {
+            continue;
+        }
+        let Some(orig_cp) = task
+            .checkpoint_json
+            .as_deref()
+            .and_then(ExternalResumeCheckpoint::parse)
+        else {
+            continue;
+        };
+        let cp = record_timeout(
+            Some(orig_cp.clone()),
+            &TimedOutTurn {
+                source: &orig_cp.source,
+                project_id: &orig_cp.project_id,
+                repo_path: &orig_cp.repo_path,
+                session_id: &orig_cp.session_id,
+                handed_off_from: orig_cp.handed_off_from.as_deref(),
+                notify_whatsapp: orig_cp.notify_whatsapp,
+                progress_path: orig_cp.progress_path.as_deref().map(Path::new),
+                started_at: task.updated_at,
+                ended_at: now,
+                reason: pick(
+                    "daemon restarted (graceful shutdown)",
+                    "daemon reiniciado (desligamento limpo)",
+                ),
+            },
+        );
+        match decide_resume(cp.attempts_done(), cp.first_started_at, now) {
+            ResumeDecision::Resume {
+                next_attempt,
+                resume_at,
+            } => {
+                let effective_resume_at = if cp.attempts_done() <= 1 {
+                    now
+                } else {
+                    resume_at
+                };
+                let Ok(raw) = serde_json::to_string(&cp) else {
+                    continue;
+                };
+                if state
+                    .ledger
+                    .park_running_task_checkpoint(
+                        task_id,
+                        nexus_protocol::TaskStatus::SuspendedQuota,
+                        0,
+                        &raw,
+                        Some(effective_resume_at),
+                    )
+                    .await
+                    .unwrap_or(false)
+                {
+                    parked += 1;
+                    if let Some(p) = cp.progress_path.as_deref() {
+                        append_progress_note(
+                            Path::new(p),
+                            &format!(
+                                "daemon restarting; automatic resume scheduled (attempt {next_attempt}/{MAX_ATTEMPTS})"
+                            ),
+                        );
+                    }
+                    let _ = state
+                        .ledger
+                        .append_event(
+                            task_id,
+                            EventType::ThoughtSummary,
+                            &json!({
+                                "stage": "restart_parked",
+                                "attempt": next_attempt,
+                                "max_attempts": MAX_ATTEMPTS,
+                                "resume_at": effective_resume_at,
+                                "session_id": cp.session_id,
+                            })
+                            .to_string(),
+                        )
+                        .await;
+                }
+            }
+            ResumeDecision::Exhausted => {
+                if state
+                    .ledger
+                    .update_task_status_unless_cancelled(
+                        task_id,
+                        nexus_protocol::TaskStatus::Failed,
+                    )
+                    .await
+                    .unwrap_or(false)
+                {
+                    fail_exhausted(state, task_id, &cp, now).await;
+                }
+            }
+        }
+    }
+    parked
 }
 
 /// Claims a due resumable external turn and relaunches it with `--resume <sid>`.
@@ -433,7 +626,7 @@ pub async fn resume_external_turn(
         return false;
     };
     let attempt = cp.attempts_done().saturating_add(1);
-    let prompt_text = resume_prompt(cp.progress_path.as_deref(), attempt);
+    let prompt_text = resume_prompt_for(&cp, attempt);
     let progress_path = cp.progress_path.as_deref().map(PathBuf::from);
     let meta = ActiveExternalTurn {
         task_id: task_id.to_owned(),
@@ -441,7 +634,10 @@ pub async fn resume_external_turn(
         project_id: cp.project_id.clone(),
         session_id: Some(cp.session_id.clone()),
         handed_off_from: cp.handed_off_from.clone(),
-        prompt_snippet: tr!("automatic resume {attempt}/{MAX_ATTEMPTS}", "retomada automática {attempt}/{MAX_ATTEMPTS}"),
+        prompt_snippet: tr!(
+            "automatic resume {attempt}/{MAX_ATTEMPTS}",
+            "retomada automática {attempt}/{MAX_ATTEMPTS}"
+        ),
         stage: "starting".to_owned(),
         last_tool: None,
         steps: Vec::new(),
@@ -468,6 +664,11 @@ pub async fn resume_external_turn(
         notify_whatsapp: cp.notify_whatsapp,
         prompt_text,
         progress_path: progress_path.clone(),
+        claude: crate::sessions::ClaudeOverrides {
+            model: cp.model.clone(),
+            effort: cp.effort.clone(),
+            profile: None,
+        },
         resume: Some(cp),
         started_at: now,
     };
@@ -694,5 +895,68 @@ mod tests {
         ));
         assert!(reply_reports_unfinished("Status: WAITING_APPROVAL"));
         assert!(!reply_reports_unfinished("Status: DONE, testes passaram"));
+    }
+
+    #[test]
+    fn checkpoint_for_running_turn_keeps_model_effort_and_updates_session() {
+        let cp = checkpoint_for_running_turn(
+            None,
+            "claude-code",
+            "demo",
+            "/tmp/demo-repo",
+            "sid-1",
+            Some("thr_1"),
+            true,
+            Some(Path::new("/rt/progress/tsk_1/progress.md")),
+            1_000,
+            Some("claude-opus-5-6"),
+            Some("xhigh"),
+        );
+        assert_eq!(cp.kind, EXTERNAL_RESUME_KIND);
+        assert_eq!(cp.session_id, "sid-1");
+        assert_eq!(cp.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(cp.effort.as_deref(), Some("xhigh"));
+        assert_eq!(cp.attempts_done(), 0);
+        assert!(ExternalResumeCheckpoint::parse(&serde_json::to_string(&cp).unwrap()).is_some());
+
+        let updated = checkpoint_for_running_turn(
+            Some(&cp),
+            "claude-code",
+            "demo",
+            "/tmp/demo-repo",
+            "sid-2",
+            None,
+            false,
+            None,
+            2_000,
+            None,
+            None,
+        );
+        assert_eq!(updated.session_id, "sid-2");
+        assert_eq!(updated.first_started_at, 1_000);
+        assert_eq!(updated.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(updated.effort.as_deref(), Some("xhigh"));
+        assert!(updated.notify_whatsapp);
+    }
+
+    #[test]
+    fn resume_prompt_for_distinguishes_restart_from_timeout() {
+        let timeout_cp = record_timeout(None, &turn("sid-1", 1_000, 2_800));
+        let p_timeout = resume_prompt_for(&timeout_cp, 2);
+        assert!(p_timeout.contains("cut off by a timeout"), "{p_timeout}");
+
+        let restart_cp = record_timeout(
+            None,
+            &TimedOutTurn {
+                reason: "daemon restarted (graceful shutdown)",
+                ..turn("sid-1", 1_000, 1_200)
+            },
+        );
+        let p_restart = resume_prompt_for(&restart_cp, 2);
+        assert!(
+            p_restart.contains("interrupted by a daemon restart"),
+            "{p_restart}"
+        );
+        assert!(p_restart.contains("/rt/progress/tsk_1.md"), "{p_restart}");
     }
 }

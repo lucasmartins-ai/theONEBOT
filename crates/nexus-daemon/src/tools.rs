@@ -17,15 +17,12 @@ use nexus_ledger::{
 use nexus_memory::{content_hash, prune_output, search_memory, write_vault_note};
 use nexus_orchestrator::Schedule;
 use nexus_pc::{BrowserAction, OsAction, OsDriver, PcError, RestrictedShell, ShellRequest};
-use nexus_protocol::{lang::pick, os, tr};
 use nexus_protocol::{
-    AutonomyMode, CronKind, EventType, FeedKind, GoalStatus, IdeaStatus, LearningKind,
-    LibraryKind, LibraryStatus, Sensitivity, TriggerKind, new_id,
+    AutonomyMode, CronKind, EventType, FeedKind, GoalStatus, IdeaStatus, LearningKind, LibraryKind,
+    LibraryStatus, Sensitivity, TriggerKind, new_id,
 };
-use nexus_security::{
-    PolicyDecision, ScopeGrant, extract_safe_shell_tokens,
-    git_folder_operands,
-};
+use nexus_protocol::{lang::pick, os, tr};
+use nexus_security::{PolicyDecision, ScopeGrant, extract_safe_shell_tokens, git_folder_operands};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -53,7 +50,10 @@ fn format_approval_summary(dlp: &nexus_security::DlpRedactor, raw: &str) -> (Str
     let count = redacted.chars().count();
     let summary = if count > MAX_SUMMARY_CHARS {
         let head: String = redacted.chars().take(MAX_SUMMARY_CHARS).collect();
-        tr!("{head}… [TRUNCATED, {count} chars: review it in the Dashboard before you approve]", "{head}… [TRUNCADO {count} chars — revise no Dashboard antes de aprovar]")
+        tr!(
+            "{head}… [TRUNCATED, {count} chars: review it in the Dashboard before you approve]",
+            "{head}… [TRUNCADO {count} chars — revise no Dashboard antes de aprovar]"
+        )
     } else {
         redacted.clone()
     };
@@ -234,13 +234,10 @@ fn eval_policy(
     } else {
         (ctx.autonomy, grants)
     };
-    match state.policy.evaluate_with_grants(
-        policy_tool,
-        summary,
-        eff_autonomy,
-        grants,
-        now_secs(),
-    ) {
+    match state
+        .policy
+        .evaluate_with_grants(policy_tool, summary, eff_autonomy, grants, now_secs())
+    {
         PolicyDecision::Allow { .. } => Ok(()),
         PolicyDecision::Deny { reason } => Err(ToolExecOutcome::Denied(reason)),
         PolicyDecision::RequireApproval { reason, .. } => {
@@ -275,11 +272,7 @@ fn effective_autonomy_for_pc(
     }
 }
 
-fn map_pc_err(
-    state: &DaemonState,
-    summary: &str,
-    err: PcError,
-) -> ToolExecOutcome {
+fn map_pc_err(state: &DaemonState, summary: &str, err: PcError) -> ToolExecOutcome {
     match err {
         PcError::ApprovalRequired { tool, reason } => {
             let (action_summary, args_redacted) = format_approval_summary(&state.dlp, summary);
@@ -322,10 +315,8 @@ fn is_forbidden_read_path(canon: &Path) -> bool {
         return true;
     }
     nexus_security::is_secret_path(&s)
-        || crate::sessions::claude_extra_dir().is_some_and(|dir| {
-            let dir = format!("/{}", dir.to_ascii_lowercase());
-            s.ends_with(&dir) || s.contains(&format!("{dir}/"))
-        })
+        || s.split('/')
+            .any(|seg| seg.starts_with(".claude-") && seg.len() > ".claude-".len())
 }
 
 /// Windows counterparts of `~/Library/Keychains` and `~/.config/gh`, lowercase.
@@ -351,7 +342,9 @@ fn expand_shell_path(raw: &str, base: &Path) -> PathBuf {
     let rel = if matches!(raw, "~" | "$HOME" | "${HOME}") {
         Some("")
     } else {
-        ["~/", "$HOME/", "${HOME}/"].iter().find_map(|p| raw.strip_prefix(p))
+        ["~/", "$HOME/", "${HOME}/"]
+            .iter()
+            .find_map(|p| raw.strip_prefix(p))
     };
     match (rel, os::home_var()) {
         // Repeated slashes go, so `$HOME//.ssh` stays under HOME as in a POSIX shell
@@ -381,7 +374,11 @@ fn git_dir_from(dir: &Path) -> Option<PathBuf> {
 /// only when its metadata belongs to a project the user already works in, which covers
 /// that project's worktrees and submodules. An unpacked archive or a repository hidden
 /// inside another one is not.
-pub(crate) async fn git_outside_known_repos(state: &DaemonState, command: &str, cwd: &Path) -> bool {
+pub(crate) async fn git_outside_known_repos(
+    state: &DaemonState,
+    command: &str,
+    cwd: &Path,
+) -> bool {
     let Some(operands) = git_folder_operands(command) else {
         return false;
     };
@@ -413,12 +410,16 @@ pub(crate) async fn git_outside_known_repos(state: &DaemonState, command: &str, 
         .chain(index.projects.iter().map(|p| p.repo_path.as_str()))
         .filter_map(|p| os::canonicalize(p).ok())
         // A project can be a folder inside its repository.
-        .filter_map(|p| p.ancestors().map(|d| d.join(".git")).find(|g| g.symlink_metadata().is_ok()))
+        .filter_map(|p| {
+            p.ancestors()
+                .map(|d| d.join(".git"))
+                .find(|g| g.symlink_metadata().is_ok())
+        })
         .filter(|g| g.symlink_metadata().is_ok_and(|m| m.is_dir()))
         .collect();
-    git_dirs.iter().any(|g| {
-        !os::canonicalize(g).is_ok_and(|g| known.iter().any(|k| g.starts_with(k)))
-    })
+    git_dirs
+        .iter()
+        .any(|g| !os::canonicalize(g).is_ok_and(|g| known.iter().any(|k| g.starts_with(k))))
 }
 
 /// Resolves symlink/canonical targets of path-like tokens in a read-only shell
@@ -495,8 +496,8 @@ fn resolve_home_path(raw: &str) -> Result<PathBuf, String> {
     } else {
         PathBuf::from(raw.trim())
     };
-    let canon = os::canonicalize(&expanded)
-        .map_err(|e| format!("path `{raw}` unavailable: {e}"))?;
+    let canon =
+        os::canonicalize(&expanded).map_err(|e| format!("path `{raw}` unavailable: {e}"))?;
     if !canon.starts_with(&home_canon) {
         return Err(format!("path `{raw}` escapes HOME"));
     }
@@ -541,7 +542,11 @@ pub async fn execute_tool(
                 Ok(hits) => {
                     if hits.is_empty() {
                         ToolExecOutcome::Completed {
-                            output: pick("No results found in memory.", "Nenhum resultado encontrado na memória.").into(),
+                            output: pick(
+                                "No results found in memory.",
+                                "Nenhum resultado encontrado na memória.",
+                            )
+                            .into(),
                             artifacts: Vec::new(),
                         }
                     } else {
@@ -582,9 +587,17 @@ pub async fn execute_tool(
                     let _ = state.memory.curated().sync_to_fts(&state.ledger).await;
                     ToolExecOutcome::Completed {
                         output: if added {
-                            pick("Fact saved to MEMORY.md and indexed in FTS5.", "Fato salvo em MEMORY.md e indexado no FTS5.").into()
+                            pick(
+                                "Fact saved to MEMORY.md and indexed in FTS5.",
+                                "Fato salvo em MEMORY.md e indexado no FTS5.",
+                            )
+                            .into()
                         } else {
-                            pick("That fact was already in MEMORY.md.", "Fato já existia em MEMORY.md.").into()
+                            pick(
+                                "That fact was already in MEMORY.md.",
+                                "Fato já existia em MEMORY.md.",
+                            )
+                            .into()
                         },
                         artifacts: Vec::new(),
                     }
@@ -618,7 +631,11 @@ pub async fn execute_tool(
                 Ok(path) => {
                     let _ = nexus_memory::sync_vault(&state.ledger, &vault).await;
                     ToolExecOutcome::Completed {
-                        output: tr!("Note written and indexed in `{}`.", "Nota gravada e indexada em `{}`.", path.display()),
+                        output: tr!(
+                            "Note written and indexed in `{}`.",
+                            "Nota gravada e indexada em `{}`.",
+                            path.display()
+                        ),
                         artifacts: vec![path.to_string_lossy().into_owned()],
                     }
                 }
@@ -698,7 +715,9 @@ pub async fn execute_tool(
                     };
                     let safe_title = match state.dlp.redact(&s.title) {
                         Ok(red) => red.text,
-                        Err(_) => pick("[title redacted by DLP]", "[título redigido por DLP]").to_owned(),
+                        Err(_) => {
+                            pick("[title redacted by DLP]", "[título redigido por DLP]").to_owned()
+                        }
                     };
                     format!(
                         "- `{}` [{kind}] `{}` — {safe_title}",
@@ -707,7 +726,11 @@ pub async fn execute_tool(
                 })
                 .collect();
             let text = if lines.is_empty() {
-                pick("No external session found for this filter.", "Nenhuma sessão externa encontrada para esse filtro.").to_owned()
+                pick(
+                    "No external session found for this filter.",
+                    "Nenhuma sessão externa encontrada para esse filtro.",
+                )
+                .to_owned()
             } else {
                 lines.join("\n")
             };
@@ -767,7 +790,10 @@ pub async fn execute_tool(
                     Some(s) => s.session_id.clone(),
                     None => {
                         return ToolExecOutcome::Completed {
-                            output: tr!("error: no `{source}` session found", "error: nenhuma sessão `{source}` encontrada"),
+                            output: tr!(
+                                "error: no `{source}` session found",
+                                "error: nenhuma sessão `{source}` encontrada"
+                            ),
                             artifacts: Vec::new(),
                         };
                     }
@@ -801,15 +827,23 @@ pub async fn execute_tool(
             } else {
                 raw_sid.to_owned()
             };
-            match crate::sessions::read_external_transcript(&index, &state.dlp, source, &resolved_sid)
-                .await
+            match crate::sessions::read_external_transcript(
+                &index,
+                &state.dlp,
+                source,
+                &resolved_sid,
+            )
+            .await
             {
                 Ok(tr) => {
                     let start = tr.messages.len().saturating_sub(limit);
                     let mut out = vec![tr!(
                         "Session `{}` [{}] in `{}` — {}",
                         "Sessão `{}` [{}] em `{}` — {}",
-                        tr.session_id, tr.source, tr.project_id, tr.title
+                        tr.session_id,
+                        tr.source,
+                        tr.project_id,
+                        tr.title
                     )];
                     for m in &tr.messages[start..] {
                         let snippet: String = m.content.chars().take(1_200).collect();
@@ -850,7 +884,11 @@ pub async fn execute_tool(
                 source,
                 args,
             ) {
-                Ok(b) => format!("session.handoff {source} in {}: {}", b.project_id, b.render()),
+                Ok(b) => format!(
+                    "session.handoff {source} in {}: {}",
+                    b.project_id,
+                    b.render()
+                ),
                 Err(e) => {
                     return ToolExecOutcome::Completed {
                         output: format!("error: {e}"),
@@ -928,6 +966,15 @@ pub async fn execute_tool(
                 .get("background")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let overrides = match crate::sessions::ClaudeOverrides::from_tool_args(args) {
+                Ok(o) => o,
+                Err(e) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: {e}"),
+                        artifacts: Vec::new(),
+                    };
+                }
+            };
             match state
                 .launch_external_session_turn(
                     source,
@@ -935,6 +982,7 @@ pub async fn execute_tool(
                     resolved_sid.as_deref(),
                     message,
                     background && ctx.notify_whatsapp,
+                    overrides,
                 )
                 .await
             {
@@ -945,7 +993,10 @@ pub async fn execute_tool(
                             "Sessão `{source}` iniciada em segundo plano em `{}` (task_id=`{}`, session_id=`{}`).",
                             launched.project_id,
                             launched.task_id,
-                            launched.session_id.as_deref().unwrap_or(pick("new", "nova")),
+                            launched
+                                .session_id
+                                .as_deref()
+                                .unwrap_or(pick("new", "nova")),
                         );
                         finalize_output(state, &out, Vec::new())
                     } else {
@@ -964,7 +1015,11 @@ pub async fn execute_tool(
                                 artifacts: Vec::new(),
                             },
                             Ok(Err(_)) => ToolExecOutcome::Completed {
-                                output: pick("error: the external session was cancelled", "error: sessão externa foi cancelada").into(),
+                                output: pick(
+                                    "error: the external session was cancelled",
+                                    "error: sessão externa foi cancelada",
+                                )
+                                .into(),
                                 artifacts: Vec::new(),
                             },
                             Err(_) => {
@@ -1147,12 +1202,9 @@ pub async fn execute_tool(
                 "!.credentials.json",
                 "--glob",
                 "!oauth_creds.json",
-            ])
-            .args(
-                crate::sessions::claude_extra_dir()
-                    .into_iter()
-                    .flat_map(|dir| ["--glob".to_owned(), format!("!**/{dir}/**")]),
-            );
+                "--glob",
+                "!**/.claude-*/**",
+            ]);
             if cfg!(windows) {
                 // File names ignore case there, so the exclusions above must too.
                 cmd.arg("--glob-case-insensitive");
@@ -1177,7 +1229,8 @@ pub async fn execute_tool(
                 Ok(body) => {
                     if body.trim().is_empty() {
                         ToolExecOutcome::Completed {
-                            output: pick("No matches found.", "Nenhuma ocorrência encontrada.").into(),
+                            output: pick("No matches found.", "Nenhuma ocorrência encontrada.")
+                                .into(),
                             artifacts: Vec::new(),
                         }
                     } else {
@@ -1276,7 +1329,9 @@ pub async fn execute_tool(
             // Never allow the LLM to disable the Tier 2 merge gate unless `Auto` mode
             // or an explicit active `git.merge_main` grant authorizes it.
             let merge_preauthorized = ctx.autonomy == AutonomyMode::Auto
-                || grants.iter().any(|g| g.matches("git.merge_main", now_secs()));
+                || grants
+                    .iter()
+                    .any(|g| g.matches("git.merge_main", now_secs()));
             let require_merge = if merge_preauthorized {
                 args.get("require_merge_approval")
                     .and_then(Value::as_bool)
@@ -1394,7 +1449,11 @@ pub async fn execute_tool(
                     artifacts: Vec::new(),
                 };
             }
-            let wt_root = state.orchestrator.worktrees().worktrees_root().to_path_buf();
+            let wt_root = state
+                .orchestrator
+                .worktrees()
+                .worktrees_root()
+                .to_path_buf();
             let _ = std::fs::create_dir_all(&wt_root);
             let cwd = if !arg_str("cwd").is_empty() {
                 match resolve_home_path(arg_str("cwd")) {
@@ -1489,7 +1548,12 @@ pub async fn execute_tool(
             .await
             {
                 Ok(shot) => ToolExecOutcome::Completed {
-                    output: tr!("Screenshot saved to `{}` ({} bytes).", "Screenshot salvo em `{}` ({} bytes).", shot.path, shot.bytes),
+                    output: tr!(
+                        "Screenshot saved to `{}` ({} bytes).",
+                        "Screenshot salvo em `{}` ({} bytes).",
+                        shot.path,
+                        shot.bytes
+                    ),
                     artifacts: vec![shot.path],
                 },
                 Err(e) => map_pc_err(state, "pc.screenshot", e),
@@ -1546,7 +1610,8 @@ pub async fn execute_tool(
                 "pc.input_control"
             };
             let summary = format!("cua-driver {}", raw_args.join(" "));
-            if let Err(out) = eval_policy(state, ctx, &grants, policy_tool, &summary, force_approved)
+            if let Err(out) =
+                eval_policy(state, ctx, &grants, policy_tool, &summary, force_approved)
             {
                 return out;
             }
@@ -1626,8 +1691,12 @@ pub async fn execute_tool(
                 };
             }
             let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
-            let eff_autonomy =
-                effective_autonomy_for_pc(ctx, &grants, "browser.act_authenticated", force_approved);
+            let eff_autonomy = effective_autonomy_for_pc(
+                ctx,
+                &grants,
+                "browser.act_authenticated",
+                force_approved,
+            );
             let summary = format!("browser authenticated `{action_name}`: {payload}");
             match state
                 .browser
@@ -1723,7 +1792,12 @@ pub async fn execute_tool(
                         .map(|j| {
                             format!(
                                 "- `{}` ({}) [{}] sched=`{}` enabled={} last={:?}",
-                                j.name, j.cron_id, j.kind, j.schedule_expr, j.enabled, j.last_status
+                                j.name,
+                                j.cron_id,
+                                j.kind,
+                                j.schedule_expr,
+                                j.enabled,
+                                j.last_status
                             )
                         })
                         .collect();
@@ -1789,11 +1863,12 @@ pub async fn execute_tool(
                 }
             };
             let enabled = args.get("enabled").and_then(|v| {
-                v.as_bool().or_else(|| match v.as_str()?.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" | "on" | "enable" | "resume" => Some(true),
-                    "false" | "0" | "off" | "disable" | "pause" => Some(false),
-                    _ => None,
-                })
+                v.as_bool()
+                    .or_else(|| match v.as_str()?.trim().to_ascii_lowercase().as_str() {
+                        "true" | "1" | "on" | "enable" | "resume" => Some(true),
+                        "false" | "0" | "off" | "disable" | "pause" => Some(false),
+                        _ => None,
+                    })
             });
             if query.is_empty() || enabled.is_none() {
                 return ToolExecOutcome::Completed {
@@ -1854,7 +1929,10 @@ pub async fn execute_tool(
                     .map(|j| format!("`{}` (`{}`)", j.name, j.cron_id))
                     .collect();
                 let msg = if candidates.is_empty() {
-                    tr!("error: no cron found for `{query}`", "error: nenhum cron encontrado para `{query}`")
+                    tr!(
+                        "error: no cron found for `{query}`",
+                        "error: nenhum cron encontrado para `{query}`"
+                    )
                 } else {
                     tr!(
                         "error: search `{query}` is ambiguous; give the cron_id: {}",
@@ -1876,14 +1954,9 @@ pub async fn execute_tool(
                 "cron.toggle `{}` (`{}`) enabled={enabled}",
                 job.name, job.cron_id
             );
-            if let Err(out) = eval_policy(
-                state,
-                ctx,
-                &grants,
-                policy_tool,
-                &summary,
-                force_approved,
-            ) {
+            if let Err(out) =
+                eval_policy(state, ctx, &grants, policy_tool, &summary, force_approved)
+            {
                 return out;
             }
             match state.ledger.set_cron_enabled(&job.cron_id, enabled).await {
@@ -1901,7 +1974,11 @@ pub async fn execute_tool(
                     artifacts: Vec::new(),
                 },
                 Ok(false) => ToolExecOutcome::Completed {
-                    output: tr!("error: cron `{}` not found", "error: cron `{}` não encontrado", job.cron_id),
+                    output: tr!(
+                        "error: cron `{}` not found",
+                        "error: cron `{}` não encontrado",
+                        job.cron_id
+                    ),
                     artifacts: Vec::new(),
                 },
                 Err(e) => ToolExecOutcome::Completed {
@@ -1935,17 +2012,16 @@ pub async fn execute_tool(
             } else {
                 arg_str("timezone")
             };
-            let next_run_at = match Schedule::parse(sched_expr)
-                .and_then(|s| s.next_after(now_secs(), tz))
-            {
-                Ok(ts) => ts,
-                Err(e) => {
-                    return ToolExecOutcome::Completed {
-                        output: format!("error invalid schedule `{sched_expr}`: {e}"),
-                        artifacts: Vec::new(),
-                    };
-                }
-            };
+            let next_run_at =
+                match Schedule::parse(sched_expr).and_then(|s| s.next_after(now_secs(), tz)) {
+                    Ok(ts) => ts,
+                    Err(e) => {
+                        return ToolExecOutcome::Completed {
+                            output: format!("error invalid schedule `{sched_expr}`: {e}"),
+                            artifacts: Vec::new(),
+                        };
+                    }
+                };
             let role_profile = if arg_str("role_profile").is_empty() {
                 "automation"
             } else {
@@ -1973,7 +2049,8 @@ pub async fn execute_tool(
                 {
                     return ToolExecOutcome::Denied(e);
                 }
-                let mut summary = format!("cron.create `{name}` script=`{sp}` sched=`{sched_expr}`");
+                let mut summary =
+                    format!("cron.create `{name}` script=`{sp}` sched=`{sched_expr}`");
                 if !prompt_template.is_empty() {
                     summary.push_str(&format!(" prompt: {prompt_template}"));
                 }
@@ -2123,7 +2200,11 @@ pub async fn execute_tool(
             Ok(goals) => {
                 if goals.is_empty() {
                     ToolExecOutcome::Completed {
-                        output: pick("No autonomous goals yet.", "Nenhum objetivo autônomo cadastrado.").into(),
+                        output: pick(
+                            "No autonomous goals yet.",
+                            "Nenhum objetivo autônomo cadastrado.",
+                        )
+                        .into(),
                         artifacts: Vec::new(),
                     }
                 } else {
@@ -2228,7 +2309,11 @@ pub async fn execute_tool(
                 .and_then(Value::as_str)
                 .and_then(|s| s.to_ascii_uppercase().parse::<IdeaStatus>().ok());
             let cat_filter = args.get("category").and_then(Value::as_str);
-            match state.ledger.list_companion_ideas(st_filter, cat_filter, 20).await {
+            match state
+                .ledger
+                .list_companion_ideas(st_filter, cat_filter, 20)
+                .await
+            {
                 Ok(items) if items.is_empty() => ToolExecOutcome::Completed {
                     output: pick("No ideas found.", "Nenhuma ideia encontrada.").into(),
                     artifacts: Vec::new(),
@@ -2239,7 +2324,12 @@ pub async fn execute_tool(
                         .map(|i| {
                             format!(
                                 "- `{}` [{} | {}] **{}** — {} (library={:?})",
-                                i.idea_id, i.status, i.category, i.title, i.summary, i.library_item_id
+                                i.idea_id,
+                                i.status,
+                                i.category,
+                                i.title,
+                                i.summary,
+                                i.library_item_id
                             )
                         })
                         .collect();
@@ -2346,7 +2436,11 @@ pub async fn execute_tool(
                     }
                 }
                 Ok(false) => ToolExecOutcome::Completed {
-                    output: pick("Idea ignored (duplicate or recently dismissed).", "Idea ignorada (duplicada ou descartada recentemente).").into(),
+                    output: pick(
+                        "Idea ignored (duplicate or recently dismissed).",
+                        "Idea ignorada (duplicada ou descartada recentemente).",
+                    )
+                    .into(),
                     artifacts: Vec::new(),
                 },
                 Err(e) => ToolExecOutcome::Completed {
@@ -2387,7 +2481,10 @@ pub async fn execute_tool(
                     }
                     return ToolExecOutcome::Completed {
                         output: if ok {
-                            tr!("Idea `{iid}` marked as READY.", "Idea `{iid}` marcada como READY.")
+                            tr!(
+                                "Idea `{iid}` marked as READY.",
+                                "Idea `{iid}` marcada como READY."
+                            )
                         } else {
                             format!("error: idea `{iid}` not found")
                         },
@@ -2411,7 +2508,12 @@ pub async fn execute_tool(
             .await
             {
                 Ok(Some(out)) => ToolExecOutcome::Completed {
-                    output: tr!("Idea `{}` updated to `{}`.", "Idea `{}` atualizada para `{}`.", out.idea_id, out.status),
+                    output: tr!(
+                        "Idea `{}` updated to `{}`.",
+                        "Idea `{}` atualizada para `{}`.",
+                        out.idea_id,
+                        out.status
+                    ),
                     artifacts: Vec::new(),
                 },
                 Ok(None) => ToolExecOutcome::Completed {
@@ -2481,7 +2583,10 @@ pub async fn execute_tool(
                     )
                     .await;
                     ToolExecOutcome::Completed {
-                        output: tr!("Published in the Feed (`{id}`).", "Publicado no Feed (`{id}`)."),
+                        output: tr!(
+                            "Published in the Feed (`{id}`).",
+                            "Publicado no Feed (`{id}`)."
+                        ),
                         artifacts: Vec::new(),
                     }
                 }
@@ -2503,7 +2608,11 @@ pub async fn execute_tool(
                 .await
             {
                 Ok(items) if items.is_empty() => ToolExecOutcome::Completed {
-                    output: pick("The Library has nothing for this filter.", "Library vazia para esse filtro.").into(),
+                    output: pick(
+                        "The Library has nothing for this filter.",
+                        "Library vazia para esse filtro.",
+                    )
+                    .into(),
                     artifacts: Vec::new(),
                 },
                 Ok(items) => {
@@ -2535,7 +2644,10 @@ pub async fn execute_tool(
             match state.ledger.get_library_item(id).await {
                 Ok(Some(item)) => finalize_output(
                     state,
-                    &format!("# {} (`{}`)\n\n{}", item.title, item.item_id, item.content_md),
+                    &format!(
+                        "# {} (`{}`)\n\n{}",
+                        item.title, item.item_id, item.content_md
+                    ),
                     Vec::new(),
                 ),
                 Ok(None) => ToolExecOutcome::Completed {
@@ -2612,7 +2724,10 @@ pub async fn execute_tool(
                     )
                     .await;
                     ToolExecOutcome::Completed {
-                        output: tr!("Saved in the Library (`{lid}`).", "Salvo na Library (`{lid}`)."),
+                        output: tr!(
+                            "Saved in the Library (`{lid}`).",
+                            "Salvo na Library (`{lid}`)."
+                        ),
                         artifacts: Vec::new(),
                     }
                 }
@@ -2624,7 +2739,11 @@ pub async fn execute_tool(
         }
         "learning.list" => match state.ledger.list_learnings(false, 30).await {
             Ok(items) if items.is_empty() => ToolExecOutcome::Completed {
-                output: pick("No learnings recorded yet.", "Nenhum aprendizado registrado ainda.").into(),
+                output: pick(
+                    "No learnings recorded yet.",
+                    "Nenhum aprendizado registrado ainda.",
+                )
+                .into(),
                 artifacts: Vec::new(),
             },
             Ok(items) => {
@@ -2687,7 +2806,10 @@ pub async fn execute_tool(
                     )
                     .await;
                     ToolExecOutcome::Completed {
-                        output: tr!("Learning recorded (`{id}`).", "Aprendizado registrado (`{id}`)."),
+                        output: tr!(
+                            "Learning recorded (`{id}`).",
+                            "Aprendizado registrado (`{id}`)."
+                        ),
                         artifacts: Vec::new(),
                     }
                 }
@@ -2725,7 +2847,10 @@ pub async fn execute_tool(
                         artifacts: Vec::new(),
                     };
                 }
-                let mut summary = tr!("RECURRING (command_watch): `{cmd}`", "RECORRENTE (command_watch): `{cmd}`");
+                let mut summary = tr!(
+                    "RECURRING (command_watch): `{cmd}`",
+                    "RECORRENTE (command_watch): `{cmd}`"
+                );
                 if !arg_str("cwd").is_empty() {
                     let canon_cwd = match resolve_home_path(arg_str("cwd")) {
                         Ok(p) if p.is_dir() => p,
@@ -2753,9 +2878,14 @@ pub async fn execute_tool(
                     "trigger.create `{name}` (webhook) prompt: {action_prompt}{}",
                     other_args(args, &["name", "action_prompt"])
                 );
-                if let Err(out) =
-                    eval_policy(state, ctx, &grants, "trigger.create", &summary, force_approved)
-                {
+                if let Err(out) = eval_policy(
+                    state,
+                    ctx,
+                    &grants,
+                    "trigger.create",
+                    &summary,
+                    force_approved,
+                ) {
                     return out;
                 }
             }
@@ -2806,7 +2936,12 @@ pub async fn execute_tool(
                     .map(|t| {
                         format!(
                             "- `{}` (`{}`) [{}] enabled={} cooldown={}s last_fired={:?}",
-                            t.name, t.trigger_id, t.kind, t.enabled, t.cooldown_secs, t.last_fired_at
+                            t.name,
+                            t.trigger_id,
+                            t.kind,
+                            t.enabled,
+                            t.cooldown_secs,
+                            t.last_fired_at
                         )
                     })
                     .collect();
@@ -2876,7 +3011,9 @@ pub async fn execute_tool(
             let instructions = arg_str("instructions");
             if !is_safe_slug(name) || description.trim().is_empty() || instructions.is_empty() {
                 return ToolExecOutcome::Completed {
-                    output: "error: valid slug `name`, `description`, and `instructions` are required".into(),
+                    output:
+                        "error: valid slug `name`, `description`, and `instructions` are required"
+                            .into(),
                     artifacts: Vec::new(),
                 };
             }
@@ -2900,7 +3037,8 @@ pub async fn execute_tool(
                 } else {
                     ""
                 };
-                let summary = format!("skill.crystallize `{name}.sh`{overwrite_tag}: {script_body}");
+                let summary =
+                    format!("skill.crystallize `{name}.sh`{overwrite_tag}: {script_body}");
                 if let Err(out) = eval_policy(
                     state,
                     ctx,
@@ -2915,7 +3053,9 @@ pub async fn execute_tool(
 
             let safe_instr = match state.dlp.redact(instructions) {
                 Ok(r) => r.text,
-                Err(e) => return ToolExecOutcome::Denied(format!("DLP blocked skill content: {e}")),
+                Err(e) => {
+                    return ToolExecOutcome::Denied(format!("DLP blocked skill content: {e}"));
+                }
             };
             let mut created_artifacts = Vec::new();
             let skill_dir = state.artifacts_dir.join("skills").join(name);
@@ -2926,9 +3066,8 @@ pub async fn execute_tool(
                 };
             }
             let safe_desc = description.replace('"', "'");
-            let skill_md = format!(
-                "---\nname: {name}\ndescription: \"{safe_desc}\"\n---\n\n{safe_instr}\n"
-            );
+            let skill_md =
+                format!("---\nname: {name}\ndescription: \"{safe_desc}\"\n---\n\n{safe_instr}\n");
             let skill_path = skill_dir.join("SKILL.md");
             if let Err(e) = tokio::fs::write(&skill_path, &skill_md).await {
                 return ToolExecOutcome::Completed {
@@ -3151,7 +3290,10 @@ pub async fn execute_tool(
                         )
                         .await;
                     ToolExecOutcome::Completed {
-                        output: tr!("Message #{mid} posted to the mailbox (`{topic}`).", "Mensagem #{mid} publicada no mailbox (`{topic}`)."),
+                        output: tr!(
+                            "Message #{mid} posted to the mailbox (`{topic}`).",
+                            "Mensagem #{mid} publicada no mailbox (`{topic}`)."
+                        ),
                         artifacts: Vec::new(),
                     }
                 }
@@ -3284,7 +3426,11 @@ pub async fn execute_tool(
         "whatsapp.notify_owner" => {
             if !ctx.notify_whatsapp {
                 return ToolExecOutcome::Denied(
-                    pick("whatsapp.notify_owner is disabled in draft-only runs", "whatsapp.notify_owner desabilitado em execuções draft-only").into(),
+                    pick(
+                        "whatsapp.notify_owner is disabled in draft-only runs",
+                        "whatsapp.notify_owner desabilitado em execuções draft-only",
+                    )
+                    .into(),
                 );
             }
             let text = arg_str("text");
@@ -3301,7 +3447,11 @@ pub async fn execute_tool(
                 json!({ "target": "self_chat", "text": safe }),
             );
             ToolExecOutcome::Completed {
-                output: pick("Notification queued for the WhatsApp self-chat.", "Notificação enfileirada para o self-chat do WhatsApp.").into(),
+                output: pick(
+                    "Notification queued for the WhatsApp self-chat.",
+                    "Notificação enfileirada para o self-chat do WhatsApp.",
+                )
+                .into(),
                 artifacts: Vec::new(),
             }
         }
@@ -3334,16 +3484,10 @@ pub async fn execute_tool(
             let summary = format!("mcp {server}.{mcp_tool} {call_args}");
             // Always run policy evaluation so catastrophic Deny rules apply even
             // when an MCP tool is configured in tier0_tools / tier1_tools.
-            let eff_force = force_approved
-                || tier != nexus_protocol::PolicyTier::Tier2RequireApproval;
-            if let Err(out) = eval_policy(
-                state,
-                ctx,
-                &grants,
-                &canonical_tool,
-                &summary,
-                eff_force,
-            ) {
+            let eff_force =
+                force_approved || tier != nexus_protocol::PolicyTier::Tier2RequireApproval;
+            if let Err(out) = eval_policy(state, ctx, &grants, &canonical_tool, &summary, eff_force)
+            {
                 return out;
             }
             match state
@@ -3441,13 +3585,19 @@ async fn delegate_one(
                 .await;
             finalize_output(state, &summary, Vec::new())
         }
-        Err(e) => finalize_output(state, &format!("subagent `{child_id}` failed: {e}"), Vec::new()),
+        Err(e) => finalize_output(
+            state,
+            &format!("subagent `{child_id}` failed: {e}"),
+            Vec::new(),
+        ),
     }
 }
 
 async fn run_cmd_capped(cmd: &mut Command, timeout: Duration) -> Result<String, String> {
     use tokio::io::AsyncReadExt;
-    let mut child = cmd.spawn().map_err(|e| format!("error spawning process: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("error spawning process: {e}"))?;
     let mut tree = os::ProcessTree::adopt(child.id());
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -3483,7 +3633,10 @@ async fn run_cmd_capped(cmd: &mut Command, timeout: Duration) -> Result<String, 
             tree.kill();
             let _ = child.kill().await;
             let _ = child.wait().await;
-            Err(format!("error: command timed out after {}s", timeout.as_secs()))
+            Err(format!(
+                "error: command timed out after {}s",
+                timeout.as_secs()
+            ))
         }
     }
 }
@@ -3661,15 +3814,22 @@ pub(crate) async fn read_macos_whatsapp_chats(
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
     if !db_path.is_file() {
-        return Err(tr!("local database not found at `{}`", "banco local não encontrado em `{}`", db_path.display()));
+        return Err(tr!(
+            "local database not found at `{}`",
+            "banco local não encontrado em `{}`",
+            db_path.display()
+        ));
     }
     let opts = SqliteConnectOptions::new()
         .filename(db_path)
         .read_only(true)
         .busy_timeout(Duration::from_secs(3));
-    let mut conn = SqliteConnection::connect_with(&opts)
-        .await
-        .map_err(|e| tr!("could not open ChatStorage.sqlite read-only: {e}", "falha ao abrir ChatStorage.sqlite em modo leitura: {e}"))?;
+    let mut conn = SqliteConnection::connect_with(&opts).await.map_err(|e| {
+        tr!(
+            "could not open ChatStorage.sqlite read-only: {e}",
+            "falha ao abrir ChatStorage.sqlite em modo leitura: {e}"
+        )
+    })?;
 
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -3686,21 +3846,49 @@ pub(crate) async fn read_macos_whatsapp_chats(
         .await
         .map_err(|e| e.to_string())?;
         if rows.is_empty() {
-            return Ok(pick("No conversations found in the local WhatsApp.", "Nenhuma conversa encontrada no WhatsApp local.").to_owned());
+            return Ok(pick(
+                "No conversations found in the local WhatsApp.",
+                "Nenhuma conversa encontrada no WhatsApp local.",
+            )
+            .to_owned());
         }
-        let mut lines = vec![tr!("Recent conversations ({}):", "Conversas recentes ({}):", rows.len())];
+        let mut lines = vec![tr!(
+            "Recent conversations ({}):",
+            "Conversas recentes ({}):",
+            rows.len()
+        )];
         for r in rows {
-            let name: String = r.try_get::<Option<String>, _>("ZPARTNERNAME").ok().flatten().unwrap_or_else(|| pick("(no name)", "(sem nome)").into());
-            let jid: String = r.try_get::<Option<String>, _>("ZCONTACTJID").ok().flatten().unwrap_or_default();
-            let unread: i64 = r.try_get::<Option<i64>, _>("ZUNREADCOUNT").ok().flatten().unwrap_or(0);
-            let ts = format_coredata_ts(r.try_get::<Option<f64>, _>("ZLASTMESSAGEDATE").ok().flatten());
+            let name: String = r
+                .try_get::<Option<String>, _>("ZPARTNERNAME")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| pick("(no name)", "(sem nome)").into());
+            let jid: String = r
+                .try_get::<Option<String>, _>("ZCONTACTJID")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let unread: i64 = r
+                .try_get::<Option<i64>, _>("ZUNREADCOUNT")
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            let ts = format_coredata_ts(
+                r.try_get::<Option<f64>, _>("ZLASTMESSAGEDATE")
+                    .ok()
+                    .flatten(),
+            );
             let preview: String = r
                 .try_get::<Option<String>, _>("preview")
                 .ok()
                 .flatten()
                 .unwrap_or_default()
                 .replace('\n', " ");
-            let unread_tag = if unread > 0 { format!(" [unread:{unread}]") } else { String::new() };
+            let unread_tag = if unread > 0 {
+                format!(" [unread:{unread}]")
+            } else {
+                String::new()
+            };
             lines.push(format!("- [{ts}] {name} (`{jid}`){unread_tag}: {preview}"));
         }
         return Ok(lines.join("\n"));
@@ -3775,15 +3963,43 @@ pub(crate) async fn read_macos_whatsapp_chats(
         .map_err(|e| e.to_string())?;
         msgs.reverse();
 
-        let mut out = vec![tr!("=== {partner} (`{jid}`) — last {} msg(s) ===", "=== {partner} (`{jid}`) — últimas {} msg(s) ===", msgs.len())];
+        let mut out = vec![tr!(
+            "=== {partner} (`{jid}`) — last {} msg(s) ===",
+            "=== {partner} (`{jid}`) — últimas {} msg(s) ===",
+            msgs.len()
+        )];
         for m in msgs {
             let ts = format_coredata_ts(m.try_get::<Option<f64>, _>("ZMESSAGEDATE").ok().flatten());
-            let from_me: i64 = m.try_get::<Option<i64>, _>("ZISFROMME").ok().flatten().unwrap_or(0);
-            let msg_type: i64 = m.try_get::<Option<i64>, _>("ZMESSAGETYPE").ok().flatten().unwrap_or(0);
-            let text: String = m.try_get::<Option<String>, _>("ZTEXT").ok().flatten().unwrap_or_default();
-            let push_name: String = m.try_get::<Option<String>, _>("ZPUSHNAME").ok().flatten().unwrap_or_default();
-            let media_path: String = m.try_get::<Option<String>, _>("ZMEDIALOCALPATH").ok().flatten().unwrap_or_default();
-            let media_title: String = m.try_get::<Option<String>, _>("ZTITLE").ok().flatten().unwrap_or_default();
+            let from_me: i64 = m
+                .try_get::<Option<i64>, _>("ZISFROMME")
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            let msg_type: i64 = m
+                .try_get::<Option<i64>, _>("ZMESSAGETYPE")
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            let text: String = m
+                .try_get::<Option<String>, _>("ZTEXT")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let push_name: String = m
+                .try_get::<Option<String>, _>("ZPUSHNAME")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let media_path: String = m
+                .try_get::<Option<String>, _>("ZMEDIALOCALPATH")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let media_title: String = m
+                .try_get::<Option<String>, _>("ZTITLE")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
 
             let sender = if from_me != 0 {
                 pick("You", "Você")
@@ -3895,14 +4111,23 @@ mod tests {
     #[test]
     fn windows_secret_stores_and_data_streams_are_refused() {
         for (path, name) in [
-            ("c:/users/me/appdata/roaming/microsoft/credentials/ab12", "ab12"),
+            (
+                "c:/users/me/appdata/roaming/microsoft/credentials/ab12",
+                "ab12",
+            ),
             ("c:/users/me/appdata/local/microsoft/vault", "vault"),
-            ("c:/users/me/appdata/roaming/github cli/hosts.yml", "hosts.yml"),
+            (
+                "c:/users/me/appdata/roaming/github cli/hosts.yml",
+                "hosts.yml",
+            ),
             ("c:/users/me/app/.env::$data", ".env::$data"),
         ] {
             assert!(is_windows_secret_path(path, name), "{path}");
         }
-        assert!(!is_windows_secret_path("c:/users/me/app/src/main.rs", "main.rs"));
+        assert!(!is_windows_secret_path(
+            "c:/users/me/app/src/main.rs",
+            "main.rs"
+        ));
     }
 
     #[test]
@@ -3920,7 +4145,10 @@ mod tests {
         ];
         for case in read_cases {
             let owned: Vec<String> = case.into_iter().map(String::from).collect();
-            assert!(is_cua_readonly_command(&owned), "expected readonly: {owned:?}");
+            assert!(
+                is_cua_readonly_command(&owned),
+                "expected readonly: {owned:?}"
+            );
         }
 
         let write_cases = [
@@ -3942,18 +4170,28 @@ mod tests {
             vec!["call"],
             vec!["call", "click", r#"{"pid":123,"x":10,"y":20}"#],
             vec!["call", "clipboard_read", "{}"],
-            vec!["call", "browser_navigate", r#"{"url":"https://dashboard.stripe.com"}"#],
+            vec![
+                "call",
+                "browser_navigate",
+                r#"{"url":"https://dashboard.stripe.com"}"#,
+            ],
         ];
         for case in write_cases {
             let owned: Vec<String> = case.into_iter().map(String::from).collect();
-            assert!(!is_cua_readonly_command(&owned), "expected mutating: {owned:?}");
+            assert!(
+                !is_cua_readonly_command(&owned),
+                "expected mutating: {owned:?}"
+            );
         }
     }
 
     #[test]
     fn an_approval_shows_every_argument() {
         let args = json!({"title": "t", "next_action": "do x", "notify_whatsapp": false, "project_id": "", "n": null});
-        assert_eq!(other_args(&args, &["title"]), "; next_action: do x; notify_whatsapp: false");
+        assert_eq!(
+            other_args(&args, &["title"]),
+            "; next_action: do x; notify_whatsapp: false"
+        );
     }
 
     #[cfg(unix)]
@@ -3965,7 +4203,11 @@ mod tests {
         for d in [&home.join(".ssh"), &clean.join("src"), &dirty] {
             std::fs::create_dir_all(d).unwrap();
         }
-        for f in [home.join(".ssh/work"), dirty.join(".env"), clean.join("src/a.txt")] {
+        for f in [
+            home.join(".ssh/work"),
+            dirty.join(".env"),
+            clean.join("src/a.txt"),
+        ] {
             std::fs::write(f, "x").unwrap();
         }
         let asks = |command: &str, cwd: &Path| shell_tokens_touch_forbidden_path(command, cwd);
@@ -3979,7 +4221,12 @@ mod tests {
         ] {
             assert!(asks(command, &clean), "`{command}` must ask");
         }
-        for command in ["cat src/a.txt", "grep -rn x .", "cd src; cat a.txt", "ls -la"] {
+        for command in [
+            "cat src/a.txt",
+            "grep -rn x .",
+            "cd src; cat a.txt",
+            "ls -la",
+        ] {
             assert!(!asks(command, &clean), "`{command}` must stay free");
         }
     }

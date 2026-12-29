@@ -24,6 +24,7 @@ export const modelLimitsMsg = defineMessages({
     subClaude: 'Claude subscription · {account}',
     subAccountFallback: 'account',
     subChatgpt: 'ChatGPT subscription (Codex)',
+    subAntigravity: 'Antigravity · {group} models',
     apiPayPerUse: 'API, pay per use',
     modelQuota: '{maker} model, {company} quota',
     others: 'Others',
@@ -36,7 +37,7 @@ export const modelLimitsMsg = defineMessages({
     subNoReading: 'subscription usage: no reading yet',
     subNotReported: 'subscription usage: the company does not report it to the CLI',
     footer:
-      'Bars = actual subscription usage, reported by the CLI itself (Claude per account, Codex from local logs). Calls in 5h = the cap theONEBOT sets for itself (config/accounts.local.toml).',
+      'Bars = actual subscription usage, reported by the CLI itself (Claude per account, Codex from local logs, Antigravity via agy usage). Calls in 5h = the cap theONEBOT sets for itself (config/accounts.local.toml).',
   },
   pt: {
     windowWeek: 'semana',
@@ -61,6 +62,7 @@ export const modelLimitsMsg = defineMessages({
     subClaude: 'Assinatura Claude · {account}',
     subAccountFallback: 'conta',
     subChatgpt: 'Assinatura ChatGPT (Codex)',
+    subAntigravity: 'Antigravity · modelos {group}',
     apiPayPerUse: 'API, pago por uso',
     modelQuota: 'modelo {maker}, cota {company}',
     others: 'Outros',
@@ -73,6 +75,6 @@ export const modelLimitsMsg = defineMessages({
     subNoReading: 'uso da assinatura: sem leitura ainda',
     subNotReported: 'uso da assinatura: a empresa não informa ao CLI',
     footer:
-      'Barras = uso real da assinatura, informado pelo próprio CLI (Claude por conta, Codex pelos registros locais). Chamadas em 5h = teto que o theONEBOT impõe a si mesmo (config/accounts.local.toml).',
+      'Barras = uso real da assinatura, informado pelo próprio CLI (Claude por conta, Codex pelos registros locais, Antigravity pelo agy usage). Chamadas em 5h = teto que o theONEBOT impõe a si mesmo (config/accounts.local.toml).',
   },
 });

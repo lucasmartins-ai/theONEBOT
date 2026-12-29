@@ -483,7 +483,7 @@ body.is-macos-native .lb-macos-header-drag a {
 
 .neu-composer,
 .lb-composer {
-  border-radius: var(--lb-radius-panel);
+  border-radius: min(var(--lb-radius-card), 0.75rem);
   background: linear-gradient(
     155deg,
     rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.94)) 0%,
@@ -1374,7 +1374,7 @@ dialog::backdrop {
 select.neu-well,
 span.neu-well:not([class*='h-']) { border-radius: 6px; }
 /* The chosen option of a segmented control follows the corner of its track. */
-.neu-well > .neu-active { border-radius: 5px; }
+.neu-well > .neu-active { border-radius: max(2px, calc(var(--lb-radius-btn) - 2px)); }
 .lb-tabs-tight .lb-tab { min-height: 32px; font-size: 12px; }
 
 /* One choice among a few, inside a form. */
@@ -1783,6 +1783,19 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   padding-top: 0.125rem;
 }
 
+.lb-reply.neu-card,
+.lb-reply.lb-card,
+:root[data-surface="glassmorphism"] .lb-reply.neu-card,
+.lb-msg-bubble,
+:root[data-surface="glassmorphism"] .lb-msg-bubble {
+  backdrop-filter: none;
+}
+
+.lb-msg-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
 /* Neumorphism keeps its original gold key and composer focus glow unchanged. */
 :root[data-surface="neumorphism"] .neu-btn-gold {
   background: linear-gradient(
@@ -1905,4 +1918,106 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   box-shadow:
     inset calc(3px * var(--lb-neu-depth)) calc(3px * var(--lb-neu-depth)) calc(7px * var(--lb-neu-depth)) var(--lb-shadow-dark),
     inset calc(-2px * var(--lb-neu-depth)) calc(-2px * var(--lb-neu-depth)) calc(5px * var(--lb-neu-depth)) var(--lb-shadow-light);
+}
+
+/* ---------- Project Cockpit & Swarm Command Center ---------- */
+.lb-tab-rail {
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.lb-tab-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.lb-tab-underline {
+  position: relative;
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lb-text-muted);
+  transition: color 150ms ease;
+}
+.lb-tab-underline:hover {
+  color: var(--lb-text);
+}
+.lb-tab-underline[aria-selected="true"] {
+  color: var(--lb-text);
+}
+.lb-tab-underline[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--lb-accent);
+}
+.lb-tab-underline:focus-visible {
+  outline: 2px solid var(--lb-accent);
+  outline-offset: -2px;
+}
+
+.lb-swarm-container {
+  container-type: inline-size;
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.lb-swarm-split {
+  display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+.lb-swarm-rail {
+  display: block;
+}
+.lb-swarm-canvas {
+  display: none;
+}
+@container (min-width: 820px) {
+  .lb-swarm-split {
+    grid-template-columns: minmax(424px, 48%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .lb-swarm-rail {
+    display: none;
+  }
+  .lb-swarm-canvas {
+    display: block;
+  }
+}
+
+.lb-swarm-edge {
+  fill: none;
+  stroke: var(--lb-border-strong);
+  stroke-width: 1.75;
+}
+.lb-swarm-edge-active {
+  fill: none;
+  stroke: var(--lb-accent);
+  stroke-width: 2;
+  stroke-dasharray: 6 6;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="eco"]) .lb-swarm-edge-active {
+    animation: lb-swarm-dash 1.2s linear infinite;
+  }
+}
+@keyframes lb-swarm-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.lb-ops-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }

@@ -153,8 +153,9 @@ pub fn load_or_create_dashboard_token(path: &Path) -> anyhow::Result<Secret> {
                     Ok(()) => return Ok(token),
                     Err(e)
                         if attempt == 0
-                            && e.downcast_ref::<std::io::Error>()
-                                .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists) =>
+                            && e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                                io.kind() == std::io::ErrorKind::AlreadyExists
+                            }) =>
                     {
                         // Concurrent startup created the token first; re-read it.
                         continue;
@@ -368,7 +369,9 @@ async fn handle_connection(stream: UnixStream, state: DaemonState) -> anyhow::Re
     // messages on the same thread execute strictly in arrival order (preserving
     // conversation history), while 0-token slash commands, pings, approvals and
     // outbound push notifications stay completely non-blocking.
-    let (chat_tx, mut chat_rx) = mpsc::channel::<(RpcRequest, tokio::sync::OwnedSemaphorePermit)>(MAX_CONCURRENT_IPC_REQUESTS);
+    let (chat_tx, mut chat_rx) = mpsc::channel::<(RpcRequest, tokio::sync::OwnedSemaphorePermit)>(
+        MAX_CONCURRENT_IPC_REQUESTS,
+    );
     let mut chat_tx = Some(chat_tx);
     let chat_state = state.clone();
     let chat_resp_tx = resp_tx.clone();
@@ -386,7 +389,8 @@ async fn handle_connection(stream: UnixStream, state: DaemonState) -> anyhow::Re
             let started = Arc::clone(&chat_started_worker);
             // In its own task, so a turn that panics does not stop the queue.
             let turn = tokio::spawn(
-                crate::agent::TURN_STARTED.scope(started, async move { dispatch_rpc(&st, req).await }),
+                crate::agent::TURN_STARTED
+                    .scope(started, async move { dispatch_rpc(&st, req).await }),
             );
             let out = turn.await.unwrap_or_else(|e| {
                 tracing::error!(error = %e, "chat turn stopped unexpectedly");
@@ -506,8 +510,19 @@ async fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> Option<String> {
             let attachment_path = req.params.get("attachment_path").and_then(Value::as_str);
             let attachment_mime = req.params.get("attachment_mime").and_then(Value::as_str);
             let quoted_text = req.params.get("quoted_text").and_then(Value::as_str);
+            let is_audio = req
+                .params
+                .get("is_audio")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             match state
-                .handle_whatsapp_incoming(text, attachment_path, attachment_mime, quoted_text)
+                .handle_whatsapp_incoming(
+                    text,
+                    attachment_path,
+                    attachment_mime,
+                    quoted_text,
+                    is_audio,
+                )
                 .await
             {
                 Ok(reply) => Some(rpc_ok(
@@ -538,7 +553,9 @@ async fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> Option<String> {
             };
             match crate::agent::decide_and_execute_approval(state, approval_id, decision, via).await
             {
-                Ok((changed, msg)) => Some(rpc_ok(id, json!({ "updated": changed, "message": msg }))),
+                Ok((changed, msg)) => {
+                    Some(rpc_ok(id, json!({ "updated": changed, "message": msg })))
+                }
                 Err(e) => Some(rpc_error(id, -32000, &e.to_string())),
             }
         }

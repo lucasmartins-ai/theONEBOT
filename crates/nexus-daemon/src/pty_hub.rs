@@ -19,9 +19,14 @@ pub enum PtyHubError {
     Spawn(#[from] PtyError),
 }
 
+struct PtyEntry {
+    task_id: Option<String>,
+    session: Arc<PtySession>,
+}
+
 #[derive(Clone, Default)]
 pub struct PtyHub {
-    sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    sessions: Arc<Mutex<HashMap<String, PtyEntry>>>,
 }
 
 impl PtyHub {
@@ -29,14 +34,14 @@ impl PtyHub {
         Self::default()
     }
 
-    fn prune_locked(map: &mut HashMap<String, Arc<PtySession>>) {
-        map.retain(|_, sess| !sess.has_exited());
+    fn prune_locked(map: &mut HashMap<String, PtyEntry>) {
+        map.retain(|_, entry| !entry.session.has_exited());
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<PtySession>> {
         let mut g = self.sessions.lock().ok()?;
         Self::prune_locked(&mut g);
-        g.get(id).cloned()
+        g.get(id).map(|e| Arc::clone(&e.session))
     }
 
     pub fn list_ids(&self) -> Vec<String> {
@@ -59,6 +64,15 @@ impl PtyHub {
     pub fn spawn_shell(
         &self,
         session_id: &str,
+        cwd: &Path,
+    ) -> Result<Arc<PtySession>, PtyHubError> {
+        self.spawn_shell_for_task(session_id, None, cwd)
+    }
+
+    pub fn spawn_shell_for_task(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
         cwd: &Path,
     ) -> Result<Arc<PtySession>, PtyHubError> {
         if session_id.is_empty()
@@ -128,28 +142,50 @@ impl PtyHub {
                 session.kill();
                 return Err(PtyHubError::MaxSessionsReached(MAX_LIVE_PTYS));
             }
-            map.insert(session_id.to_owned(), Arc::clone(&session))
+            map.insert(
+                session_id.to_owned(),
+                PtyEntry {
+                    task_id: task_id.map(str::to_owned),
+                    session: Arc::clone(&session),
+                },
+            )
         };
         if let Some(old) = replaced {
-            old.kill();
+            old.session.kill();
         }
         Ok(session)
     }
 
     pub fn remove(&self, id: &str) -> bool {
-        let removed = self.sessions.lock().ok().and_then(|mut map| map.remove(id));
-        if let Some(sess) = removed {
-            sess.kill();
-            return true;
+        let removed: Vec<PtyEntry> = self
+            .sessions
+            .lock()
+            .map(|mut map| {
+                let matched_keys: Vec<String> = map
+                    .iter()
+                    .filter(|(k, e)| k.as_str() == id || e.task_id.as_deref() == Some(id))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                matched_keys
+                    .into_iter()
+                    .filter_map(|k| map.remove(&k))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if removed.is_empty() {
+            return false;
         }
-        false
+        for entry in removed {
+            entry.session.kill();
+        }
+        true
     }
 
     pub fn kill_all(&self) {
         let drained: Vec<_> = self
             .sessions
             .lock()
-            .map(|mut map| map.drain().map(|(_, s)| s).collect())
+            .map(|mut map| map.drain().map(|(_, entry)| entry.session).collect())
             .unwrap_or_default();
         for sess in drained {
             sess.kill();

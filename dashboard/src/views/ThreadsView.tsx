@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
@@ -36,7 +36,12 @@ import { useTheme } from '../theme/ThemeProvider';
 import { LiveReply } from '../live/LiveReply';
 import { TurnTrail } from '../live/TurnTrail';
 import { ToNewest } from '../live/ToNewest';
-import { liveTurnFor, useLiveTurns, useTurnSteps } from '../live/liveTurns';
+import {
+  useLiveTurnForTask,
+  useLiveTurnForThread,
+  useTurnSteps,
+  visibleThreadTurn,
+} from '../live/liveTurns';
 import { useStickToBottom } from '../live/useStickToBottom';
 import { approvalOutcome, approvalParts, approvalReason, friendlyToolLabel } from '../utils/humanize';
 import { newPending, unsavedMessages, wasSaved, type PendingMessage } from '../utils/pendingMessages';
@@ -77,6 +82,124 @@ function fmtTime(epochSecs: number): string {
     return '';
   }
 }
+
+const SavedAssistantTrail = memo(function SavedAssistantTrail({
+  taskId,
+}: {
+  taskId: string;
+}) {
+  const stepsByTask = useTurnSteps();
+  const live = useLiveTurnForTask(taskId);
+  return <TurnTrail steps={stepsByTask[taskId] ?? []} notes={live?.notes ?? []} open={Boolean(live)} />;
+});
+
+const ThreadMessageRow = memo(function ThreadMessageRow({
+  m,
+  isSimple,
+  copied,
+  noTextLabel,
+  copyReplyLabel,
+  onCopy,
+}: {
+  m: ThreadMessage;
+  isSimple: boolean;
+  copied: boolean;
+  noTextLabel: string;
+  copyReplyLabel: string;
+  onCopy: (msgId: number, content: string) => void;
+}) {
+  if (m.role === 'system') {
+    return (
+      <article className="lb-msg-row flex w-full min-w-0 justify-center">
+        <div className="neu-well flex max-w-2xl items-start gap-2 rounded-xl border border-amber-400/25 px-3.5 py-2.5 text-xs text-amber-100/90">
+          <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <div className="min-w-0 flex-1">
+            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+              {/* The icon beside it already says it is a warning. */}
+              {m.content.replace(/^(?:❌|⚠️?)\s*/u, '')}
+            </p>
+            <div className="mt-1 font-mono text-2xs lb-text-dim tabular-nums">
+              {fmtTime(m.created_at)}
+            </div>
+          </div>
+        </div>
+      </article>
+    );
+  }
+  const isUser = m.role === 'user';
+  return (
+    <article className={`lb-msg-row flex w-full min-w-0 gap-2.5 sm:gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
+      {!isUser && (
+        <div className="neu-well mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl">
+          <RingEmblem className="h-5 w-5" />
+        </div>
+      )}
+
+      <div
+        className={`min-w-0 ${
+          isUser
+            ? 'neu-card lb-msg-bubble max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 sm:max-w-[76%]'
+            : 'min-w-0 flex-1 overflow-hidden'
+        }`}
+      >
+        {!isUser && (
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span translate="no" className="font-semibold lb-text-accent">
+                theONEBOT
+              </span>
+              {!isSimple && m.slot_id && (
+                <span className="inline-flex items-center gap-1 font-mono text-2xs">
+                  <Sparkles className="h-2.5 w-2.5 lb-text-accent" />
+                  {m.slot_id}
+                </span>
+              )}
+              {!isSimple && (m.tokens_in > 0 || m.tokens_out > 0) && (
+                <span className="font-mono text-2xs lb-text-dim tabular-nums">
+                  {m.tokens_in}→{m.tokens_out}t
+                </span>
+              )}
+              <span className="font-mono text-2xs lb-text-dim tabular-nums">
+                {fmtTime(m.created_at)}
+              </span>
+            </div>
+
+            {m.content.trim() && (
+              <button
+                type="button"
+                onClick={() => onCopy(m.msg_id, m.content)}
+                aria-label={copyReplyLabel}
+                className="lb-hit inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 lb-text-muted transition hover:bg-[var(--lb-surface-hi)]"
+              >
+                {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              </button>
+            )}
+          </div>
+        )}
+
+        {isUser ? (
+          <>
+            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14.5px] leading-relaxed">
+              {m.content}
+            </p>
+            <div className="mt-1 text-right font-mono text-2xs lb-text-dim tabular-nums">
+              {fmtTime(m.created_at)}
+            </div>
+          </>
+        ) : (
+          <div className="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-3.5 py-3 sm:px-4">
+            {m.task_id && <SavedAssistantTrail taskId={m.task_id} />}
+            {m.content.trim() ? (
+              <MarkdownMessage content={m.content} />
+            ) : (
+              <p className="font-mono text-xs italic lb-text-dim">{noTextLabel}</p>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});
 
 /** Text kept while the user goes to "Get started" and back: this view unmounts. */
 let carriedDraft = '';
@@ -119,7 +242,7 @@ export function ThreadsView({
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const sending = pending.length > 0;
   const stepsByTask = useTurnSteps();
-  const turns = useLiveTurns();
+  const threadTurn = useLiveTurnForThread(activeId);
   const [error, setError] = useState<string | null>(null);
   const [decidingApprovalId, setDecidingApprovalId] = useState<string | null>(null);
   const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
@@ -150,6 +273,18 @@ export function ThreadsView({
   const activeIdRef = useRef<string | null>(activeId);
   activeIdRef.current = activeId;
   const loadedThreadIdRef = useRef<string | null>(null);
+  const loadedMessagesThreadRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const msgInFlightThreadRef = useRef<string | null>(null);
+  const msgQueuedRef = useRef(false);
+  const msgEpochRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Consume injected memory snippet exactly once
   useEffect(() => {
@@ -162,6 +297,7 @@ export function ThreadsView({
   // Immediately clear stale thread state whenever activeId switches
   useEffect(() => {
     if (loadedThreadIdRef.current !== activeId) {
+      loadedMessagesThreadRef.current = null;
       setActiveThread(null);
       setMessages([]);
       setShowControls(false);
@@ -172,35 +308,60 @@ export function ThreadsView({
     }
   }, [activeId]);
 
-  // Fetch messages for active thread
+  // Fetch messages for active thread (coalesced per thread so SSE bursts never starve completion)
   useEffect(() => {
     if (!activeId) {
+      msgEpochRef.current += 1;
+      msgInFlightThreadRef.current = null;
+      msgQueuedRef.current = false;
+      loadedMessagesThreadRef.current = null;
       setActiveThread(null);
       setMessages([]);
       setLoadingMsgs(false);
       return;
     }
-    let alive = true;
     const requestedId = activeId;
-    setLoadingMsgs(true);
-    api
-      .threadMessages(requestedId)
-      .then((r) => {
-        if (!alive || activeIdRef.current !== requestedId) return;
-        setActiveThread(r.thread);
-        setMessages(r.messages);
-        setError(null);
-      })
-      .catch((err) => {
-        if (!alive || activeIdRef.current !== requestedId) return;
-        setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (alive && activeIdRef.current === requestedId) setLoadingMsgs(false);
-      });
-    return () => {
-      alive = false;
+    if (loadedMessagesThreadRef.current !== requestedId || messagesRef.current.length === 0) {
+      setLoadingMsgs(true);
+    }
+    if (msgInFlightThreadRef.current === requestedId) {
+      msgQueuedRef.current = true;
+      return;
+    }
+    const loadThread = (id: string, isTrailing: boolean) => {
+      const epoch = isTrailing ? msgEpochRef.current : ++msgEpochRef.current;
+      msgInFlightThreadRef.current = id;
+      msgQueuedRef.current = false;
+      api
+        .threadMessages(id)
+        .then((r) => {
+          if (!mountedRef.current || activeIdRef.current !== id || msgEpochRef.current !== epoch) {
+            return;
+          }
+          loadedMessagesThreadRef.current = id;
+          setActiveThread(r.thread);
+          setMessages(r.messages);
+          setError(null);
+        })
+        .catch((err) => {
+          if (!mountedRef.current || activeIdRef.current !== id || msgEpochRef.current !== epoch) {
+            return;
+          }
+          setError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (mountedRef.current && activeIdRef.current === id && msgEpochRef.current === epoch) {
+            setLoadingMsgs(false);
+          }
+          if (msgInFlightThreadRef.current === id) {
+            msgInFlightThreadRef.current = null;
+            if (mountedRef.current && msgQueuedRef.current && activeIdRef.current === id) {
+              loadThread(id, true);
+            }
+          }
+        });
     };
+    loadThread(requestedId, false);
   }, [activeId, liveEventVersion]);
 
   // Auto-resize textarea cleanly without showing an empty single-line scrollbar
@@ -367,7 +528,7 @@ export function ThreadsView({
     }
   };
 
-  const copyMessage = async (msgId: number, content: string) => {
+  const copyMessage = useCallback(async (msgId: number, content: string) => {
     try {
       await navigator.clipboard.writeText(content);
       setCopiedId(msgId);
@@ -375,7 +536,14 @@ export function ThreadsView({
     } catch {
       // ignore
     }
-  };
+  }, []);
+
+  const handleCopyMessage = useCallback(
+    (msgId: number, content: string) => {
+      void copyMessage(msgId, content);
+    },
+    [copyMessage],
+  );
 
   const visibleThread =
     activeThread && activeThread.thread_id === activeId ? activeThread : null;
@@ -387,7 +555,7 @@ export function ThreadsView({
   const messageTaskIds = new Set(
     messages.map((m) => m.task_id).filter((id): id is string => Boolean(id)),
   );
-  const liveTurn = liveTurnFor(turns, activeId, messages);
+  const liveTurn = visibleThreadTurn(threadTurn, messages);
   const threadApprovals = activeId
     ? approvals.filter((a) => a.thread_id === activeId || messageTaskIds.has(a.task_id))
     : [];
@@ -612,9 +780,9 @@ export function ThreadsView({
                 aria-label={t('routingMode')}
                 className="neu-well rounded-lg px-2.5 py-1 font-mono text-2xs text-[color:var(--lb-gold-hi)] focus:outline-none"
               >
-                <option value="chat">chat · Hydrogen</option>
+                <option value="chat">chat · Auto (Neon / Claude)</option>
                 <option value="architect">architect · Neon XHigh</option>
-                <option value="small_task">small_task · RR</option>
+                <option value="small_task">small_task · Fast (Hydrogen)</option>
               </select>
 
               <select
@@ -678,9 +846,9 @@ export function ThreadsView({
                 onChange={(e) => setRole(e.target.value as 'chat' | 'architect' | 'small_task')}
                 className="neu-well min-w-0 w-full max-w-full rounded-lg px-2.5 py-2 font-mono text-xs text-[color:var(--lb-gold-hi)] focus:outline-none"
               >
-                <option value="chat">chat · Hydrogen</option>
-                <option value="architect">architect · Neon</option>
-                <option value="small_task">small_task · RR</option>
+                <option value="chat">chat · Auto (Neon / Claude)</option>
+                <option value="architect">architect · Neon XHigh</option>
+                <option value="small_task">small_task · Fast (Hydrogen)</option>
               </select>
             </label>
             <label className="min-w-0 space-y-1">
@@ -819,122 +987,22 @@ export function ThreadsView({
             </div>
           ) : (
             <div className="w-full min-w-0 space-y-5 pb-4">
-              {messages.map((m) => {
-                if (m.role === 'system') {
-                  return (
-                    <article key={m.msg_id} className="flex w-full min-w-0 justify-center">
-                      <div className="neu-well flex max-w-2xl items-start gap-2 rounded-xl border border-amber-400/25 px-3.5 py-2.5 text-xs text-amber-100/90">
-                        <AlertTriangle
-                          aria-hidden="true"
-                          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
-                            {/* The icon beside it already says it is a warning. */}
-                            {m.content.replace(/^(?:❌|⚠️?)\s*/u, '')}
-                          </p>
-                          <div className="mt-1 font-mono text-2xs lb-text-dim tabular-nums">
-                            {fmtTime(m.created_at)}
-                          </div>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                }
-                const isUser = m.role === 'user';
-                return (
-                  <article
-                    key={m.msg_id}
-                    className={`flex w-full min-w-0 gap-2.5 sm:gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
-                  >
-                    {!isUser && (
-                      <div className="neu-well mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl">
-                        <RingEmblem className="h-5 w-5" />
-                      </div>
-                    )}
-
-                    <div
-                      className={`min-w-0 ${
-                        isUser
-                          ? 'neu-card max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 sm:max-w-[76%]'
-                          : 'min-w-0 flex-1 overflow-hidden'
-                      }`}
-                    >
-                      {!isUser && (
-                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span translate="no" className="font-semibold lb-text-accent">
-                              {isSimple ? 'theONEBOT' : 'theONEBOT'}
-                            </span>
-                            {!isSimple && m.slot_id && (
-                              <span className="inline-flex items-center gap-1 font-mono text-2xs">
-                                <Sparkles className="h-2.5 w-2.5 lb-text-accent" />
-                                {m.slot_id}
-                              </span>
-                            )}
-                            {!isSimple && (m.tokens_in > 0 || m.tokens_out > 0) && (
-                              <span className="font-mono text-2xs lb-text-dim tabular-nums">
-                                {m.tokens_in}→{m.tokens_out}t
-                              </span>
-                            )}
-                            <span className="font-mono text-2xs lb-text-dim tabular-nums">
-                              {fmtTime(m.created_at)}
-                            </span>
-                          </div>
-
-                          {m.content.trim() && (
-                            <button
-                              type="button"
-                              onClick={() => void copyMessage(m.msg_id, m.content)}
-                              aria-label={t('copyReply')}
-                              className="lb-hit inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 lb-text-muted transition hover:bg-[var(--lb-surface-hi)]"
-                            >
-                              {copiedId === m.msg_id ? (
-                                <Check className="h-3 w-3 text-emerald-400" />
-                              ) : (
-                                <Copy className="h-3 w-3" />
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {isUser ? (
-                        <>
-                          <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14.5px] leading-relaxed">
-                            {m.content}
-                          </p>
-                          <div className="mt-1 text-right font-mono text-2xs lb-text-dim tabular-nums">
-                            {fmtTime(m.created_at)}
-                          </div>
-                        </>
-                      ) : (
-                        <div className="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-3.5 py-3 sm:px-4">
-                          {m.task_id && (
-                            <TurnTrail
-                              steps={stepsByTask[m.task_id] ?? []}
-                              notes={turns[m.task_id]?.notes ?? []}
-                              open={Boolean(turns[m.task_id])}
-                            />
-                          )}
-                          {m.content.trim() ? (
-                            <MarkdownMessage content={m.content} />
-                          ) : (
-                            <p className="font-mono text-xs italic lb-text-dim">
-                              {t('noTextReply')}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
+              {messages.map((m) => (
+                <ThreadMessageRow
+                  key={m.msg_id}
+                  m={m}
+                  isSimple={isSimple}
+                  copied={copiedId === m.msg_id}
+                  noTextLabel={t('noTextReply')}
+                  copyReplyLabel={t('copyReply')}
+                  onCopy={handleCopyMessage}
+                />
+              ))}
 
               {/* On its way: gone as soon as the saved copy is in the list above */}
               {unsaved.map((p) => (
-                <article key={p.tempId} className="flex justify-end">
-                  <div className="neu-card max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
+                <article key={p.tempId} className="lb-msg-row flex justify-end">
+                  <div className="neu-card lb-msg-bubble max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
                     <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14.5px] leading-relaxed">
                       {p.content}
                     </p>

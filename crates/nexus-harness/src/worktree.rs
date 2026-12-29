@@ -129,6 +129,10 @@ impl WorktreeManager {
             .await?;
         }
 
+        if let Err(err) = copy_worktree_includes(&repo_canon, &wt_path).await {
+            tracing::warn!(repo = %repo_canon.display(), error = %err, "failed processing .worktreeinclude");
+        }
+
         Ok(WorktreeHandle {
             task_id: task_id.to_owned(),
             repo_path: repo_canon,
@@ -420,6 +424,331 @@ impl WorktreeManager {
     }
 }
 
+const MAX_WORKTREE_INCLUDE_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_WORKTREE_INCLUDE_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_WORKTREE_WALK_ENTRIES: usize = 20_000;
+
+async fn copy_worktree_includes(repo_canon: &Path, wt_path: &Path) -> Result<(), WorktreeError> {
+    let manifest_path = repo_canon.join(".worktreeinclude");
+    if tokio::fs::symlink_metadata(&manifest_path).await.is_err() {
+        return Ok(());
+    }
+    let Ok(manifest_canon) = nexus_protocol::os::canonicalize(&manifest_path) else {
+        return Ok(());
+    };
+    if !manifest_canon.starts_with(repo_canon) {
+        tracing::warn!(path = %manifest_path.display(), "skipping .worktreeinclude outside repository root");
+        return Ok(());
+    }
+    let repo_canon_c = repo_canon.to_path_buf();
+    let manifest_canon_c = manifest_canon.clone();
+    let raw_res = tokio::task::spawn_blocking(move || -> std::io::Result<Option<String>> {
+        use std::io::Read;
+        let canon = nexus_protocol::os::canonicalize(&manifest_canon_c)?;
+        if !canon.starts_with(&repo_canon_c) {
+            return Ok(None);
+        }
+        let file = std::fs::File::open(&canon)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_WORKTREE_INCLUDE_MANIFEST_BYTES {
+            return Ok(None);
+        }
+        let mut buf = Vec::new();
+        file.take(MAX_WORKTREE_INCLUDE_MANIFEST_BYTES + 1)
+            .read_to_end(&mut buf)?;
+        if (buf.len() as u64) > MAX_WORKTREE_INCLUDE_MANIFEST_BYTES {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+    })
+    .await
+    .map_err(|e| WorktreeError::Io(std::io::Error::other(e)))??;
+
+    let Some(raw) = raw_res else {
+        tracing::warn!(path = %manifest_path.display(), "skipping oversized or non-regular .worktreeinclude");
+        return Ok(());
+    };
+    let mut patterns = Vec::new();
+    for line in raw.lines() {
+        let pat = line.trim();
+        if pat.is_empty() || pat.starts_with('#') {
+            continue;
+        }
+        if is_valid_include_pattern(pat) {
+            patterns.push(pat.to_owned());
+        } else {
+            tracing::warn!(pattern = pat, "rejecting unsafe .worktreeinclude pattern");
+        }
+    }
+    if patterns.is_empty() {
+        return Ok(());
+    }
+
+    let mut direct_patterns = Vec::new();
+    let mut glob_patterns = Vec::new();
+    for pat in patterns {
+        if has_glob_meta(&pat) {
+            glob_patterns.push(pat);
+        } else {
+            direct_patterns.push(pat);
+        }
+    }
+
+    let mut matched_rel_paths: Vec<PathBuf> = Vec::new();
+    for pat in direct_patterns {
+        let candidate = repo_canon.join(&pat);
+        if tokio::fs::symlink_metadata(&candidate).await.is_ok() {
+            matched_rel_paths.push(PathBuf::from(pat));
+        }
+    }
+
+    if !glob_patterns.is_empty() {
+        let allow_heavy = glob_patterns.iter().any(|p| {
+            p.starts_with("node_modules/") || p.starts_with("target/") || p.starts_with(".next/")
+        });
+        let walked = walk_repo_rel_files(repo_canon, allow_heavy);
+        for rel in walked {
+            let rel_slash = rel_to_slash(&rel);
+            if glob_patterns.iter().any(|pat| glob_match(pat, &rel_slash)) {
+                matched_rel_paths.push(rel);
+            }
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    for rel in matched_rel_paths {
+        if !seen.insert(rel.clone()) {
+            continue;
+        }
+        if let Err(err) = copy_confined_include_file(repo_canon, wt_path, &rel).await {
+            tracing::warn!(
+                rel = %rel.display(),
+                error = %err,
+                "skipping .worktreeinclude entry"
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn copy_confined_include_file(
+    repo_canon: &Path,
+    wt_path: &Path,
+    rel: &Path,
+) -> std::result::Result<(), String> {
+    let repo_c = repo_canon.to_path_buf();
+    let wt_c = wt_path.to_path_buf();
+    let rel_c = rel.to_path_buf();
+    tokio::task::spawn_blocking(move || -> std::result::Result<(), String> {
+        use std::io::Read;
+        let src = repo_c.join(&rel_c);
+        let canon = nexus_protocol::os::canonicalize(&src)
+            .map_err(|e| format!("canonicalize failed: {e}"))?;
+        if !canon.starts_with(&repo_c) {
+            return Err("symlink escapes repository root".to_owned());
+        }
+
+        let mut src_file = std::fs::File::open(&canon).map_err(|e| format!("open failed: {e}"))?;
+        let real_meta = src_file
+            .metadata()
+            .map_err(|e| format!("stat failed: {e}"))?;
+        if !real_meta.is_file() {
+            return Err("not a regular file".to_owned());
+        }
+        if real_meta.len() > MAX_WORKTREE_INCLUDE_BYTES {
+            return Err(format!(
+                "exceeds max size ({} > {} bytes)",
+                real_meta.len(),
+                MAX_WORKTREE_INCLUDE_BYTES
+            ));
+        }
+
+        let dst = wt_c.join(&rel_c);
+        if std::fs::symlink_metadata(&dst).is_ok() {
+            return Ok(());
+        }
+
+        if let Some(parent_rel) = rel_c.parent() {
+            let mut cur = wt_c.clone();
+            for comp in parent_rel.components() {
+                match comp {
+                    std::path::Component::Normal(seg) => {
+                        cur.push(seg);
+                        match std::fs::symlink_metadata(&cur) {
+                            Ok(m) => {
+                                if m.file_type().is_symlink() || !m.is_dir() {
+                                    return Err(
+                                        "destination parent is not a real directory".to_owned()
+                                    );
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                std::fs::create_dir(&cur)
+                                    .map_err(|ce| format!("mkdir failed: {ce}"))?;
+                            }
+                            Err(e) => return Err(format!("parent stat failed: {e}")),
+                        }
+                    }
+                    std::path::Component::CurDir => {}
+                    _ => return Err("unsafe destination parent component".to_owned()),
+                }
+            }
+            let parent_canon = nexus_protocol::os::canonicalize(&cur)
+                .map_err(|e| format!("destination canonicalize failed: {e}"))?;
+            if !parent_canon.starts_with(&wt_c) {
+                return Err("destination escapes worktree root".to_owned());
+            }
+        }
+
+        let mut dst_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dst)
+            .map_err(|e| format!("destination open failed: {e}"))?;
+        let copied = match std::io::copy(
+            &mut src_file.by_ref().take(MAX_WORKTREE_INCLUDE_BYTES + 1),
+            &mut dst_file,
+        ) {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&dst);
+                return Err(format!("copy failed: {e}"));
+            }
+        };
+        if copied > MAX_WORKTREE_INCLUDE_BYTES {
+            let _ = std::fs::remove_file(&dst);
+            return Err(format!(
+                "exceeds max size during copy (> {MAX_WORKTREE_INCLUDE_BYTES} bytes)"
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("copy worker failed: {e}"))?
+}
+
+fn is_valid_include_pattern(pat: &str) -> bool {
+    if pat.starts_with('/') || pat.starts_with('\\') || pat.contains('\0') || pat.contains('\\') {
+        return false;
+    }
+    if pat.len() >= 2 && pat.as_bytes()[1] == b':' {
+        return false;
+    }
+    !pat.split('/').any(|seg| seg == "..")
+}
+
+fn has_glob_meta(pat: &str) -> bool {
+    pat.bytes().any(|b| matches!(b, b'*' | b'?'))
+}
+
+fn walk_repo_rel_files(repo_canon: &Path, allow_heavy: bool) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    let mut visited = 0usize;
+    while let Some(rel_dir) = stack.pop() {
+        if visited >= MAX_WORKTREE_WALK_ENTRIES {
+            break;
+        }
+        let abs_dir = if rel_dir.as_os_str().is_empty() {
+            repo_canon.to_path_buf()
+        } else {
+            repo_canon.join(&rel_dir)
+        };
+        let Ok(rd) = std::fs::read_dir(&abs_dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited += 1;
+            if visited >= MAX_WORKTREE_WALK_ENTRIES {
+                break;
+            }
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if name_s == ".git" {
+                continue;
+            }
+            if !allow_heavy && matches!(name_s.as_ref(), "node_modules" | "target" | ".next") {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let rel_child = if rel_dir.as_os_str().is_empty() {
+                PathBuf::from(&name)
+            } else {
+                rel_dir.join(&name)
+            };
+            if ft.is_dir() {
+                stack.push(rel_child);
+            } else if ft.is_file() || ft.is_symlink() {
+                files.push(rel_child);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn rel_to_slash(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn glob_match(pattern: &str, candidate: &str) -> bool {
+    let pat_segs: Vec<&str> = pattern
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let cand_segs: Vec<&str> = candidate.split('/').filter(|s| !s.is_empty()).collect();
+    glob_match_segs(&pat_segs, &cand_segs)
+}
+
+fn glob_match_segs(pat: &[&str], cand: &[&str]) -> bool {
+    if pat.is_empty() {
+        return cand.is_empty();
+    }
+    if pat[0] == "**" {
+        if glob_match_segs(&pat[1..], cand) {
+            return true;
+        }
+        return !cand.is_empty() && glob_match_segs(pat, &cand[1..]);
+    }
+    if cand.is_empty() {
+        return false;
+    }
+    wildcard_match(pat[0], cand[0]) && glob_match_segs(&pat[1..], &cand[1..])
+}
+
+fn wildcard_match(pat: &str, text: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut star_match = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            star_match = ti;
+            pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            star_match += 1;
+            ti = star_match;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 fn validate_git_ref(git_ref: &str) -> Result<(), WorktreeError> {
     if git_ref.is_empty()
         || git_ref.starts_with('-')
@@ -568,7 +897,9 @@ mod tests {
 
     async fn init_repo(dir: &Path) {
         run_git(dir, &["init"]).await.unwrap();
-        run_git(dir, &["config", "core.autocrlf", "false"]).await.unwrap();
+        run_git(dir, &["config", "core.autocrlf", "false"])
+            .await
+            .unwrap();
         run_git(dir, &["config", "user.email", "test@nexus.local"])
             .await
             .unwrap();
@@ -684,5 +1015,62 @@ mod tests {
             .await
             .unwrap();
         assert!(!wt.worktree_path.exists());
+    }
+
+    #[tokio::test]
+    async fn worktreeinclude_copies_confined_files_and_rejects_traversal_symlinks_and_oversized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let outside = tmp.path().join("outside-secret.txt");
+        std::fs::create_dir_all(repo.join("config")).unwrap();
+        std::fs::write(&outside, "OUTSIDE_SECRET\n").unwrap();
+        init_repo(&repo).await;
+
+        std::fs::write(repo.join(".env"), "LOCAL_KEY=demo_value\n").unwrap();
+        std::fs::write(repo.join("config/dev.local.json"), "{\"ok\":true}\n").unwrap();
+        std::fs::write(repo.join("config/ignored.txt"), "skip\n").unwrap();
+
+        let big = vec![b'x'; (5 * 1024 * 1024) + 128];
+        std::fs::write(repo.join("big.bin"), big).unwrap();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, repo.join("escape.env")).unwrap();
+
+        std::fs::write(
+            repo.join(".worktreeinclude"),
+            "# local config\n\
+             .env\n\
+             config/*.local.json\n\
+             ../outside-secret.txt\n\
+             /etc/hosts\n\
+             big.bin\n\
+             escape.env\n",
+        )
+        .unwrap();
+
+        let mgr = WorktreeManager::new(tmp.path().join("worktrees"));
+        let wt = mgr.create(&repo, "tsk_include").await.unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(wt.worktree_path.join(".env")).unwrap(),
+            "LOCAL_KEY=demo_value\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.worktree_path.join("config/dev.local.json")).unwrap(),
+            "{\"ok\":true}\n"
+        );
+        assert!(!wt.worktree_path.join("config/ignored.txt").exists());
+        assert!(!wt.worktree_path.join("big.bin").exists());
+        assert!(!wt.worktree_path.join("escape.env").exists());
+        assert!(
+            !tmp.path()
+                .join("outside-secret.txt")
+                .to_string_lossy()
+                .is_empty()
+        );
+
+        WorktreeManager::remove(&repo, &wt.worktree_path, Some(&wt.branch_name), true)
+            .await
+            .unwrap();
     }
 }

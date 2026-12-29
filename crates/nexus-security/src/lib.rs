@@ -11,11 +11,11 @@ use std::sync::Mutex;
 pub use dlp::{DlpError, DlpRedactor, RedactionResult};
 pub use nexus_protocol::KeyRef;
 pub use policy::is_allowed_claude_scheduled_task_skill;
-pub use secrets::{is_secret_path, read_only_profile};
 pub use policy::{
     PolicyDecision, PolicyEngine, ScopeGrant, ShellRisk, classify_shell_command,
     extract_safe_shell_tokens, git_folder_operands,
 };
+pub use secrets::{is_secret_path, read_only_profile};
 
 /// A secret value. `Debug`/`Display` print a fixed marker; read it with [`Secret::expose`].
 #[derive(Clone, PartialEq, Eq)]
@@ -60,6 +60,7 @@ pub type Result<T, E = SecretError> = std::result::Result<T, E>;
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &KeyRef) -> Result<Secret>;
     fn set(&self, key: &KeyRef, secret: &Secret) -> Result<()>;
+    fn delete(&self, key: &KeyRef) -> Result<()>;
 }
 
 /// OS credential store (macOS login Keychain, Windows Credential Manager,
@@ -102,6 +103,13 @@ impl SecretStore for KeyringStore {
             .set_password(secret.expose())
             .map_err(|e| backend(key, e))
     }
+
+    fn delete(&self, key: &KeyRef) -> Result<()> {
+        match Self::entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(backend(key, e)),
+        }
+    }
 }
 
 /// In-process store for tests.
@@ -119,6 +127,12 @@ impl SecretStore for MemoryStore {
     fn set(&self, key: &KeyRef, secret: &Secret) -> Result<()> {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         map.insert(key.clone(), secret.clone());
+        Ok(())
+    }
+
+    fn delete(&self, key: &KeyRef) -> Result<()> {
+        let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        map.remove(key);
         Ok(())
     }
 }
@@ -185,5 +199,17 @@ mod tests {
         ));
         let e = backend(&k, keyring::Error::BadEncoding(VALUE.as_bytes().to_vec()));
         assert!(!format!("{e} {e:?}").contains(VALUE));
+    }
+
+    #[test]
+    fn delete_removes_stored_secret_and_ignores_missing() {
+        let store = MemoryStore::default();
+        let k = key("nexus:temp_token");
+        store.delete(&k).unwrap();
+        store.set(&k, &Secret::new(VALUE)).unwrap();
+        assert_eq!(store.get(&k).unwrap().expose(), VALUE);
+        store.delete(&k).unwrap();
+        assert!(matches!(store.get(&k), Err(SecretError::Missing(_))));
+        store.delete(&k).unwrap();
     }
 }

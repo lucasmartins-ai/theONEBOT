@@ -166,6 +166,7 @@ export function useMascot(): MascotSnapshot {
 const QUOTA_FRESH_S = 6 * 3600;
 const QUOTA_POLL_MS = 5 * 60_000;
 let quotaTimer: number | null = null;
+let lastQuotaPollAt = 0;
 /** Epoch seconds after which the last reading no longer holds. */
 let quotaUntil = 0;
 
@@ -192,6 +193,8 @@ export function fullestWindow(
 }
 
 function pollQuota() {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  lastQuotaPollAt = Date.now();
   api
     .quotas()
     .then((r) => {
@@ -209,4 +212,11 @@ function startQuotaPolling() {
   if (quotaTimer !== null || typeof window === 'undefined') return;
   pollQuota();
   quotaTimer = window.setInterval(pollQuota, QUOTA_POLL_MS);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && Date.now() - lastQuotaPollAt >= 30_000) {
+        pollQuota();
+      }
+    });
+  }
 }

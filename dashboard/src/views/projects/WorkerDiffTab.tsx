@@ -1,0 +1,207 @@
+import { useState } from 'react';
+import { BookPlus, Check, FileCode2, GitMerge, MessageSquareWarning, RefreshCw } from 'lucide-react';
+import { swarmApi, type SwarmNode } from '../../api/swarm';
+import { useT } from '../../i18n';
+import { swarmMsg } from '../../i18n/messages/swarm';
+import { swarmStore, useSwarmDiff, useSwarmMessages } from '../../live/swarmStore';
+
+interface WorkerDiffTabProps {
+  swarmId: string;
+  projectId: string;
+  node: SwarmNode;
+  onRequestChange: (prefill: string) => void;
+}
+
+export function WorkerDiffTab({
+  swarmId,
+  projectId,
+  node,
+  onRequestChange,
+}: WorkerDiffTabProps) {
+  const t = useT(swarmMsg);
+  const { diff, loading } = useSwarmDiff(node.task_id);
+  const messages = useSwarmMessages(swarmId);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [merging, setMerging] = useState(false);
+  const [rebasing, setRebasing] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [ruleSaved, setRuleSaved] = useState<string | null>(null);
+
+  const conflictMessage = [...messages]
+    .reverse()
+    .find(
+      (m) =>
+        m.kind === 'blocker' &&
+        (m.to_node === node.node_key || m.from_node === node.node_key) &&
+        /conflict|rebase/i.test(m.body),
+    );
+
+  const handleMerge = async () => {
+    if (merging) return;
+    setMerging(true);
+    setMergeError(null);
+    try {
+      await swarmStore.mergeNode(swarmId, node.node_key);
+    } catch (err) {
+      setMergeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const handleRebaseResolve = async () => {
+    if (rebasing) return;
+    setRebasing(true);
+    setMergeError(null);
+    try {
+      const fileHint = selectedFile ? ` Focus on ${selectedFile}.` : '';
+      await swarmStore.steerNode(
+        swarmId,
+        node.node_key,
+        `Rebase branch onto latest HEAD and resolve merge conflicts cleanly.${fileHint}`,
+      );
+    } catch (err) {
+      setMergeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRebasing(false);
+    }
+  };
+
+  const handleMakeRule = async () => {
+    const target = selectedFile || diff?.files_changed[0] || node.owned_paths[0] || node.node_key;
+    const res = await swarmApi.appendProjectRule(
+      projectId,
+      `- Keep edits touching \`${target}\` covered by automated checks before merge.`,
+    );
+    setRuleSaved(res.filename);
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3 sm:p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-mono text-2xs lb-text-muted">
+          <FileCode2 className="h-4 w-4 lb-text-accent" />
+          <span>{diff?.branch_name || `nexus/${node.task_id}`}</span>
+          {diff && <span>· {t('diffFilesCount', { n: diff.files_changed.length })}</span>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void swarmStore.prefetchNodeDiff(node.task_id, true)}
+            title={t('diffRefresh')}
+            aria-label={t('diffRefresh')}
+            className="neu-btn inline-flex h-7 w-7 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onRequestChange(
+                selectedFile
+                  ? t('diffRequestPrefillFile', { file: selectedFile })
+                  : t('diffRequestPrefill'),
+              )
+            }
+            className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-xs lb-text"
+          >
+            <MessageSquareWarning className="h-3.5 w-3.5" />
+            <span>{t('diffRequestChange')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleMakeRule()}
+            className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-xs lb-text-muted"
+          >
+            <BookPlus className="h-3.5 w-3.5" />
+            <span>{t('inspectorMakeRule')}</span>
+          </button>
+          {node.stage === 'awaiting_merge' && (
+            <button
+              type="button"
+              disabled={merging}
+              onClick={() => void handleMerge()}
+              className="neu-btn-gold inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1 text-xs font-semibold disabled:opacity-45"
+            >
+              <GitMerge className="h-3.5 w-3.5" />
+              <span>{merging ? t('diffMerging') : t('diffApproveMerge')}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {ruleSaved && (
+        <div className="lb-badge-ok mb-2 flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] border px-3 py-1.5 font-mono text-2xs">
+          <Check className="h-3.5 w-3.5" />
+          <span>{t('inspectorRuleSaved', { file: ruleSaved })}</span>
+        </div>
+      )}
+
+      {(conflictMessage || mergeError) && (
+        <div className="lb-badge-warn mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--lb-radius-btn)] border px-3 py-2 text-xs">
+          <span className="min-w-0 flex-1">{mergeError || conflictMessage?.body}</span>
+          <button
+            type="button"
+            disabled={rebasing}
+            onClick={() => void handleRebaseResolve()}
+            className="neu-btn-gold shrink-0 rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-xs font-semibold"
+          >
+            {t('diffRebaseResolve')}
+          </button>
+        </div>
+      )}
+
+      {loading && !diff ? (
+        <div className="neu-well h-48 animate-pulse rounded-[var(--lb-radius-card)]" />
+      ) : !diff || !diff.patch ? (
+        <p className="neu-well rounded-[var(--lb-radius-card)] py-12 text-center text-xs lb-text-dim">
+          {t('diffEmpty')}
+        </p>
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-12">
+          <aside className="neu-well overflow-y-auto rounded-[var(--lb-radius-card)] p-2 md:col-span-4">
+            <h3 className="mb-1.5 px-2 font-mono text-2xs uppercase tracking-[0.08em] lb-text-dim">
+              {t('diffFilesTitle')} ({diff.files_changed.length})
+            </h3>
+            <ul className="space-y-1">
+              {diff.files_changed.map((f) => (
+                <li key={f}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFile(f)}
+                    className={`w-full truncate rounded-[var(--lb-radius-btn)] px-2 py-1 text-left font-mono text-2xs transition ${
+                      selectedFile === f
+                        ? 'neu-active lb-text-accent font-semibold'
+                        : 'lb-text-muted hover:bg-[var(--lb-surface-hi)]'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
+          <div className="neu-well min-h-0 overflow-auto rounded-[var(--lb-radius-card)] p-3 font-mono text-xs leading-5 md:col-span-8">
+            {diff.patch.split('\n').map((line, i) => {
+              let cls = 'text-[var(--lb-text)]';
+              if (line.startsWith('+++') || line.startsWith('---')) {
+                cls = 'font-semibold text-[color:var(--lb-gold-hi)]';
+              } else if (line.startsWith('@@')) {
+                cls = 'bg-[color:var(--lb-accent)]/10 text-[color:var(--lb-accent)]';
+              } else if (line.startsWith('+')) {
+                cls = 'bg-emerald-500/12 text-emerald-300';
+              } else if (line.startsWith('-')) {
+                cls = 'bg-rose-500/12 text-rose-300';
+              }
+              return (
+                <div key={i} className={`whitespace-pre ${cls}`}>
+                  {line || ' '}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

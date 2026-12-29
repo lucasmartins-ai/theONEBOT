@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useT } from '../i18n';
 import { common } from '../i18n/messages/common';
@@ -296,8 +296,8 @@ function TextBlock({ content }: { content: string }) {
   return <>{nodes}</>;
 }
 
-export function MarkdownMessage({ content }: { content: string }) {
-  const blocks = splitCodeFences(content);
+export const MarkdownMessage = memo(function MarkdownMessage({ content }: { content: string }) {
+  const blocks = useMemo(() => splitCodeFences(content), [content]);
   return (
     <div className="min-w-0 max-w-full overflow-x-hidden break-words [overflow-wrap:anywhere]">
       {blocks.map((block, idx) =>
@@ -309,4 +309,4 @@ export function MarkdownMessage({ content }: { content: string }) {
       )}
     </div>
   );
-}
+});

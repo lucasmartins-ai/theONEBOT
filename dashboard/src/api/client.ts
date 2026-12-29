@@ -337,6 +337,8 @@ export interface AssistantPartialFrame {
   event_type: 'ASSISTANT_PARTIAL';
   task_id: string;
   thread_id: string | null;
+  swarm_id?: string | null;
+  node_key?: string | null;
   source: string;
   /** Speech so far in the current model step, DLP-redacted, tail-clipped. */
   text: string;
@@ -416,6 +418,7 @@ export interface CronItem {
   name: string;
   kind: 'script' | 'agent';
   schedule_expr: string;
+  project_id?: string | null;
   role_profile: string;
   enabled: boolean;
   last_status?: string | null;
@@ -459,6 +462,11 @@ export interface HarnessOverview {
 
 export type ExternalSource = 'claude-code' | 'antigravity' | 'codex-cli' | 'grok-build';
 
+export interface ClaudeProfileInfo {
+  id: string;
+  dir_name: string;
+}
+
 export interface ExternalSession {
   source: ExternalSource | string;
   session_id: string;
@@ -470,6 +478,7 @@ export interface ExternalSession {
   size_bytes: number;
   message_count?: number | null;
   resumable?: boolean;
+  profile?: string | null;
 }
 
 export interface ExternalMessage {
@@ -825,6 +834,133 @@ export interface OnboardingStatus {
   os: string;
 }
 
+export interface LoginSessionView {
+  status: 'running' | 'succeeded' | 'failed';
+  auth_url?: string | null;
+  device_code?: string | null;
+  error?: string | null;
+}
+
+export type AccountKind = 'cli_sub' | 'http_api' | 'local';
+export type AccountProvider = 'anthropic' | 'gemini' | 'openai-compat';
+
+export interface AccountSummary {
+  id: string;
+  kind: AccountKind;
+  driver?: string | null;
+  provider?: AccountProvider | null;
+  model: string;
+  model_family: string;
+  binary?: string | null;
+  profile_dir?: string | null;
+  base_url?: string | null;
+  key_ref?: string | null;
+  secret_configured?: boolean | null;
+  quota_pool: string;
+  weight: number;
+  max_concurrency?: number | null;
+  daily_cap_usd?: number | null;
+  window_5h_call_cap?: number | null;
+  daily_call_cap?: number | null;
+  roles: string[];
+  removable: boolean;
+  login_cmd?: string | null;
+  supports_browser_login: boolean;
+  supports_project_sync: boolean;
+  trusted_workspaces?: number | null;
+  linked_memories?: number | null;
+  login_session?: LoginSessionView | null;
+  circuit_state: SlotStatus['circuit_state'];
+  failure_streak: number;
+  last_error?: string | null;
+}
+
+export interface AccountsListResponse {
+  accounts: AccountSummary[];
+  available_roles: string[];
+}
+
+export interface CreateAccountPayload {
+  id?: string;
+  kind: AccountKind;
+  driver?: string;
+  binary?: string;
+  profile_mode?: 'default' | 'isolated';
+  profile_slug?: string;
+  profile_dir?: string;
+  share_from_default?: boolean;
+  provider?: AccountProvider;
+  model_family?: string;
+  model?: string;
+  base_url?: string;
+  api_key?: string;
+  quota_pool?: string;
+  weight?: number;
+  max_concurrency?: number;
+  daily_cap_usd?: number;
+  window_5h_call_cap?: number;
+  daily_call_cap?: number;
+  roles?: string[];
+  make_primary?: boolean;
+}
+
+export interface CreateAccountResponse {
+  ok: boolean;
+  id: string;
+  kind: AccountKind;
+  roles: string[];
+  synced?: {
+    trusted_workspaces: number;
+    linked_memories: number;
+    history_seeded: boolean;
+  } | null;
+}
+
+export interface CheckAccountResponse {
+  id: string;
+  kind: AccountKind;
+  ok: boolean;
+  status: string;
+  installed?: boolean;
+  version?: string | null;
+  login?: CliLoginState;
+  login_cmd?: string;
+  supports_browser_login?: boolean;
+  models?: string[];
+  http_status?: number;
+  detail?: string | null;
+}
+
+export interface LoginAccountResponse {
+  started: boolean;
+  completed?: boolean;
+  supports_browser_login?: boolean;
+  auth_url?: string | null;
+  device_code?: string | null;
+  login_cmd?: string;
+  error?: string;
+}
+
+export interface SyncAccountProjectsResponse {
+  ok: boolean;
+  id: string;
+  trusted_workspaces: number;
+  linked_memories: number;
+  history_seeded: boolean;
+}
+
+export interface LocalServerDiscovery {
+  preset: 'ollama' | 'lmstudio';
+  name: string;
+  base_url: string;
+  reachable: boolean;
+  models: string[];
+}
+
+export interface DiscoverLocalResponse {
+  servers: LocalServerDiscovery[];
+}
+
 export interface PairedDevice {
   id: string;
   label: string;
@@ -950,6 +1086,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   onboarding: () => request<OnboardingStatus>('/api/v1/onboarding/status'),
+  accounts: () => request<AccountsListResponse>('/api/v1/accounts'),
+  createAccount: (payload: CreateAccountPayload) =>
+    request<CreateAccountResponse>('/api/v1/accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteAccount: (id: string) =>
+    request<{ ok: boolean; deleted: string }>(`/api/v1/accounts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  checkAccount: (id: string) =>
+    request<CheckAccountResponse>(`/api/v1/accounts/${encodeURIComponent(id)}/check`, {
+      method: 'POST',
+    }),
+  loginAccount: (id: string, body?: { email?: string; device_auth?: boolean }) =>
+    request<LoginAccountResponse>(`/api/v1/accounts/${encodeURIComponent(id)}/login`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  syncAccountProjects: (id: string) =>
+    request<SyncAccountProjectsResponse>(`/api/v1/accounts/${encodeURIComponent(id)}/sync-projects`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  discoverLocalModels: () =>
+    request<DiscoverLocalResponse>('/api/v1/accounts/discover-local', {
+      method: 'POST',
+    }),
   remoteStatus: () => request<RemoteStatus>('/api/v1/remote/status'),
   remoteTailscaleEnable: () =>
     request<RemoteStatus>('/api/v1/remote/tailscale/enable', { method: 'POST' }),
@@ -989,19 +1153,28 @@ export const api = {
       roles: RoleRoute[];
     }>('/api/v1/routing'),
   projects: () => request<{ projects: ProjectInfo[]; active_worktrees: string[] }>('/api/v1/projects'),
-  projectSessions: (projectId: string, source?: string, limit = 120) => {
+  projectSessions: (projectId: string, source?: string, limit = 120, profile?: string) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (source) params.set('source', source);
-    return request<{ project: ProjectInfo; sessions: ExternalSession[] }>(
+    if (profile) params.set('profile', profile);
+    return request<{
+      project: ProjectInfo;
+      sessions: ExternalSession[];
+      claude_profiles?: ClaudeProfileInfo[];
+    }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/sessions?${params.toString()}`,
     );
   },
   harness: () => request<HarnessOverview>('/api/v1/harness'),
-  externalSessions: (limit = 200, projectId?: string, source?: string) => {
+  externalSessions: (limit = 200, projectId?: string, source?: string, profile?: string) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (projectId) params.set('project_id', projectId);
     if (source) params.set('source', source);
-    return request<{ sessions: ExternalSession[] }>(`/api/v1/sessions/external?${params.toString()}`);
+    if (profile) params.set('profile', profile);
+    return request<{
+      sessions: ExternalSession[];
+      claude_profiles?: ClaudeProfileInfo[];
+    }>(`/api/v1/sessions/external?${params.toString()}`);
   },
   externalSessionMessages: (source: string, sessionId: string) =>
     request<ExternalTranscript>(
@@ -1013,6 +1186,7 @@ export const api = {
     session_id?: string | null;
     message: string;
     notify_whatsapp?: boolean;
+    profile?: string;
   }) =>
     request<ExternalTurnResponse>('/api/v1/sessions/external/send', {
       method: 'POST',
@@ -1024,6 +1198,7 @@ export const api = {
     session_id?: string | null;
     message: string;
     notify_whatsapp?: boolean;
+    profile?: string;
   }) =>
     request<ExternalTurnQueuedResponse>('/api/v1/sessions/external/send', {
       method: 'POST',

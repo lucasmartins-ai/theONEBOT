@@ -17,7 +17,9 @@ use nexus_daemon::supervisor::supervise_sidecar_with_restart;
 use nexus_harness::{WorktreeManager, register_cli_drivers};
 use nexus_ledger::Ledger;
 use nexus_memory::MemoryEngine;
-use nexus_orchestrator::{AgentCronOutcome, CronRunReport, CronWatchdog, DagOrchestrator};
+use nexus_orchestrator::{
+    AgentCronOutcome, CronRunReport, CronWatchdog, DagOrchestrator, SwarmRunner,
+};
 use nexus_protocol::lang::{self, pick};
 use nexus_protocol::tr;
 use nexus_protocol::{
@@ -84,7 +86,10 @@ impl CronAlertLimiter {
         }
         if rep.succeeded {
             if self.failing.contains_key(&rep.cron_id) {
-                let msg = tr!("✅ Cron `{safe_name}` is back to normal.", "✅ Cron `{safe_name}` voltou ao normal.");
+                let msg = tr!(
+                    "✅ Cron `{safe_name}` is back to normal.",
+                    "✅ Cron `{safe_name}` voltou ao normal."
+                );
                 if deliver(msg) {
                     self.failing.remove(&rep.cron_id);
                 }
@@ -137,7 +142,10 @@ impl CronAlertLimiter {
                     } else {
                         String::new()
                     };
-                    let msg = tr!("⚠️ Cron `{safe_name}` keeps failing{extra}: {summary}", "⚠️ Cron `{safe_name}` continua falhando{extra}: {summary}");
+                    let msg = tr!(
+                        "⚠️ Cron `{safe_name}` keeps failing{extra}: {summary}",
+                        "⚠️ Cron `{safe_name}` continua falhando{extra}: {summary}"
+                    );
                     if deliver(msg) {
                         entry.suppressed_since_alert = 0;
                         entry.last_alerted_at = now;
@@ -291,6 +299,14 @@ async fn main() -> anyhow::Result<()> {
     )?;
     browser.public = browser.public.with_artifacts_dir(artifacts_dir.clone());
 
+    let code_runners = nexus_daemon::state::CodeRunnerHub::new();
+    let swarm_live = Arc::new(nexus_daemon::state::DaemonSwarmLiveSink::new(
+        ledger.clone(),
+        code_runners.clone(),
+        dlp.clone(),
+    ));
+    let swarm_runner = Arc::new(SwarmRunner::new(orchestrator.clone()).with_live_sink(swarm_live));
+
     let state = DaemonState {
         ledger,
         router,
@@ -299,8 +315,9 @@ async fn main() -> anyhow::Result<()> {
         dlp,
         watchdog,
         orchestrator,
+        swarm_runner,
         pty_hub: PtyHub::new(),
-        code_runners: nexus_daemon::state::CodeRunnerHub::new(),
+        code_runners,
         browser,
         mcp: McpBridge::new(mcp_cfg),
         artifacts_dir,
@@ -308,6 +325,7 @@ async fn main() -> anyhow::Result<()> {
         stream_tickets: nexus_daemon::state::TicketStore::new(),
         tailscale_sessions: nexus_daemon::state::TailscaleSessionStore::new(),
         remote: nexus_daemon::remote::RemoteAccess::load(runtime.join("remote-access.json")),
+        config_dir: home.config_dir(),
         projects,
         policies: policies.clone(),
         ipc_token: ipc_token.clone(),
@@ -324,7 +342,10 @@ async fn main() -> anyhow::Result<()> {
     match state.ledger.recover_stale_running_crons(boot_now).await {
         Ok(0) => {}
         Ok(n) => {
-            tracing::info!(recovered_crons = n, "marked stale RUNNING crons as INTERRUPTED");
+            tracing::info!(
+                recovered_crons = n,
+                "marked stale RUNNING crons as INTERRUPTED"
+            );
             state.self_heal.append_event(nexus_daemon::self_heal::HealEvent {
                 ts: boot_now,
                 source: "daemon".into(),
@@ -341,7 +362,10 @@ async fn main() -> anyhow::Result<()> {
     }
     let orphaned = nexus_daemon::agent::fail_orphaned_tasks_at_boot(&state, boot_now).await;
     if orphaned > 0 {
-        tracing::info!(failed_tasks = orphaned, "marked orphaned RUNNING tasks as FAILED");
+        tracing::info!(
+            failed_tasks = orphaned,
+            "marked orphaned RUNNING tasks as FAILED"
+        );
         state.self_heal.append_event(nexus_daemon::self_heal::HealEvent {
             ts: boot_now,
             source: "daemon".into(),
@@ -354,13 +378,38 @@ async fn main() -> anyhow::Result<()> {
             ),
         });
     }
+    match state.ledger.pause_active_swarms_at_boot(boot_now).await {
+        Ok(ids) if !ids.is_empty() => {
+            let count = ids.len();
+            tracing::info!(
+                paused_swarms = count,
+                "marked active swarms as PAUSED at boot"
+            );
+            state.self_heal.append_event(nexus_daemon::self_heal::HealEvent {
+                ts: boot_now,
+                source: "daemon".into(),
+                kind: "boot_active_swarms_paused".into(),
+                target: "swarms".into(),
+                outcome: "healed".into(),
+                message: tr!(
+                    "{count} swarm(s) running before the restart were paused safely.",
+                    "{count} swarm(s) em execução antes do reinício foram pausados com segurança."
+                ),
+            });
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "failed to pause active swarms at boot"),
+    }
     state.self_heal.record_tick(boot_now);
     state.self_heal.write_heartbeat(&state, boot_now).await;
     let loops = nexus_daemon::agent::resume_interrupted_loops_at_boot(&state, boot_now).await;
     if loops > 0 {
-        tracing::info!(resumed_loops = loops, "relaunched agent loops interrupted by the restart");
+        tracing::info!(
+            resumed_loops = loops,
+            "relaunched agent loops interrupted by the restart"
+        );
     }
-    spawn_recovery_sweep(state.clone(), "boot");
+    spawn_recovery_sweep(state.clone(), "boot", shutdown_rx.clone());
 
     let socket_path = runtime.join("sockets/nexus-ipc.sock");
     let ipc_state = state.clone();
@@ -380,6 +429,13 @@ async fn main() -> anyhow::Result<()> {
         if let Err(e) = serve_http(&bind_addr, &ready_file, http_state, http_rx).await {
             tracing::error!(error = %e, "http server stopped with error");
         }
+    });
+
+    // Warm the workspace project/session index immediately after starting listeners
+    // so the first dashboard request resolves from memory instead of cold-scanning disk.
+    let warm_projects = state.projects.clone();
+    tokio::spawn(async move {
+        let _ = nexus_daemon::sessions::get_workspace_index(&warm_projects).await;
     });
 
     // Durable cron watchdog tick loop (every 30s) + internal self-heal sweep (every 60s).
@@ -447,7 +503,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     // Also wake any `SUSPENDED_QUOTA` tasks, due autonomous `goals`,
                     // and event-driven `command_watch` triggers.
-                    spawn_recovery_sweep(cron_state.clone(), "quota_wakeup");
+                    spawn_recovery_sweep(cron_state.clone(), "quota_wakeup", cron_rx.clone());
                     nexus_daemon::agent::dispatch_due_goals(&cron_state).await;
                     nexus_daemon::agent::dispatch_command_triggers(&cron_state).await;
                 }
@@ -481,14 +537,27 @@ async fn main() -> anyhow::Result<()> {
 
     wait_for_shutdown_signal().await;
     tracing::info!("shutting down nexus-daemon");
-    state.code_runners.abort_all();
+    let _ = shutdown_tx.send(true);
+    let _ = cron_task.await;
+    let active_external_ids = state.code_runners.abort_all_external_ids();
+    tokio::task::yield_now().await;
+    let parked = nexus_daemon::external_resume::park_active_turns_for_restart(
+        &state,
+        &active_external_ids,
+        now_secs(),
+    )
+    .await;
+    if parked > 0 {
+        tracing::info!(
+            parked_external_turns = parked,
+            "parked active external turns for automatic resume after restart"
+        );
+    }
     state.pty_hub.kill_all();
     state.browser.public.shutdown().await;
-    let _ = shutdown_tx.send(true);
 
     let _ = ipc_task.await;
     let _ = http_task.await;
-    let _ = cron_task.await;
     let still_running = state.watchdog.drain(CRON_SHUTDOWN_DRAIN_TIMEOUT).await;
     if still_running > 0 {
         tracing::warn!(
@@ -502,11 +571,21 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn spawn_recovery_sweep(state: DaemonState, trigger: &'static str) {
+fn spawn_recovery_sweep(
+    state: DaemonState,
+    trigger: &'static str,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
     tokio::spawn(async move {
+        if *shutdown_rx.borrow() {
+            return;
+        }
         let agent_resumed = nexus_daemon::agent::sweep_recoverable_agents(&state).await;
         if agent_resumed > 0 {
             tracing::info!(trigger, agent_resumed, "resumed autonomous agent task(s)");
+        }
+        if *shutdown_rx.borrow() {
+            return;
         }
         let items = match state.orchestrator.boot_recovery(now_secs()).await {
             Ok(items) => items,
@@ -516,11 +595,32 @@ fn spawn_recovery_sweep(state: DaemonState, trigger: &'static str) {
             }
         };
         for item in items {
+            if *shutdown_rx.borrow() {
+                break;
+            }
             // Only auto-resume tasks that have a structured code-pipeline checkpoint
             // and a configured project in `projects.toml`.
             let Some(cp) = item.checkpoint else {
                 continue;
             };
+            // Swarm worker tasks are managed strictly by SwarmRunner (paused on reboot
+            // until explicit resume) and must never be relaunched by generic recovery.
+            match state
+                .ledger
+                .get_swarm_node_by_task_id(&item.task.task_id)
+                .await
+            {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(e) => {
+                    tracing::warn!(
+                        task_id = %item.task.task_id,
+                        error = %e,
+                        "skipping recovery: failed to check swarm membership"
+                    );
+                    continue;
+                }
+            }
             let Some(proj_id) = item.task.project_id.as_deref() else {
                 continue;
             };

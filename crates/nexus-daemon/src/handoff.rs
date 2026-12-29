@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use nexus_ledger::{NewAgentMessage, NewThreadMessage};
-use nexus_protocol::{lang::pick, tr};
 use nexus_protocol::{EventType, ThreadRole};
+use nexus_protocol::{lang::pick, tr};
 use serde_json::{Value, json};
 
 use crate::state::{DaemonState, redact_for_whatsapp};
@@ -31,6 +31,9 @@ pub struct HandoffBrief {
     pub ids: Vec<String>,
     pub approvals: Vec<String>,
     pub invariants: Vec<String>,
+    /// claude-code only: `--model` / `--effort` for the new session.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl HandoffBrief {
@@ -61,8 +64,13 @@ impl HandoffBrief {
                 _ => Vec::new(),
             }
         };
-        let project_id = text("project_id").ok_or(pick("`project_id` is required", "`project_id` é obrigatório"))?;
-        let objective = text("objective").ok_or(pick("`objective` is required", "`objective` é obrigatório"))?;
+        let project_id = text("project_id").ok_or(pick(
+            "`project_id` is required",
+            "`project_id` é obrigatório",
+        ))?;
+        let objective = text("objective")
+            .ok_or(pick("`objective` is required", "`objective` é obrigatório"))?;
+        let overrides = crate::sessions::ClaudeOverrides::from_tool_args(args)?;
         Ok(Self {
             handoff_id,
             parent_task_id: parent_task_id.to_owned(),
@@ -75,6 +83,8 @@ impl HandoffBrief {
             ids: list("ids"),
             approvals: list("approvals"),
             invariants: list("invariants"),
+            model: overrides.model,
+            effort: overrides.effort,
         })
     }
 
@@ -100,7 +110,10 @@ impl HandoffBrief {
         section("Decisions already made", &self.decisions);
         section("Open items and risks", &self.open_items);
         section("IDs and paths", &self.ids);
-        section("Approvals (reported by the chat, not checked)", &self.approvals);
+        section(
+            "Approvals (reported by the chat, not checked)",
+            &self.approvals,
+        );
         section("Invariants", &self.invariants);
         md.push_str(
             "\n## Rules for this session\n\n\
@@ -165,7 +178,8 @@ pub fn write_brief(
             dir.parent().unwrap_or(&dir).display()
         ));
     }
-    std::fs::create_dir_all(&dir).map_err(|e| tr!("create {}: {e}", "criar {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| tr!("create {}: {e}", "criar {}: {e}", dir.display()))?;
     if is_symlink(&dir) {
         return Err(tr!("{} is a symlink", "{} é um symlink", dir.display()));
     }
@@ -225,6 +239,11 @@ pub async fn run(state: &DaemonState, ctx: &ToolContext, source: &str, args: &Va
             None,
             &prompt,
             ctx.notify_whatsapp,
+            crate::sessions::ClaudeOverrides {
+                model: brief.model.clone(),
+                effort: brief.effort.clone(),
+                profile: None,
+            },
         )
         .await
     {
@@ -253,7 +272,8 @@ pub async fn run(state: &DaemonState, ctx: &ToolContext, source: &str, args: &Va
     let notice = tr!(
         "I opened the `{source}` session in `{}` for: {objective_short} (task `{}`, brief `{path_s}`).",
         "Abri a sessão `{source}` em `{}` para: {objective_short} (task `{}`, brief `{path_s}`).",
-        launched.project_id, launched.task_id
+        launched.project_id,
+        launched.task_id
     );
     if let Some(tid) = ctx.thread_id.as_deref() {
         let _ = state

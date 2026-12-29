@@ -357,13 +357,23 @@ export function ModelLimitsPanel({ open, slots, onClose, onRefresh }: ModelLimit
     }
     const subsFor = (c: CompanyKey) =>
       quotas
-        .filter((q) => (c === 'anthropic' ? q.driver === 'claude-code' : c === 'openai' ? q.driver === 'codex-cli' : false))
+        .filter((q) =>
+          c === 'anthropic'
+            ? q.driver === 'claude-code'
+            : c === 'openai'
+              ? q.driver === 'codex-cli'
+              : c === 'google'
+                ? q.driver === 'antigravity-cli'
+                : false,
+        )
         .filter((q) => q.windows.length > 0)
         .map((q) => ({
           title:
             c === 'anthropic'
               ? t('subClaude', { account: q.account ?? t('subAccountFallback') })
-              : t('subChatgpt'),
+              : c === 'google'
+                ? t('subAntigravity', { group: q.account ?? '' }).trim()
+                : t('subChatgpt'),
           windows: q.windows,
         }))
         .sort((a, b) => a.title.localeCompare(b.title, getLocale()));
@@ -412,7 +422,7 @@ export function ModelLimitsPanel({ open, slots, onClose, onRefresh }: ModelLimit
         subs,
         models,
         level: LEVEL_RANK[quotaLevel] > LEVEL_RANK[slotLv] ? quotaLevel : slotLv,
-        measurable: c === 'anthropic' || c === 'openai',
+        measurable: c === 'anthropic' || c === 'openai' || c === 'google',
       };
     });
   }, [slots, quotas, nowSec, t]);

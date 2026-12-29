@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use nexus_ledger::{NewAgentMessage, NewApproval, NewTask, NewThreadMessage};
 use nexus_memory::{CACHE_AFFINITY_TTL_SECS, prune_output};
-use nexus_protocol::{lang::pick, os, tr};
 use nexus_protocol::{
     ApprovalDecision, AutonomyMode, EventType, Sensitivity, TaskStatus, ThreadRole, new_id,
 };
+use nexus_protocol::{lang::pick, os, tr};
 use nexus_router::{ChatRequest, Message, Part, Role, RouteQuery};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -100,7 +100,10 @@ impl SetupNeeded {
         is_cli: impl Fn(&str) -> bool,
     ) -> Option<Self> {
         let hopeless = |r: &str| {
-            matches!(r, "not_installed" | "auth" | "circuit_open" | "no_credential" | "no_adapter")
+            matches!(
+                r,
+                "not_installed" | "auth" | "circuit_open" | "no_credential" | "no_adapter"
+            )
         };
         let needed = attempts.iter().all(|a| hopeless(&a.reason))
             && attempts.iter().any(|a| {
@@ -119,9 +122,12 @@ impl SetupNeeded {
 }
 
 fn setup_needed(state: &DaemonState, attempts: &[nexus_router::Attempt]) -> Option<SetupNeeded> {
-    let slots = &state.router.config().accounts.slots;
+    let cfg = state.router.config();
+    let slots = &cfg.accounts.slots;
     SetupNeeded::from_attempts(attempts, |id| {
-        slots.get(id).is_some_and(|s| s.kind == nexus_protocol::ProviderKind::CliSub)
+        slots
+            .get(id)
+            .is_some_and(|s| s.kind == nexus_protocol::ProviderKind::CliSub)
     })
 }
 
@@ -299,10 +305,7 @@ pub fn parse_nexus_tool_calls(text: &str) -> (Vec<ParsedToolCall>, String) {
 fn strip_optional_json_fence(raw: &str) -> &str {
     let s = raw.trim();
     if let Some(rest) = s.strip_prefix("```") {
-        let after_lang = rest
-            .find('\n')
-            .map(|idx| &rest[idx + 1..])
-            .unwrap_or(rest);
+        let after_lang = rest.find('\n').map(|idx| &rest[idx + 1..]).unwrap_or(rest);
         if let Some(body) = after_lang.strip_suffix("```") {
             return body.trim();
         }
@@ -557,7 +560,9 @@ pub fn spawn_steer_fallback(state: DaemonState, thread_id: String) {
                 );
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!(thread_id = %thread_id, error = %e, "steer fallback turn failed"),
+            Err(e) => {
+                tracing::warn!(thread_id = %thread_id, error = %e, "steer fallback turn failed")
+            }
         }
     });
 }
@@ -627,7 +632,17 @@ pub async fn run_autonomous_task_sync_whatsapp(
     state: &DaemonState,
     req: AgentRunRequest,
 ) -> anyhow::Result<AgentRunOutcome> {
-    run_autonomous_task_inner(state, req, true, None).await
+    run_autonomous_task_inner_routed(state, req, true, None, None).await
+}
+
+/// Same as [`run_autonomous_task_sync_whatsapp`], carrying smart routing
+/// metadata (`TaskCreated` telemetry + optional runtime `<routing_note>`).
+pub async fn run_autonomous_task_sync_whatsapp_with_route(
+    state: &DaemonState,
+    req: AgentRunRequest,
+    route: Option<crate::wa_router::WaRouteDecision>,
+) -> anyhow::Result<AgentRunOutcome> {
+    run_autonomous_task_inner_routed(state, req, true, None, route).await
 }
 
 /// What a run already has when it starts: the counters of one relaunched after a
@@ -648,6 +663,17 @@ async fn run_autonomous_task_inner(
     req: AgentRunRequest,
     sync_reply_delivers_approval: bool,
     overrides: Option<RunOverrides>,
+) -> anyhow::Result<AgentRunOutcome> {
+    run_autonomous_task_inner_routed(state, req, sync_reply_delivers_approval, overrides, None)
+        .await
+}
+
+async fn run_autonomous_task_inner_routed(
+    state: &DaemonState,
+    req: AgentRunRequest,
+    sync_reply_delivers_approval: bool,
+    overrides: Option<RunOverrides>,
+    route: Option<crate::wa_router::WaRouteDecision>,
 ) -> anyhow::Result<AgentRunOutcome> {
     let is_new_task = req.existing_task_id.is_none();
     // Serialize concurrent conversational turns (including resumed turns) on the
@@ -693,18 +719,27 @@ async fn run_autonomous_task_inner(
                     sensitivity: Sensitivity::Standard,
                 })
                 .await?;
+            let mut task_created_payload = json!({
+                "role": req.role,
+                "thread_id": req.thread_id,
+                "goal_id": req.goal_id,
+                "autonomous": true,
+            });
+            if let Some(r) = route.as_ref()
+                && let Some(obj) = task_created_payload.as_object_mut()
+            {
+                obj.insert("route_source".into(), json!(r.source.as_str()));
+                obj.insert("route_reason".into(), json!(r.reason));
+                obj.insert("route_confidence".into(), json!(r.confidence));
+                obj.insert("is_audio".into(), json!(r.is_audio));
+                obj.insert("needs_specialists".into(), json!(r.needs_specialists));
+            }
             let _ = state
                 .ledger
                 .append_event(
                     &tid,
                     EventType::TaskCreated,
-                    &json!({
-                        "role": req.role,
-                        "thread_id": req.thread_id,
-                        "goal_id": req.goal_id,
-                        "autonomous": true,
-                    })
-                    .to_string(),
+                    &task_created_payload.to_string(),
                 )
                 .await;
             tid
@@ -806,11 +841,17 @@ async fn run_autonomous_task_inner(
             .await;
     }
 
+    let step0_routing_note = if is_new_task && overrides.is_none() {
+        route.as_ref().and_then(|r| r.specialist_hint.clone())
+    } else {
+        None
+    };
+
     let mut effective_slots = req.explicit_slots.clone();
-    if effective_slots.is_empty()
-        && let Some(pin) = pinned_slot
+    if let Some(pin) = pinned_slot
+        && (effective_slots.is_empty() || route.is_some())
     {
-        effective_slots.push(pin);
+        effective_slots = vec![pin];
     }
 
     let loop_ctx = LoopState {
@@ -840,6 +881,7 @@ async fn run_autonomous_task_inner(
         call_repeats: HashMap::new(),
         cli_session: None,
         sync_reply_delivers_approval,
+        step0_routing_note,
     };
 
     run_loop(state, loop_ctx, Vec::new()).await
@@ -975,17 +1017,26 @@ async fn build_initial_context(
             }
         }
 
-        let warm_slot = history
+        let warm_slot = match history
             .iter()
             .rev()
             .find(|m| m.role == ThreadRole::Assistant && m.slot_id.is_some())
-            .and_then(|m| {
-                if now.saturating_sub(m.created_at) <= CACHE_AFFINITY_TTL_SECS {
-                    m.slot_id.clone()
-                } else {
-                    None
-                }
-            });
+        {
+            Some(m) if now.saturating_sub(m.created_at) <= CACHE_AFFINITY_TTL_SECS => {
+                let same_role = match m.task_id.as_deref() {
+                    Some(tid) => state
+                        .ledger
+                        .get_task(tid)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.role == req.role),
+                    None => req.role == "chat",
+                };
+                same_role.then(|| m.slot_id.clone()).flatten()
+            }
+            _ => None,
+        };
 
         return Ok((sys, transcript, thread.pinned_slot, warm_slot));
     }
@@ -1061,6 +1112,8 @@ pub struct LoopState {
     pub cli_session: Option<nexus_router::CliSessionResume>,
     #[serde(skip)]
     pub sync_reply_delivers_approval: bool,
+    #[serde(skip)]
+    pub step0_routing_note: Option<String>,
 }
 
 fn cancelled_outcome(ls: &LoopState, reply: &str) -> AgentRunOutcome {
@@ -1212,7 +1265,12 @@ fn progress_target(state: &DaemonState, call: &ParsedToolCall) -> Option<String>
     crate::sessions::tool_target(&call.args).map(|t| redact_for_whatsapp(&state.dlp, &t))
 }
 
-fn save_progress(state: &DaemonState, ls: &LoopState, path: &std::path::Path, p: &mut LoopProgress) {
+fn save_progress(
+    state: &DaemonState,
+    ls: &LoopState,
+    path: &std::path::Path,
+    p: &mut LoopProgress,
+) {
     p.status = ProgressStatus::InProgress;
     p.explicit_slots = ls.explicit_slots.clone();
     p.user_message_persisted = ls.user_message_persisted;
@@ -1240,7 +1298,12 @@ fn note_progress(state: &DaemonState, ls: &LoopState, call: &ParsedToolCall, out
     let Some((path, mut p)) = load_or_new_progress(state, ls) else {
         return;
     };
-    p.record_step(ls.step, &call.name, progress_target(state, call).as_deref(), outcome);
+    p.record_step(
+        ls.step,
+        &call.name,
+        progress_target(state, call).as_deref(),
+        outcome,
+    );
     save_progress(state, ls, &path, &mut p);
 }
 
@@ -1258,7 +1321,8 @@ fn clear_intent(state: &DaemonState, ls: &LoopState) {
 
 /// Rough token estimate of the loop context (system + transcript), chars / 4.
 fn estimate_loop_tokens(ls: &LoopState) -> usize {
-    let chars = ls.system_prompt.len() + ls.transcript.iter().map(|t| t.content.len()).sum::<usize>();
+    let chars =
+        ls.system_prompt.len() + ls.transcript.iter().map(|t| t.content.len()).sum::<usize>();
     chars / 4
 }
 
@@ -1397,7 +1461,10 @@ async fn run_loop_inner(
             .await?
             .is_some_and(|t| t.status == TaskStatus::Cancelled)
         {
-            return Ok(cancelled_outcome(&ls, pick("Task cancelled.", "Tarefa cancelada.")));
+            return Ok(cancelled_outcome(
+                &ls,
+                pick("Task cancelled.", "Tarefa cancelada."),
+            ));
         }
 
         inject_steers(state, &mut ls).await;
@@ -1457,9 +1524,18 @@ async fn run_loop_inner(
         // consecutive same-role messages (e.g. resumed prequeued tool results) so
         // strict alternating-role LLM providers accept every continuation cleanly.
         let safe_sys = state.dlp.redact(&ls.system_prompt)?.text;
+        let last_user_idx = ls.transcript.iter().rposition(|t| t.role != "assistant");
         let mut messages: Vec<Message> = Vec::with_capacity(ls.transcript.len());
-        for turn in &ls.transcript {
-            let safe_content = state.dlp.redact(&turn.content)?.text;
+        for (idx, turn) in ls.transcript.iter().enumerate() {
+            let mut safe_content = state.dlp.redact(&turn.content)?.text;
+            if ls.step == 0
+                && Some(idx) == last_user_idx
+                && let Some(note) = ls.step0_routing_note.as_deref()
+            {
+                let safe_note = state.dlp.redact(note)?.text;
+                safe_content =
+                    format!("{safe_content}\n\n<routing_note>\n{safe_note}\n</routing_note>");
+            }
             let role = if turn.role == "assistant" {
                 Role::Assistant
             } else {
@@ -1595,7 +1671,10 @@ async fn run_loop_inner(
                     )
                     .await?;
                 if !saved {
-                    return Ok(cancelled_outcome(&ls, pick("Task cancelled.", "Tarefa cancelada.")));
+                    return Ok(cancelled_outcome(
+                        &ls,
+                        pick("Task cancelled.", "Tarefa cancelada."),
+                    ));
                 }
                 let wait_secs = safe_retry_at.saturating_sub(now);
                 // Outages park the task too; only call it quota when it is.
@@ -1605,7 +1684,10 @@ async fn run_loop_inner(
                 let why = if quota {
                     pick("paused by quota", "pausada por cota")
                 } else {
-                    pick("paused: no assistant answered", "pausada: nenhum assistente respondeu")
+                    pick(
+                        "paused: no assistant answered",
+                        "pausada: nenhum assistente respondeu",
+                    )
                 };
                 let reply = tr!(
                     "⏸️ Task `{}` {} ({} attempt(s)); it will resume by itself in ~{}.",
@@ -1825,9 +1907,8 @@ async fn run_loop_inner(
                     let usage = routed.response.usage.unwrap_or_default();
                     ls.tokens_in = ls.tokens_in.saturating_add(usage.input_tokens);
                     ls.tokens_out = ls.tokens_out.saturating_add(usage.output_tokens);
-                    ls.cache_read_tokens = ls
-                        .cache_read_tokens
-                        .saturating_add(usage.cache_read_tokens);
+                    ls.cache_read_tokens =
+                        ls.cache_read_tokens.saturating_add(usage.cache_read_tokens);
                     ls.last_slot = Some(routed.slot_id);
                     ls.last_model = Some(routed.model);
                     let raw = routed.response.text();
@@ -1881,13 +1962,7 @@ async fn run_loop_inner(
 /// Short "what I'm doing" pings to the WhatsApp self-chat for long top-level
 /// turns. Tool steps used to reach only the ledger, so from the phone a long
 /// turn looked frozen. Quiet for the first 20s, then at most one per 60s.
-fn maybe_ping_progress(
-    state: &DaemonState,
-    ls: &LoopState,
-    tool: &str,
-    idx: usize,
-    total: usize,
-) {
+fn maybe_ping_progress(state: &DaemonState, ls: &LoopState, tool: &str, idx: usize, total: usize) {
     const QUIET_START: Duration = Duration::from_secs(20);
     const MIN_GAP: Duration = Duration::from_secs(60);
     if !ls.notify_whatsapp || ls.depth != 0 || !ls.persist_to_thread {
@@ -1905,7 +1980,10 @@ fn maybe_ping_progress(
     if now.duration_since(entry.0) < QUIET_START {
         return;
     }
-    if entry.1.is_some_and(|last| now.duration_since(last) < MIN_GAP) {
+    if entry
+        .1
+        .is_some_and(|last| now.duration_since(last) < MIN_GAP)
+    {
         return;
     }
     entry.1 = Some(now);
@@ -1915,7 +1993,11 @@ fn maybe_ping_progress(
     } else {
         String::new()
     };
-    let text = tr!("⚙️ Working… step {}: `{tool}`{batch}", "⚙️ Trabalhando… passo {}: `{tool}`{batch}", ls.step);
+    let text = tr!(
+        "⚙️ Working… step {}: `{tool}`{batch}",
+        "⚙️ Trabalhando… passo {}: `{tool}`{batch}",
+        ls.step
+    );
     state.push_notification(
         "whatsapp.send_message",
         json!({ "target": "self_chat", "text": text }),
@@ -1978,7 +2060,10 @@ async fn execute_call_batch(
             .await?
             .is_some_and(|t| t.status == TaskStatus::Cancelled)
         {
-            return Ok(Some(cancelled_outcome(ls, pick("Task cancelled.", "Tarefa cancelada."))));
+            return Ok(Some(cancelled_outcome(
+                ls,
+                pick("Task cancelled.", "Tarefa cancelada."),
+            )));
         }
         let _ = state
             .ledger
@@ -2112,7 +2197,10 @@ async fn execute_call_batch(
                 if !saved {
                     return Ok(Some(cancelled_outcome(
                         ls,
-                        pick("Task cancelled before waiting for the subagent(s).", "Tarefa cancelada antes de aguardar subagente(s)."),
+                        pick(
+                            "Task cancelled before waiting for the subagent(s).",
+                            "Tarefa cancelada antes de aguardar subagente(s).",
+                        ),
                     )));
                 }
                 // Close race window if all children reached a terminal state before
@@ -2267,7 +2355,10 @@ async fn execute_call_batch(
                 if !saved {
                     return Ok(Some(cancelled_outcome(
                         ls,
-                        pick("Task cancelled before the approval.", "Tarefa cancelada antes da aprovação."),
+                        pick(
+                            "Task cancelled before the approval.",
+                            "Tarefa cancelada antes da aprovação.",
+                        ),
                     )));
                 }
 
@@ -2286,7 +2377,8 @@ async fn execute_call_batch(
                 let reply = tr!(
                     "🔒 *Approval needed*\n`{}` — {}\n\nReply `/approve` (or `/approve {code}` · `/approve session` for 30m) · `/reject` to cancel",
                     "🔒 *Aprovação necessária*\n`{}` — {}\n\nResponda `/approve` (ou `/approve {code}` · `/approve session` por 30m) · `/reject` para cancelar",
-                    call.name, action_summary
+                    call.name,
+                    action_summary
                 );
                 return Ok(Some(AgentRunOutcome {
                     task_id: ls.task_id.clone(),
@@ -2513,12 +2605,21 @@ pub async fn decide_and_execute_approval_with_options(
     if !changed {
         return Ok((
             false,
-            tr!("Approval `{approval_id}` not found or already decided.", "Aprovação `{approval_id}` não encontrada ou já decidida."),
+            tr!(
+                "Approval `{approval_id}` not found or already decided.",
+                "Aprovação `{approval_id}` não encontrada ou já decidida."
+            ),
         ));
     }
 
     let Some(approval) = state.ledger.get_approval(approval_id).await? else {
-        return Ok((true, tr!("Approval `{approval_id}` updated.", "Aprovação `{approval_id}` atualizada.")));
+        return Ok((
+            true,
+            tr!(
+                "Approval `{approval_id}` updated.",
+                "Aprovação `{approval_id}` atualizada."
+            ),
+        ));
     };
 
     if decision == ApprovalDecision::Rejected {
@@ -2549,12 +2650,9 @@ pub async fn decide_and_execute_approval_with_options(
                 .update_task_status(&approval.task_id, TaskStatus::Cancelled)
                 .await;
             // Its paused text is still on screen, waiting for a decision that was just made.
-            state.code_runners.finish_live(
-                &approval.task_id,
-                None,
-                LIVE_SOURCE,
-                LivePhase::Failed,
-            );
+            state
+                .code_runners
+                .finish_live(&approval.task_id, None, LIVE_SOURCE, LivePhase::Failed);
         }
         let _ = state
             .ledger
@@ -2587,7 +2685,10 @@ pub async fn decide_and_execute_approval_with_options(
     if decision != ApprovalDecision::Approved {
         return Ok((
             true,
-            tr!("Approval `{approval_id}` marked as {decision}.", "Aprovação `{approval_id}` marcada como {decision}."),
+            tr!(
+                "Approval `{approval_id}` marked as {decision}.",
+                "Aprovação `{approval_id}` marcada como {decision}."
+            ),
         ));
     }
 
@@ -2598,7 +2699,8 @@ pub async fn decide_and_execute_approval_with_options(
         let msg = tr!(
             "Task `{}` is in `{}` (it no longer waits for approval); nothing was run.",
             "Tarefa `{}` está em `{}` (não aguarda mais aprovação); execução ignorada.",
-            approval.task_id, task.status
+            approval.task_id,
+            task.status
         );
         let _ = state
             .ledger
@@ -2614,7 +2716,10 @@ pub async fn decide_and_execute_approval_with_options(
     {
         return Ok((
             true,
-            tr!("Approval `{approval_id}` was already sent to run.", "Aprovação `{approval_id}` já foi acionada para execução."),
+            tr!(
+                "Approval `{approval_id}` was already sent to run.",
+                "Aprovação `{approval_id}` já foi acionada para execução."
+            ),
         ));
     }
 
@@ -2627,7 +2732,11 @@ pub async fn decide_and_execute_approval_with_options(
             .payload_json
             .as_deref()
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            .and_then(|v| v.get("thread_id").and_then(Value::as_str).map(str::to_owned));
+            .and_then(|v| {
+                v.get("thread_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
         if let Some(tid) = apr_thread_id {
             let gid = new_id("grt");
             if state
@@ -2636,20 +2745,52 @@ pub async fn decide_and_execute_approval_with_options(
                 .await
                 .is_ok()
             {
-                grant_note = tr!("\n🔓 `{}` allowed for 30m in this conversation.", "\n🔓 `{}` liberado por 30m nesta conversa.", approval.tool_name);
+                grant_note = tr!(
+                    "\n🔓 `{}` allowed for 30m in this conversation.",
+                    "\n🔓 `{}` liberado por 30m nesta conversa.",
+                    approval.tool_name
+                );
             }
         } else {
-            grant_note = pick("\n_(task with no linked thread — the 30m grant was not applied)_", "\n_(tarefa sem thread associada — grant de 30m não aplicado)_").to_owned();
+            grant_note = pick(
+                "\n_(task with no linked thread — the 30m grant was not applied)_",
+                "\n_(tarefa sem thread associada — grant de 30m não aplicado)_",
+            )
+            .to_owned();
         }
     }
 
     // Case 1: Code pipeline `git.merge_main` approval -> execute real git merge & clean worktree!
     if approval.tool_name == "git.merge_main" {
-        match state
-            .orchestrator
-            .complete_approved_merge(&approval.task_id)
+        let merge_result = if let Ok(Some(sw_node)) = state
+            .ledger
+            .get_swarm_node_by_task_id(&approval.task_id)
             .await
         {
+            match state.ledger.get_swarm(&sw_node.swarm_id).await {
+                Ok(Some(sw)) => match state.resolve_project_spec(&sw.project_id).await {
+                    Some(project) => {
+                        state
+                            .swarm_runner
+                            .merge_node(&sw_node.swarm_id, &sw_node.node_key, &project)
+                            .await
+                    }
+                    None => Err(nexus_orchestrator::OrchestratorError::TaskNotFound(
+                        sw.project_id,
+                    )),
+                },
+                Ok(None) => Err(nexus_orchestrator::OrchestratorError::TaskNotFound(
+                    sw_node.swarm_id,
+                )),
+                Err(e) => Err(nexus_orchestrator::OrchestratorError::Ledger(e)),
+            }
+        } else {
+            state
+                .orchestrator
+                .complete_approved_merge(&approval.task_id)
+                .await
+        };
+        match merge_result {
             Ok(msg) => {
                 let _ = state
                     .ledger
@@ -2661,7 +2802,13 @@ pub async fn decide_and_execute_approval_with_options(
                         json!({ "text": tr!("✅ `{approval_id}` executed: {msg}", "✅ `{approval_id}` executado: {msg}") }),
                     );
                 }
-                return Ok((true, tr!("✅ APPROVED and executed: {msg}{grant_note}", "✅ APPROVED e executado: {msg}{grant_note}")));
+                return Ok((
+                    true,
+                    tr!(
+                        "✅ APPROVED and executed: {msg}{grant_note}",
+                        "✅ APPROVED e executado: {msg}{grant_note}"
+                    ),
+                ));
             }
             Err(e) => {
                 let err_msg = redact_for_whatsapp(&state.dlp, &e.to_string());
@@ -2675,7 +2822,10 @@ pub async fn decide_and_execute_approval_with_options(
                     .await;
                 return Ok((
                     true,
-                    tr!("⚠️ APPROVED (`{approval_id}`), but the merge failed: {err_msg}", "⚠️ APPROVED (`{approval_id}`), mas o merge falhou: {err_msg}"),
+                    tr!(
+                        "⚠️ APPROVED (`{approval_id}`), but the merge failed: {err_msg}",
+                        "⚠️ APPROVED (`{approval_id}`), mas o merge falhou: {err_msg}"
+                    ),
                 ));
             }
         }
@@ -2702,7 +2852,10 @@ pub async fn decide_and_execute_approval_with_options(
                 ));
             }
             Err(e) => {
-                let err_msg = tr!("invalid continuation checkpoint: {e}", "checkpoint de continuação inválido: {e}");
+                let err_msg = tr!(
+                    "invalid continuation checkpoint: {e}",
+                    "checkpoint de continuação inválido: {e}"
+                );
                 let _ = state
                     .ledger
                     .finish_approval_execution(approval_id, false, &err_msg, now_secs())
@@ -2730,7 +2883,10 @@ pub async fn decide_and_execute_approval_with_options(
         .await;
     Ok((
         true,
-        tr!("Approval `{approval_id}` marked as APPROVED.", "Aprovação `{approval_id}` marcada como APPROVED."),
+        tr!(
+            "Approval `{approval_id}` marked as APPROVED.",
+            "Aprovação `{approval_id}` marcada como APPROVED."
+        ),
     ))
 }
 
@@ -2894,6 +3050,7 @@ async fn resume_approved_agent_tool(
         call_repeats: HashMap::new(),
         cli_session: None,
         sync_reply_delivers_approval: false,
+        step0_routing_note: None,
     };
 
     let _thread_turn_guard =
@@ -2905,7 +3062,10 @@ async fn resume_approved_agent_tool(
         &task_id,
         depth,
         notify_wa,
-        persist_for_err.then_some(thread_id_for_err).flatten().as_deref(),
+        persist_for_err
+            .then_some(thread_id_for_err)
+            .flatten()
+            .as_deref(),
         pick("after approval", "após aprovação"),
         res,
     )
@@ -3013,7 +3173,10 @@ async fn finish_background_agent_run(
                 let text = if let Some(slot) = out.slot_id.as_deref().filter(|s| !s.is_empty()) {
                     format!("{safe}\n\n_[{slot}]_")
                 } else {
-                    tr!("✅ Task `{task_id}` resumed ({resume_label}) and done:\n{safe}", "✅ Tarefa `{task_id}` retomada ({resume_label}) e concluída:\n{safe}")
+                    tr!(
+                        "✅ Task `{task_id}` resumed ({resume_label}) and done:\n{safe}",
+                        "✅ Tarefa `{task_id}` retomada ({resume_label}) e concluída:\n{safe}"
+                    )
                 };
                 state.push_notification("whatsapp.send_message", json!({ "text": text }));
             }
@@ -3035,10 +3198,11 @@ async fn finish_background_agent_run(
             {
                 let _ = try_resume_waiting_parent(state, parent_id).await;
             }
-            if !was_cancelled
-                && let Some(tid) = thread_id_for_err
-            {
-                let err_text = tr!("❌ Could not finish ({resume_label}): {safe}", "❌ Falha ao concluir ({resume_label}): {safe}");
+            if !was_cancelled && let Some(tid) = thread_id_for_err {
+                let err_text = tr!(
+                    "❌ Could not finish ({resume_label}): {safe}",
+                    "❌ Falha ao concluir ({resume_label}): {safe}"
+                );
                 let _ = state
                     .ledger
                     .append_thread_message(&NewThreadMessage {
@@ -3056,7 +3220,8 @@ async fn finish_background_agent_run(
                     .append_event(
                         task_id,
                         EventType::ThoughtSummary,
-                        &json!({ "thread_id": tid, "stage": "assistant_error_persisted" }).to_string(),
+                        &json!({ "thread_id": tid, "stage": "assistant_error_persisted" })
+                            .to_string(),
                     )
                     .await;
             }
@@ -3220,7 +3385,10 @@ async fn try_resume_waiting_parent_inner(state: &DaemonState, parent_task_id: &s
             depth,
             notify_wa,
             thread_id_for_err.as_deref(),
-            pick("after the subagent(s) finished", "após conclusão de subagente(s)"),
+            pick(
+                "after the subagent(s) finished",
+                "após conclusão de subagente(s)",
+            ),
             res,
         )
         .await;
@@ -3265,7 +3433,11 @@ pub async fn fail_orphaned_tasks_at_boot(state: &DaemonState, boot_now: i64) -> 
         if loop_will_resume {
             continue;
         }
-        match state.ledger.fail_stale_running_task(&task_id, boot_now).await {
+        match state
+            .ledger
+            .fail_stale_running_task(&task_id, boot_now)
+            .await
+        {
             Ok(true) => {
                 failed += 1;
                 let _ = state
@@ -3282,7 +3454,9 @@ pub async fn fail_orphaned_tasks_at_boot(state: &DaemonState, boot_now: i64) -> 
                     .await;
             }
             Ok(false) => {}
-            Err(e) => tracing::warn!(task_id = %task_id, error = %e, "cannot fail stale RUNNING task"),
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, error = %e, "cannot fail stale RUNNING task")
+            }
         }
     }
     failed
@@ -3347,7 +3521,11 @@ pub async fn resume_interrupted_loops_at_boot(state: &DaemonState, now: i64) -> 
         if let Some(why) = refuse {
             p.status = ProgressStatus::Blocked;
             let _ = crate::progress::save(&path, &state.dlp, &p);
-            let reason = tr!("{why}. Milestones in {}", "{why}. Marcos em {}", path.display());
+            let reason = tr!(
+                "{why}. Milestones in {}",
+                "{why}. Marcos em {}",
+                path.display()
+            );
             finish_background_agent_run(
                 state,
                 &task.task_id,
@@ -3730,9 +3908,7 @@ pub async fn dispatch_command_triggers(state: &DaemonState) {
     let Ok(triggers) = state.ledger.list_enabled_command_triggers().await else {
         return;
     };
-    let home_canon = os::home_var()
-        .ok()
-        .and_then(|h| os::canonicalize(h).ok());
+    let home_canon = os::home_var().ok().and_then(|h| os::canonicalize(h).ok());
 
     for trg in triggers {
         if let Some(last) = trg.last_fired_at
@@ -3930,7 +4106,10 @@ mod tests {
 
     #[test]
     fn compaction_keeps_request_and_tail_and_inserts_milestones() {
-        let turn = |r: &str, c: &str| TranscriptTurn { role: r.to_owned(), content: c.to_owned() };
+        let turn = |r: &str, c: &str| TranscriptTurn {
+            role: r.to_owned(),
+            content: c.to_owned(),
+        };
         let t = vec![
             turn("user", "pedido"),
             turn("assistant", "a1"),
@@ -3940,7 +4119,9 @@ mod tests {
             turn("assistant", "a3"),
             turn("user", "r3"),
         ];
-        let out = compact_transcript_with_progress(&t, "# Progresso\n- passo 1: shell.exec → ok", 4).unwrap();
+        let out =
+            compact_transcript_with_progress(&t, "# Progresso\n- passo 1: shell.exec → ok", 4)
+                .unwrap();
         assert_eq!(out.len(), 6);
         assert_eq!(out[0].content, "pedido");
         assert_eq!(out[1].role, "user");
@@ -3960,7 +4141,10 @@ mod tests {
             "Vou checar.\n\nPronto."
         );
         // Unclosed block still streaming: nothing after the opening tag leaks.
-        assert_eq!(live_speech("Olhando <nexus_tool>{\"name\":\"fs.re"), "Olhando");
+        assert_eq!(
+            live_speech("Olhando <nexus_tool>{\"name\":\"fs.re"),
+            "Olhando"
+        );
         // Tag prefix split across deltas.
         assert_eq!(live_speech("Olhando o log <nexus_t"), "Olhando o log");
         assert_eq!(live_speech("a < b"), "a < b");

@@ -226,7 +226,12 @@ fn claude_label(kind: &str) -> String {
     }
 }
 
-fn claude_window(kind: &str, util: Option<f64>, resets_at: Option<i64>, now: i64) -> Option<QuotaWindow> {
+fn claude_window(
+    kind: &str,
+    util: Option<f64>,
+    resets_at: Option<i64>,
+    now: i64,
+) -> Option<QuotaWindow> {
     // `utilization` is a 0..=1 fraction; without it there is nothing honest to report.
     let util = util.filter(|u| (0.0..=10.0).contains(u))?;
     Some(QuotaWindow {
@@ -249,7 +254,8 @@ pub fn parse_claude_rate_limit_windows(v: &Value, now: i64) -> Vec<QuotaWindow> 
     let Some(info) = v.get("rate_limit_info") else {
         return Vec::new();
     };
-    let field = |o: &Value, camel: &str, snake: &str| o.get(camel).or_else(|| o.get(snake)).cloned();
+    let field =
+        |o: &Value, camel: &str, snake: &str| o.get(camel).or_else(|| o.get(snake)).cloned();
     let mut out: BTreeMap<String, QuotaWindow> = BTreeMap::new();
     if let Some(Value::Object(map)) = field(info, "unifiedWindows", "unified_windows") {
         for (kind, w) in &map {
@@ -260,7 +266,9 @@ pub fn parse_claude_rate_limit_windows(v: &Value, now: i64) -> Vec<QuotaWindow> 
             }
         }
     }
-    if let Some(kind) = field(info, "rateLimitType", "rate_limit_type").and_then(|k| k.as_str().map(str::to_owned)) {
+    if let Some(kind) =
+        field(info, "rateLimitType", "rate_limit_type").and_then(|k| k.as_str().map(str::to_owned))
+    {
         let util = info.get("utilization").and_then(num);
         let resets = field(info, "resetsAt", "resets_at").and_then(|r| r.as_i64());
         if let Some(q) = claude_window(&kind, util, resets, now) {
@@ -367,12 +375,18 @@ pub fn init_claude_store(path: PathBuf) {
 /// Writes the store privately (0600, no symlinks followed), atomically via rename.
 fn persist(path: &Path, data: &BTreeMap<String, BTreeMap<String, QuotaWindow>>) {
     use std::io::Write;
-    let Ok(body) = serde_json::to_vec_pretty(data) else { return };
+    let Ok(body) = serde_json::to_vec_pretty(data) else {
+        return;
+    };
     let Some(dir) = path.parent() else { return };
     if fs::create_dir_all(dir).is_err() {
         return;
     }
-    let not_symlink = |p: &Path| fs::symlink_metadata(p).map(|m| !m.file_type().is_symlink()).unwrap_or(true);
+    let not_symlink = |p: &Path| {
+        fs::symlink_metadata(p)
+            .map(|m| !m.file_type().is_symlink())
+            .unwrap_or(true)
+    };
     if !not_symlink(dir) || !not_symlink(path) {
         return;
     }
@@ -396,7 +410,11 @@ fn persist(path: &Path, data: &BTreeMap<String, BTreeMap<String, QuotaWindow>>) 
 #[cfg(unix)]
 const fn libc_o_nofollow() -> i32 {
     // O_NOFOLLOW: 0x100 on macOS/BSD, 0x20000 on Linux.
-    if cfg!(target_os = "linux") { 0x20000 } else { 0x100 }
+    if cfg!(target_os = "linux") {
+        0x20000
+    } else {
+        0x100
+    }
 }
 
 /// Remembers the newest reading per window label for `account`.
@@ -451,7 +469,11 @@ pub fn claude_last_observed(account: &str) -> Option<i64> {
 /// Measures one Claude profile now: starts a tiny no-tools Haiku turn, reads the
 /// `rate_limit_event` the CLI prints before any answer, then kills the process.
 /// Costs one very small request on that subscription. Returns the windows read.
-pub async fn probe_claude_profile(binary: &str, profile_dir: Option<&Path>, cwd: &Path) -> Vec<QuotaWindow> {
+pub async fn probe_claude_profile(
+    binary: &str,
+    profile_dir: Option<&Path>,
+    cwd: &Path,
+) -> Vec<QuotaWindow> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let mut cmd = tokio::process::Command::from(nexus_protocol::os::command(binary));
     cmd.args([
@@ -537,10 +559,167 @@ pub async fn probe_claude_profile(binary: &str, profile_dir: Option<&Path>, cwd:
     found
 }
 
+// ── Antigravity (`agy usage --json`) ───────────────────────────────────────
+
+/// `Gemini Models` -> `Gemini`; `Claude and GPT models` -> `Claude & GPT`.
+fn agy_group_label(name: &str) -> String {
+    let base = name
+        .trim()
+        .trim_end_matches(" models")
+        .trim_end_matches(" Models")
+        .trim();
+    base.replace(" and ", " e ")
+}
+
+/// Parses `agy usage --json` into one entry per model group (models of a group
+/// share a weekly and a 5-hour limit). Disabled buckets (the 5-hour limit while
+/// the weekly one is exhausted) carry no reading and are left out.
+pub fn parse_agy_usage(v: &Value, now: i64) -> Vec<(String, Vec<QuotaWindow>)> {
+    let Some(groups) = v.pointer("/command/data/groups").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for g in groups {
+        let Some(name) = g.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut windows = Vec::new();
+        for b in g
+            .get("buckets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if b.get("disabled").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            let Some(remaining) = b
+                .get("remaining_fraction")
+                .and_then(num)
+                .filter(|r| (0.0..=1.0).contains(r))
+            else {
+                continue;
+            };
+            let window = match b.get("window").and_then(Value::as_str) {
+                Some("weekly") => "semana".to_owned(),
+                Some(w) if !w.is_empty() => w.to_owned(),
+                _ => continue,
+            };
+            windows.push(QuotaWindow {
+                window,
+                // Rounded to 0.01 so 0.8 remaining reads 20%, not 19.999..%.
+                used_percent: ((1.0 - remaining) * 10_000.0).round() / 100.0,
+                resets_at: b
+                    .get("reset_time")
+                    .and_then(Value::as_str)
+                    .and_then(parse_rfc3339_utc),
+                source: "agy-usage".to_owned(),
+                observed_at: now,
+            });
+        }
+        if !windows.is_empty() {
+            out.push((agy_group_label(name), windows));
+        }
+    }
+    out
+}
+
+static AGY_STORE: Mutex<Vec<(String, Vec<QuotaWindow>)>> = Mutex::new(Vec::new());
+
+/// Last `agy usage` reading per model group (empty until a probe succeeded).
+pub fn agy_groups() -> Vec<(String, Vec<QuotaWindow>)> {
+    AGY_STORE.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// Newest `observed_at` of the stored `agy usage` reading.
+pub fn agy_last_observed() -> Option<i64> {
+    AGY_STORE
+        .lock()
+        .ok()?
+        .iter()
+        .flat_map(|(_, w)| w.iter().map(|w| w.observed_at))
+        .max()
+}
+
+/// Runs `agy usage --json` (no model call, no quota spent; ~25 s) and stores
+/// the reading. Returns whether the CLI answered with usage, which also proves
+/// the Antigravity login is valid.
+pub async fn probe_agy_usage(binary: &str, cwd: &Path) -> bool {
+    let mut cmd = tokio::process::Command::from(nexus_protocol::os::command(binary));
+    cmd.args(["usage", "--json"])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let out = match tokio::time::timeout(std::time::Duration::from_secs(90), cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => o.stdout,
+        _ => return false,
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&out) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let groups = parse_agy_usage(&v, now);
+    if groups.is_empty() {
+        return false;
+    }
+    if let Ok(mut g) = AGY_STORE.lock() {
+        *g = groups;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn agy_usage_groups_weekly_and_five_hour_skip_disabled() {
+        let v = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","buckets":[
+                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-20T08:50:35Z"},
+                {"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2026-12-13T20:04:58Z"}]},
+            {"name":"Claude and GPT models","buckets":[
+                {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-19T11:24:24Z"},
+                {"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}
+        ]}}});
+        let g = parse_agy_usage(&v, 42);
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].0, "Gemini");
+        assert_eq!(g[0].1.len(), 2);
+        assert_eq!(g[0].1[0].window, "semana");
+        assert!((g[0].1[0].used_percent - 25.0).abs() < 1e-9);
+        assert_eq!(
+            g[0].1[0].resets_at,
+            parse_rfc3339_utc("2026-12-20T08:50:35Z")
+        );
+        assert_eq!(g[0].1[1].window, "5h");
+        assert_eq!(g[0].1[1].observed_at, 42);
+        assert_eq!(
+            g[0].1[1].used_percent.floor(),
+            20.0,
+            "0.8 remaining must read 20%"
+        );
+        assert_eq!(g[1].0, "Claude e GPT");
+        assert_eq!(g[1].1.len(), 1, "disabled 5h bucket is dropped");
+        assert!((g[1].1[0].used_percent - 100.0).abs() < 1e-9);
+        assert_eq!(g[1].1[0].source, "agy-usage");
+    }
+
+    #[test]
+    fn agy_usage_rejects_garbage() {
+        assert!(parse_agy_usage(&json!({"status":"ERROR"}), 1).is_empty());
+        let v = json!({"command":{"data":{"groups":[{"name":"X","buckets":[
+            {"window":"weekly","remaining_fraction":1.7},
+            {"window":"","remaining_fraction":0.5},
+            {"window":"5h"}]}]}}});
+        assert!(parse_agy_usage(&v, 1).is_empty());
+    }
 
     fn token_count_line(ts: &str, nested: bool) -> String {
         let rl = json!({
@@ -757,7 +936,11 @@ mod tests {
         assert!(!claude_trusts_folder(prof, Path::new("/code/other")));
         // A yes given in the home folder, or above it, does not reach what is inside.
         assert!(!trusted_below(Some(Path::new("/code/mine")), prof, yes));
-        assert!(!trusted_below(Some(Path::new("/code/mine/home")), prof, Path::new("/code/mine/home/new")));
+        assert!(!trusted_below(
+            Some(Path::new("/code/mine/home")),
+            prof,
+            Path::new("/code/mine/home/new")
+        ));
         assert!(!trusted_below(None, prof, yes));
     }
 }

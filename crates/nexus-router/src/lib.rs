@@ -107,7 +107,7 @@ pub fn adapter_key(spec: &SlotSpec) -> Option<&str> {
 }
 
 pub struct Router {
-    config: Config,
+    config: std::sync::RwLock<Arc<Config>>,
     ledger: Ledger,
     secrets: Arc<dyn SecretStore>,
     http: reqwest::Client,
@@ -168,7 +168,7 @@ impl Router {
             .build()
             .map_err(|e| RouterError::HttpClient(provider::describe_reqwest(e)))?;
         let mut router = Self {
-            config,
+            config: std::sync::RwLock::new(Arc::new(config)),
             ledger,
             secrets,
             http: http.clone(),
@@ -190,10 +190,14 @@ impl Router {
             Provider::Gemini.as_str(),
             Arc::new(gemini::Gemini::new(http)),
         );
-        let now = (router.clock)();
-        for (slot_id, s) in &router.config.accounts.slots {
-            router
-                .ledger
+        let cfg = router.config();
+        Self::sync_slots(&router.ledger, &cfg, (router.clock)()).await?;
+        Ok(router)
+    }
+
+    async fn sync_slots(ledger: &Ledger, config: &Config, now: i64) -> Result<(), RouterError> {
+        for (slot_id, s) in &config.accounts.slots {
+            ledger
                 .sync_slot(
                     &SlotRow {
                         slot_id,
@@ -205,7 +209,7 @@ impl Router {
                 )
                 .await?;
         }
-        Ok(router)
+        Ok(())
     }
 
     /// The one HTTP client every adapter must share.
@@ -227,8 +231,20 @@ impl Router {
         self.first_event_timeout = timeout;
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
+    pub fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    pub fn secrets(&self) -> &Arc<dyn SecretStore> {
+        &self.secrets
+    }
+
+    /// Hot-reloads the router configuration after syncing any added or changed slots
+    /// to the ledger. In-flight calls keep using their captured `Arc<Config>` snapshot.
+    pub async fn reload_config(&self, new_config: Config) -> Result<(), RouterError> {
+        Self::sync_slots(&self.ledger, &new_config, (self.clock)()).await?;
+        *self.config.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(new_config);
+        Ok(())
     }
 
     pub fn ledger(&self) -> &Ledger {
@@ -300,16 +316,12 @@ impl Router {
         request: &ChatRequest,
         on_event: &mut (dyn FnMut(&StreamEvent) + Send),
     ) -> Result<RoutedResponse, RouterError> {
-        let mut candidates = resolve_route(&self.config, query)?;
+        let cfg = self.config();
+        let mut candidates = resolve_route(&cfg, query)?;
         let now = (self.clock)();
         let has_override = query.live_override.is_some_and(|s| !s.is_empty())
             || query.project_override.is_some_and(|s| !s.is_empty());
-        let strategy = self
-            .config
-            .routing
-            .roles
-            .get(query.role)
-            .map(|r| r.strategy);
+        let strategy = cfg.routing.roles.get(query.role).map(|r| r.strategy);
         let is_rotation = matches!(
             strategy,
             Some(Strategy::RoundRobin | Strategy::LeastRecentlyUsed)
@@ -318,12 +330,21 @@ impl Router {
 
         let mut cached_slot_windows: Option<HashMap<String, nexus_ledger::SlotUsageWindow>> = None;
         if !has_override && (is_rotation || is_dilute) && candidates.len() > 1 {
-            let last_used: HashMap<String, Option<i64>> = self
-                .ledger
-                .all_slot_health()
-                .await?
-                .into_iter()
-                .map(|h| (h.slot_id, h.last_used_at))
+            let health_rows = self.ledger.all_slot_health().await?;
+            let last_used: HashMap<String, Option<i64>> = health_rows
+                .iter()
+                .map(|h| (h.slot_id.clone(), h.last_used_at))
+                .collect();
+            let health_tier_map: HashMap<String, u8> = health_rows
+                .iter()
+                .map(|h| {
+                    let tier = match (h.circuit_state, h.failure_streak) {
+                        (nexus_protocol::CircuitState::Closed, 0) => 0,
+                        (nexus_protocol::CircuitState::Closed, _) => 1,
+                        _ => 2,
+                    };
+                    (h.slot_id.clone(), tier)
+                })
                 .collect();
 
             if is_dilute {
@@ -343,14 +364,18 @@ impl Router {
                     .collect();
                 let live_in_flight = self.in_flight_counts();
 
-                // Sum configured weights & live concurrency across ALL configured slots
-                // per logical quota pool so subset role chains stay proportional to
-                // real pool-wide usage in `pool_usage_windows`.
+                // Use the MAX configured slot weight per logical quota pool (not sum) so
+                // multiple profiles pointing at one shared pool do not artificially
+                // inflate its capacity multiplier.
                 let mut pool_weights: HashMap<&str, u64> = HashMap::new();
                 let mut pool_active: HashMap<&str, u64> = HashMap::new();
-                for (sid, spec) in &self.config.accounts.slots {
+                for (sid, spec) in &cfg.accounts.slots {
                     let pool = spec.effective_quota_pool(sid);
-                    *pool_weights.entry(pool).or_insert(0) += u64::from(spec.effective_weight());
+                    let w = u64::from(spec.effective_weight());
+                    pool_weights
+                        .entry(pool)
+                        .and_modify(|cur| *cur = (*cur).max(w))
+                        .or_insert(w);
                     let active = u64::from(live_in_flight.get(sid).copied().unwrap_or(0));
                     *pool_active.entry(pool).or_insert(0) += active;
                 }
@@ -364,6 +389,15 @@ impl Router {
                     let slot_calls_24h = sw.map_or(0, |w| w.calls_24h);
                     let slot_tokens_24h = sw.map_or(0, |w| w.tokens_24h);
                     let pool_calls_5h = pw.map_or(0, |w| w.calls_5h);
+
+                    // Tier 0: $0 subscriptions. Tier 1: paid API slots (daily_cap_usd / token cost).
+                    // Never promote a paid API fallback ahead of healthy $0 subscriptions.
+                    let is_paid_api = u8::from(
+                        c.spec.daily_cap_usd.is_some_and(|cap| cap > 0.0)
+                            || c.spec.cost_per_1m_in.is_some_and(|cost| cost > 0.0),
+                    );
+                    let is_fallback_driver = u8::from(c.spec.driver.as_deref() == Some("hermes"));
+                    let health_tier = health_tier_map.get(c.slot_id).copied().unwrap_or(0);
 
                     let over_soft_cap = u8::from(
                         c.spec
@@ -393,7 +427,15 @@ impl Router {
                         .copied()
                         .flatten()
                         .unwrap_or(i64::MIN);
-                    (over_soft_cap, pool_pressure, slot_pressure, lu)
+                    (
+                        is_paid_api,
+                        is_fallback_driver,
+                        health_tier,
+                        over_soft_cap,
+                        pool_pressure,
+                        slot_pressure,
+                        lu,
+                    )
                 });
                 cached_slot_windows = Some(slot_windows);
             } else {
@@ -418,32 +460,46 @@ impl Router {
             && let Some(pos) = candidates.iter().position(|c| c.slot_id == warm_slot)
             && pos > 0
         {
-            let allow_warm = if is_dilute {
+            let allow_warm = {
                 let spec = candidates[pos].spec;
-                let sw_opt = match &cached_slot_windows {
-                    Some(map) => map.get(warm_slot).cloned(),
-                    None => self
-                        .ledger
-                        .slot_usage_windows(now)
-                        .await?
-                        .into_iter()
-                        .find(|w| w.slot_id == warm_slot),
-                };
-                let calls_5h = sw_opt.as_ref().map_or(0, |w| w.calls_5h);
-                let calls_24h = sw_opt.as_ref().map_or(0, |w| w.calls_24h);
-                let tokens_24h = sw_opt.as_ref().map_or(0, |w| w.tokens_24h);
-                let under_daily = !spec
-                    .daily_call_cap
-                    .is_some_and(|cap| cap > 0 && calls_24h >= cap)
-                    && !spec
-                        .daily_token_cap
-                        .is_some_and(|cap| cap > 0 && tokens_24h >= cap);
-                under_daily
-                    && spec.window_5h_call_cap.is_none_or(|cap| {
-                        cap == 0 || calls_5h.saturating_mul(10) < cap.saturating_mul(8)
-                    })
-            } else {
-                true
+                let warm_is_paid = spec.daily_cap_usd.is_some_and(|cap| cap > 0.0)
+                    || spec.cost_per_1m_in.is_some_and(|cost| cost > 0.0);
+                let first_is_free = candidates[0]
+                    .spec
+                    .daily_cap_usd
+                    .is_none_or(|cap| cap <= 0.0)
+                    && candidates[0]
+                        .spec
+                        .cost_per_1m_in
+                        .is_none_or(|cost| cost <= 0.0);
+                if warm_is_paid && first_is_free {
+                    false
+                } else if is_dilute {
+                    let sw_opt = match &cached_slot_windows {
+                        Some(map) => map.get(warm_slot).cloned(),
+                        None => self
+                            .ledger
+                            .slot_usage_windows(now)
+                            .await?
+                            .into_iter()
+                            .find(|w| w.slot_id == warm_slot),
+                    };
+                    let calls_5h = sw_opt.as_ref().map_or(0, |w| w.calls_5h);
+                    let calls_24h = sw_opt.as_ref().map_or(0, |w| w.calls_24h);
+                    let tokens_24h = sw_opt.as_ref().map_or(0, |w| w.tokens_24h);
+                    let under_daily = !spec
+                        .daily_call_cap
+                        .is_some_and(|cap| cap > 0 && calls_24h >= cap)
+                        && !spec
+                            .daily_token_cap
+                            .is_some_and(|cap| cap > 0 && tokens_24h >= cap);
+                    under_daily
+                        && spec.window_5h_call_cap.is_none_or(|cap| {
+                            cap == 0 || calls_5h.saturating_mul(10) < cap.saturating_mul(8)
+                        })
+                } else {
+                    true
+                }
             };
             if allow_warm {
                 let warm = candidates.remove(pos);
@@ -470,9 +526,15 @@ impl Router {
             if let Some(cap_usd) = c.spec.daily_cap_usd
                 && cap_usd > 0.0
             {
-                let spent = self.ledger.slot_spent_today_usd(c.slot_id, call_now).await?;
+                let spent = self
+                    .ledger
+                    .slot_spent_today_usd(c.slot_id, call_now)
+                    .await?;
                 if spent >= cap_usd {
-                    attempts.push(skip("daily_cap_exceeded", Some(next_utc_midnight(call_now))));
+                    attempts.push(skip(
+                        "daily_cap_exceeded",
+                        Some(next_utc_midnight(call_now)),
+                    ));
                     continue;
                 }
             }
@@ -542,13 +604,11 @@ impl Router {
                 // Anchor half-open probe deadline to when the lease was actually
                 // claimed so slow SQLite writes / SlotSwitch logging cannot push
                 // pre-output waiting past `PROBE_LEASE_SECS`.
-                let lease_cap = Duration::from_secs(
-                    breaker::PROBE_LEASE_SECS.saturating_sub(5).max(1) as u64,
-                );
+                let lease_cap =
+                    Duration::from_secs(breaker::PROBE_LEASE_SECS.saturating_sub(5).max(1) as u64);
                 pre_output_deadline = pre_output_deadline.min(claimed_at + lease_cap);
             }
-            let initial_deadline =
-                (started_at + self.first_event_timeout).min(pre_output_deadline);
+            let initial_deadline = (started_at + self.first_event_timeout).min(pre_output_deadline);
             let first = async {
                 let start_wait =
                     initial_deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -569,10 +629,7 @@ impl Router {
                     let remaining_total = pre_output_deadline.saturating_duration_since(now_inst);
                     if remaining_total.is_zero() {
                         return Err(ProviderError::transient(
-                            format!(
-                                "no visible output within {}s",
-                                pre_output_budget.as_secs()
-                            ),
+                            format!("no visible output within {}s", pre_output_budget.as_secs()),
                             None,
                         ));
                     }
@@ -583,10 +640,7 @@ impl Router {
                         .await
                         .map_err(|_| {
                             ProviderError::transient(
-                                format!(
-                                    "no event within {}s",
-                                    self.first_event_timeout.as_secs()
-                                ),
+                                format!("no event within {}s", self.first_event_timeout.as_secs()),
                                 None,
                             )
                         })?;

@@ -17,6 +17,7 @@
   <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#connect-whatsapp">WhatsApp</a> ·
+  <a href="docs/ACCOUNTS.md">Accounts</a> ·
   <a href="docs/INSTALL.md">Guides</a> ·
   <a href="#português">Português</a>
 </p>
@@ -31,9 +32,11 @@ theONEBOT is a small desktop app with a local Rust daemon behind it. It launches
 
 ## Core promises
 
-- **Use the subscriptions you already pay for.** Runs directly on your logged-in `claude`, `codex`, `agy` and `grok` CLIs with `$0` default API spend. Optional HTTP API keys and local endpoints stay off until you add them.
-- **Keep one fast workspace across all four CLIs.** Lists sessions started in the dashboard and in your terminal, keeps a warm Claude Code process per chat so follow-ups skip cold start, and streams live output, diffs and PTY logs in one place.
-- **Pause before risky moves.** Separates tool calls into three policy tiers, runs code tasks inside isolated git worktrees reviewed by a second model family, redacts common secret formats (DLP), and holds pushes, main merges, external commands and sends in the Approvals tray until you approve.
+- **Use the subscriptions you already pay for.** Runs directly on your logged-in `claude`, `codex`, `agy` and `grok` CLIs with `$0` default API spend. Optional HTTP API keys stay in the OS Keychain and local Ollama/LM Studio models stay off until you add them.
+- **Set up accounts and team seats with clicks.** Open **Get started -> Connected accounts** to add CLI subscriptions, isolated work or QA seats (`.claude-*`), browser OAuth logins, workspace/memory sync, Keychain API keys, or local models without opening a terminal ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)).
+- **Orchestrate Swarms with Mission Control & Live Operations.** Split larger features across parallel worker nodes in isolated `git worktree` checkouts (including `.worktreeinclude` env and asset copies), follow live progress in the **Live operations** sidebar, inspect per-worker diffs, and approve merges from one view.
+- **Keep one responsive workspace across all four CLIs.** Lists terminal and dashboard sessions side by side, runs a warm Claude Code process per chat to skip cold starts, streams replies over throttled `60ms` SSE frames, and lets WhatsApp users trigger intent-matched roles without bypassing `/pin` locks.
+- **Pause before risky moves.** Separates tool calls into three policy tiers, executes code tasks inside isolated git worktrees reviewed by a second model family, redacts common secret formats (DLP), and holds pushes, main merges, external commands and sends in the Approvals tray until you approve.
 - **Stay local with zero telemetry.** Stores chats, FTS5 memory, approvals and quota cooldowns in SQLite on your machine, binds to loopback (`127.0.0.1`) by default, and sends zero analytics, crash reports or update checks.
 
 ## Install
@@ -72,9 +75,9 @@ Each release includes `SHA256SUMS.txt`. Full install paths, data directories and
 
 ### 3. Open and send your first message
 
-1. Launch **theONEBOT**. The desktop app starts `nexus-daemon` automatically, signs the window in, and stops the daemon when you quit.
-2. Open **Get started** to verify which CLIs are detected and signed in. If you just installed a CLI in a terminal, close and reopen the app and click **Check again**.
-3. Open a chat and send a message, or add a repository under **Projects**.
+1. Launch **theONEBOT**. The desktop app starts `nexus-daemon`, signs the window in, and stops the daemon when you quit.
+2. Open **Get started -> Connected accounts** to verify CLIs, add isolated seats (`~/.claude-*`), sign in through browser OAuth, save API keys to the OS Keychain, or scan localhost for Ollama / LM Studio ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)).
+3. Launch a multi-agent **Swarm** from the sidebar, open a chat, or add a repository under **Projects**.
 
 ## How it works
 
@@ -145,12 +148,14 @@ Full environment variables, Whisper setup and troubleshooting are in [docs/WHATS
 
 ## What it does
 
-- **Unified session list across 4 CLIs:** Lists sessions created in theONEBOT and in your terminal, with direct resume from the dashboard.
-- **Warm Claude Code pool:** Keeps a live `claude` process per session so follow-up messages skip startup and context reload.
-- **Quota-aware failover:** Tracks slot health and reset cooldowns in SQLite, switches across healthy subscriptions on failure, and auto-resumes `SUSPENDED_QUOTA` tasks once quota resets.
-- **Isolated code tasks (`git worktree`):** Runs repo tasks in dedicated worktrees, runs configured test/lint checks, triggers cross-family review, and shows diffs before merging.
+- **Unified session list across 4 CLIs and multiple profiles:** Lists sessions created in theONEBOT and in your terminal, filters Claude sessions per profile seat when more than one is configured, and resumes directly in the dashboard.
+- **Swarms Mission Control & Live Operations Isle:** Decomposes multi-step tasks across parallel agent nodes with DAG visualization, `.worktreeinclude` file copying into isolated git worktrees, live step streaming, and explicit merge approvals.
+- **Click-only account setup & hot-reload routing:** Adds CLI subscriptions, isolated `.claude-*` seats with workspace/memory sync, OS Keychain API keys, and Ollama/LM Studio endpoints from **Get started -> Connected accounts** ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)).
+- **Warm Claude Code pool & fast streaming:** Keeps a live `claude` process per session to skip startup overhead and pushes `60ms` throttled live frames over reactive SSE channels.
+- **Quota-aware failover & smart WhatsApp routing:** Tracks slot health and reset cooldowns in SQLite, switches across healthy subscriptions on failure, auto-resumes `SUSPENDED_QUOTA` tasks once quota resets, and routes WhatsApp text or voice intents to matching model roles (`wa_router`) while honoring `/pin` overrides.
+- **Isolated code tasks (`git worktree`):** Runs repo tasks in dedicated worktrees, executes configured or detected test/lint checks, triggers cross-family review, and shows diffs before merging.
 - **3-tier policy engine, Approvals tray & DLP:** Gates destructive or external actions in Tier 2, supports scoped/timed `/auto` rules, and masks secrets before router and WhatsApp delivery.
-- **3-layer memory & vault search:** Combines curated notes, automatic episodic compaction (every 16 messages), and sub-5ms SQLite FTS5 search over an optional markdown/Obsidian folder (`config/memory.local.toml`).
+- **3-layer memory & vault search:** Combines curated notes, episodic compaction (every 16 messages), and sub-5ms SQLite FTS5 search over an optional markdown/Obsidian folder (`config/memory.local.toml`).
 - **Automation built in:** Schedules 0-token shell scripts and agent cron jobs, runs continuous goals and command triggers, exposes stdio MCP servers (`config/mcp.local.toml`), and includes an embedded PTY terminal.
 - **Phone access:** Connects over encrypted Tailscale Serve with single-use QR pairing (90-day device tokens) or optional home Wi-Fi LAN mode ([docs/REMOTE.md](docs/REMOTE.md)).
 - **Optional briefings & Ideas:** Generates morning, midday and evening briefings when you wire your own JSON `NEXUS_HARVESTER_SCRIPT` ([docs/SIGNALS.md](docs/SIGNALS.md)).
@@ -220,10 +225,12 @@ cargo run -p nexus-cli -- --help   # the `nexus` admin CLI
 
 ### Configuration
 
-`nexus-daemon` listens on `http://127.0.0.1:4747` by default and prints the sign-in link only to an interactive terminal, never to a log file. Configuration loads in order from `config/*.local.toml` (git-ignored), then `config/*.toml`, then `config/*.example.toml`. Copy any example file (`accounts`, `routing`, `policies`, `projects`, `memory`, `mcp`) to `config/<name>.local.toml` to customize slots, models, vault paths or MCP servers. Run from the repository root or set `NEXUS_HOME` to a folder holding `config/`.
+`nexus-daemon` listens on `http://127.0.0.1:4747` by default and prints the sign-in link only to an interactive terminal, never to a log file. Configuration loads in order from `config/*.local.toml` (git-ignored), then `config/*.toml`, then `config/*.example.toml`. Run from the repository root or set `NEXUS_HOME` to a folder holding `config/`.
 
-- **Extra Claude profile:** Set `NEXUS_CLAUDE_PROFILE_DIR` to a `.claude-…` folder name inside your home directory (for example `.claude-work`) to start new Claude sessions on that profile while listing sessions from both.
-- **Optional API keys:** Store keys in the OS keyring (`cargo run -p nexus-cli -- keys set <name>`) and add the slot to `config/routing.local.toml`.
+- **Click-only accounts, team seats, keys & Ollama:** Configure everything in **Get started -> Connected accounts** ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)), which writes `config/accounts.local.toml` and `config/routing.local.toml` and stores API keys in the OS Keychain without restarting.
+- **Manual TOML customization:** Copy any example file (`accounts`, `routing`, `policies`, `projects`, `memory`, `mcp`) to `config/<name>.local.toml` to tune quotas, vault paths or MCP servers, or pass `NEXUS_CLAUDE_PROFILE_DIR=.claude-work` in environment config.
+- **Copy ignored files into worktrees:** Add paths to `.worktreeinclude` at a repo root so new task/swarm worktrees copy local env or asset files cleanly.
+- **Optional CLI keys:** Store keys from the UI or via `cargo run -p nexus-cli -- keys set <name>`.
 - **Phone access:** [docs/REMOTE.md](docs/REMOTE.md)
 - **WhatsApp bridge:** [docs/WHATSAPP.md](docs/WHATSAPP.md)
 - **Daily briefings & Ideas:** [docs/SIGNALS.md](docs/SIGNALS.md)
@@ -250,8 +257,10 @@ O theONEBOT roda Claude Code, Codex, Antigravity e Grok Build em um painel local
 
 ### Principais promessas
 
-- **Use as assinaturas que você já tem.** Roda direto nas suas CLIs logadas (`claude`, `codex`, `agy` e `grok`) com custo padrão de `$0` em APIs pagas. Chaves HTTP opcionais e modelos locais só entram se você configurar.
-- **Centralize sessões, diffs e execução em um único lugar.** Lista conversas criadas no painel e no terminal, mantém o processo do Claude Code aquecido por conversa para responder sem espera de boot e exibe streaming, diffs e terminal PTY lado a lado.
+- **Use as assinaturas que você já tem.** Roda direto nas suas CLIs logadas (`claude`, `codex`, `agy` e `grok`) com custo padrão de `$0` em APIs pagas. Chaves HTTP ficam no Cofre do sistema operacional e modelos locais Ollama/LM Studio só entram se você cadastrar.
+- **Cadastre contas e perfis de equipe sem terminal.** Abra **Começar -> Contas conectadas** para adicionar novas assinaturas, perfis isolados de trabalho ou QA (`.claude-*`), fazer login OAuth pelo navegador, sincronizar projetos confiados e memórias, salvar chaves no Cofre ou detectar servidores locais ([docs/ACCOUNTS.md](docs/ACCOUNTS.md#portugu%C3%AAs)).
+- **Orquestre Swarms no Mission Control e na barra de Operações.** Divida tarefas maiores em agentes paralelos em `git worktree` isolados (copiando arquivos listados em `.worktreeinclude`), acompanhe cada etapa na barra lateral **Operações ao vivo**, revise diffs por worker e aprove o merge em um só painel.
+- **Painel ágil em 4 CLIs.** Lista conversas criadas no painel e no terminal, mantém o processo do Claude Code aquecido por conversa para pular espera de boot, entrega streaming ao vivo em quadros de `60ms` e classifica mensagens ou áudios do WhatsApp sem ignorar travas de `/pin`.
 - **Trava humana antes de ações arriscadas.** Separa ações em três camadas de política, executa tarefas de código em `git worktree` isolado com revisão por outra família de modelo, mascara segredos (DLP) e segura `git push`, merge na `main`, comandos externos e envios na bandeja **Aprovações** até você liberar.
 - **Privacidade local real.** Histórico, memória FTS5, aprovações e cooldowns ficam no SQLite da sua máquina (`127.0.0.1` por padrão), sem telemetria, analytics, relatório automático de erro nem checagem de atualização.
 
@@ -289,9 +298,9 @@ Cada release inclui `SHA256SUMS.txt`. Passo a passo completo e desinstalação e
 
 #### 3. Abra e envie a primeira mensagem
 
-1. Abra o **theONEBOT**. O app sobe o `nexus-daemon` ao abrir, autentica a janela sozinho e encerra o daemon ao fechar.
-2. Entre na tela **Começar** para confirmar quais CLIs estão prontas e logadas (se acabou de instalar uma no terminal, feche e reabra o app e clique em **Verificar de novo**).
-3. Envie uma mensagem no chat ou cadastre um repositório em **Projetos**.
+1. Abra o **theONEBOT**. O app sobe o `nexus-daemon` ao abrir, autentica a janela e encerra o daemon ao fechar.
+2. Entre em **Começar -> Contas conectadas** para verificar suas CLIs, criar perfis isolados (`.claude-*`), entrar pelo navegador, salvar chaves no Cofre do SO ou detectar Ollama / LM Studio ([docs/ACCOUNTS.md](docs/ACCOUNTS.md#portugu%C3%AAs)).
+3. Crie um **Swarm** pela barra lateral, envie uma mensagem no chat ou cadastre um repositório em **Projetos**.
 
 ### Como funciona
 
@@ -332,10 +341,12 @@ Guia completo, variáveis de ambiente e solução de problemas em [docs/WHATSAPP
 
 ### O que faz
 
-- **Uma lista de sessões para 4 CLIs**, incluindo sessões iniciadas no terminal, com retomada direta no painel.
-- **Processo aquecido do Claude Code por conversa**, evitando cold start e recarga de contexto a cada resposta.
-- **Roteamento com failover e retomada automática de cotas** entre assinaturas CLI (com APIs HTTP e Ollama opcionais desligados por padrão).
-- **Tarefas de código isoladas em `git worktree`**, com testes, revisão por outra família de modelo e visualização de diffs antes do merge.
+- **Uma lista de sessões para 4 CLIs e múltiplos perfis**, incluindo filtro por perfil Claude quando há mais de uma conta ativa e retomada direta no painel.
+- **Swarms Mission Control e Operações ao vivo**, com divisão paralela de tarefas em `git worktree` isolados (`.worktreeinclude`), grafo ao vivo, barra lateral de status em tempo real e aprovação explícita de merge.
+- **Cadastro de contas sem terminal:** adicione assinaturas, perfis `.claude-*` com sincronização de projetos/memórias, chaves de API no Cofre do SO e servidores locais Ollama/LM Studio em **Começar -> Contas conectadas** com hot-reload instantâneo ([docs/ACCOUNTS.md](docs/ACCOUNTS.md#portugu%C3%AAs)).
+- **Processo aquecido do Claude Code e streaming rápido** em quadros de `60ms` sobre eventos reativos SSE, reduzindo latência entre turnos.
+- **Roteamento com failover, retomada de cotas e intenção no WhatsApp (`wa_router`),** classificando mensagens de texto e voz para o papel adequado enquanto preserva `/pin` e trava de revisão entre famílias de modelo.
+- **Tarefas de código isoladas em `git worktree`**, com detecção e execução de testes, revisão por outra família de modelo e visualização de diffs antes do merge.
 - **Bandeja de aprovações (3 camadas) + redação DLP** de chaves e segredos antes de enviar ao modelo ou ao WhatsApp.
 - **Memória em 3 camadas**, com notas curadas, compactação episódica automática (a cada 16 mensagens) e busca FTS5 em pasta markdown/Obsidian opcional (`config/memory.local.toml`).
 - **Automações locais:** terminal PTY, crons de script (0 tokens) e de agente, metas contínuas, gatilhos por comando e servidores MCP stdio (`config/mcp.local.toml`).
@@ -386,6 +397,7 @@ Abra o link exibido no terminal (`http://127.0.0.1:4747/#token=...`) para entrar
 
 ### Privacidade e guias
 
+- Contas, perfis isolados, chaves no Cofre e Ollama: [docs/ACCOUNTS.md](docs/ACCOUNTS.md#portugu%C3%AAs)
 - Instalação desktop e pacotes: [docs/INSTALL.md](docs/INSTALL.md#instalar-o-theonebot-app-desktop)
 - Acesso pelo celular (Tailscale / Wi-Fi): [docs/REMOTE.md](docs/REMOTE.md)
 - Ponte de WhatsApp (macOS / Linux): [docs/WHATSAPP.md](docs/WHATSAPP.md#whatsapp-no-theonebot)
