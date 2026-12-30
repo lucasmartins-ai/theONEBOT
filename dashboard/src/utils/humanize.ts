@@ -95,10 +95,11 @@ export function approvalParts(summary: string): { what: string; where: string | 
   return { what: m[1], where: tr('inFolder', { dir }) };
 }
 
-/** The same in one line. */
+/** The same in one line, stripping stray markdown backticks on plain summaries. */
 export function approvalLine(summary: string): string {
   const { what, where } = approvalParts(summary);
-  return where ? `${what} · ${where}` : what;
+  if (where) return `${what} · ${where}`;
+  return what.replace(/`([^`]+)`/g, '$1');
 }
 
 /** The reason, unless it only repeats that this tool always asks. */

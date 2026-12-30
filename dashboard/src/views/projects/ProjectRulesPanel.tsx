@@ -65,7 +65,7 @@ export function ProjectRulesPanel({ project }: ProjectRulesPanelProps) {
           </div>
           {info && (
             <span className="font-mono text-2xs lb-text-muted tabular-nums">
-              {info.filename} · {info.line_count} lines
+              {info.filename} · {t('rulesLineCount', { n: info.line_count })}
             </span>
           )}
         </div>

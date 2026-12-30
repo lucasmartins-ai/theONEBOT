@@ -336,7 +336,10 @@ export function Sidebar({
   const realProjects = useMemo(
     () =>
       projects.filter(
-        (p) => !p.project_id.startsWith('tsk_') && !p.repo_path.includes('/runtime/worktrees/'),
+        (p) =>
+          !p.project_id.startsWith('tsk_') &&
+          !p.repo_path.includes('/runtime/worktrees') &&
+          p.project_id !== 'worktrees',
       ),
     [projects],
   );
@@ -1395,9 +1398,11 @@ export function Sidebar({
                             </div>
 
                             {pSessions.length === 0 ? (
-                              <p className="px-2 py-1 font-mono text-2xs text-[var(--lb-text-dim)]">
-                                {tr('openProjectToLoad')}
-                              </p>
+                              activeProjectId === p.project_id ? null : (
+                                <p className="px-2 py-1 font-mono text-2xs text-[var(--lb-text-dim)]">
+                                  {tr('openProjectToLoad')}
+                                </p>
+                              )
                             ) : (
                               <>
                                 {pSessions.slice(0, 6).map((s) => {
@@ -1625,7 +1630,9 @@ export function Sidebar({
                             />
                           )}
                           <span className="truncate text-[13px] font-medium">
-                            {t.title || (isWa ? tr('whatsappContinuity') : t.thread_id)}
+                            {t.thread_kind === 'main' || t.title === 'Main chat'
+                              ? c('navMain')
+                              : t.title || (isWa ? tr('whatsappContinuity') : t.thread_id)}
                           </span>
                         </span>
                         <span className="shrink-0 font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">

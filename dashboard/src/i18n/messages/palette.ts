@@ -98,7 +98,7 @@ export const paletteMsg = defineMessages({
     goChat: 'Ir para Conversa',
     chatSub: 'Chat unificado + espelhamento WhatsApp',
     goProjects: 'Ir para Projetos & Sessões',
-    goSwarms: 'Ir para Swarms (Mission Control)',
+    goSwarms: 'Ir para Central de Swarms',
     goSwarmsSub: 'Planos multi-agente, worktrees paralelas e diffs',
     toggleOpsIsle: 'Alternar Painel de Operações e Agentes',
     toggleOpsIsleSub: 'Mostrar ou ocultar a barra lateral de operações ao vivo',

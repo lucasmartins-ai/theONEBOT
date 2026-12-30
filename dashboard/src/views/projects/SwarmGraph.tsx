@@ -343,8 +343,8 @@ function SwarmGraphCanvas({
 
   return (
     <>
-      <div className="lb-swarm-rail border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="lb-swarm-rail border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2">
+        <div className="lb-tab-rail flex flex-nowrap items-center gap-2 overflow-x-auto">
           {nodeKeys.map((key) => (
             <NarrowWorkerRailItem
               key={key}

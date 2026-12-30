@@ -74,6 +74,23 @@ function computeClientOverlaps(nodes: readonly PlannedNodeInput[]): PathOverlapW
   return out;
 }
 
+type DraftNodeRow = PlannedNodeInput & { _uid: string };
+
+let uidSeq = 1;
+function toDraftRows(nodes: readonly SwarmNode[]): DraftNodeRow[] {
+  return nodes.map((n) => ({
+    _uid: `row_${uidSeq++}`,
+    node_key: n.node_key,
+    role: n.role,
+    fellow: n.fellow,
+    title: n.title,
+    objective: n.objective,
+    owned_paths: n.owned_paths,
+    depends_on: n.depends_on,
+    preferred_source: n.preferred_source || 'auto',
+  }));
+}
+
 export function SwarmPlanEditor({
   swarmId,
   initialNodes,
@@ -82,33 +99,11 @@ export function SwarmPlanEditor({
   approving,
 }: SwarmPlanEditorProps) {
   const t = useT(swarmMsg);
-  const [draft, setDraft] = useState<PlannedNodeInput[]>(() =>
-    initialNodes.map((n) => ({
-      node_key: n.node_key,
-      role: n.role,
-      fellow: n.fellow,
-      title: n.title,
-      objective: n.objective,
-      owned_paths: n.owned_paths,
-      depends_on: n.depends_on,
-      preferred_source: n.preferred_source || 'auto',
-    })),
-  );
+  const [draft, setDraft] = useState<DraftNodeRow[]>(() => toDraftRows(initialNodes));
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraft(
-      initialNodes.map((n) => ({
-        node_key: n.node_key,
-        role: n.role,
-        fellow: n.fellow,
-        title: n.title,
-        objective: n.objective,
-        owned_paths: n.owned_paths,
-        depends_on: n.depends_on,
-        preferred_source: n.preferred_source || 'auto',
-      })),
-    );
+    setDraft(toDraftRows(initialNodes));
   }, [swarmId, initialNodes]);
 
   const liveOverlaps = useMemo(() => {
@@ -157,6 +152,7 @@ export function SwarmPlanEditor({
     setDraft((prev) => [
       ...prev,
       {
+        _uid: `row_${uidSeq++}`,
         node_key: key,
         role: 'coder',
         title: `Worker ${idx}`,
@@ -184,7 +180,7 @@ export function SwarmPlanEditor({
   const submit = async () => {
     setError(null);
     try {
-      await onApprove(draft);
+      await onApprove(draft.map(({ _uid: _ignored, ...rest }) => rest));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -271,7 +267,7 @@ export function SwarmPlanEditor({
             const siblings = draft.filter((_, sIdx) => sIdx !== idx);
             return (
               <article
-                key={`${node.node_key}-${idx}`}
+                key={node._uid}
                 className="neu-card space-y-3 rounded-[var(--lb-radius-card)] p-4"
               >
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">

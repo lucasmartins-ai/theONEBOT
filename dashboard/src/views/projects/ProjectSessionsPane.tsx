@@ -4,7 +4,6 @@ import {
   ArrowUp,
   FileCode2,
   GitBranch,
-  MessageSquare,
   Play,
   Plus,
   RefreshCw,
@@ -199,6 +198,7 @@ interface ProjectSessionsPaneProps {
   liveEventVersion: number;
   uiMode?: UiMode;
   listResetTick?: number;
+  surfaceMode?: 'conversations' | 'code';
   pendingDispatch?: PendingExternalDispatch | null;
   prefillDraft?: { id: number; text: string } | null;
   followUps?: FollowUpSuggestionItem[];
@@ -220,6 +220,7 @@ export function ProjectSessionsPane({
   liveEventVersion,
   uiMode = 'advanced',
   listResetTick = 0,
+  surfaceMode = 'conversations',
   pendingDispatch = null,
   prefillDraft = null,
   followUps = [],
@@ -235,7 +236,12 @@ export function ProjectSessionsPane({
   const isSimple = uiMode === 'simple';
   const activeProjectId = project.project_id;
 
-  const [subTab, setSubTab] = useState<'conversations' | 'tasks' | 'diffs'>('conversations');
+  const [codeSubTab, setCodeSubTab] = useState<'diffs' | 'tasks'>('diffs');
+  const subTab: 'conversations' | 'tasks' | 'diffs' =
+    surfaceMode === 'code' ? codeSubTab : 'conversations';
+  const setSubTab = (next: 'conversations' | 'tasks' | 'diffs') => {
+    if (next === 'tasks' || next === 'diffs') setCodeSubTab(next);
+  };
   const [sessionFilter, setSessionFilter] = useState<'all' | ExternalSource>('all');
   const [profileFilter, setProfileFilter] = useState<'all' | string>('all');
   const [draftProfile, setDraftProfile] = useState<string>('');
@@ -720,8 +726,8 @@ export function ProjectSessionsPane({
     const el = composerRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
-  }, [draftMsg]);
+    el.style.height = el.scrollHeight > 0 ? `${Math.min(el.scrollHeight, 150)}px` : '';
+  }, [draftMsg, mobileShowChat, selectedSession]);
 
   useEffect(() => {
     if (!selectedTaskId) {
@@ -1248,50 +1254,28 @@ export function ProjectSessionsPane({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
-      {!isSimple && (
+      {!isSimple && surfaceMode === 'code' && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--lb-border)] px-3 py-1.5 sm:px-5">
           <div className="neu-well inline-flex max-w-full gap-0.5 overflow-x-auto rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs [overscroll-behavior-x:contain]">
             <button
               type="button"
-              onClick={() => setSubTab('conversations')}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-1 transition sm:px-2.5 ${
-                subTab === 'conversations' ? 'neu-active lb-text-accent' : 'lb-text-muted'
+              onClick={() => setSubTab('diffs')}
+              className={`shrink-0 rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
+                subTab === 'diffs' ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
               }`}
             >
-              <MessageSquare className="h-3 w-3" />
-              {t('tabConversations')}
+              {t('tabDiffs')}{projectWorktrees.length > 0 ? ` · ${projectWorktrees.length}` : ''}
             </button>
             <button
               type="button"
               onClick={() => setSubTab('tasks')}
-              className={`shrink-0 rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-1 transition sm:px-2.5 ${
-                subTab === 'tasks' ? 'neu-active lb-text-accent' : 'lb-text-muted'
+              className={`shrink-0 rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
+                subTab === 'tasks' ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
               }`}
             >
-              Worktrees
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('diffs')}
-              className={`shrink-0 rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-1 transition sm:px-2.5 ${
-                subTab === 'diffs' ? 'neu-active lb-text-accent' : 'lb-text-muted'
-              }`}
-            >
-              Diffs{projectWorktrees.length > 0 ? ` · ${projectWorktrees.length}` : ''}
+              {t('tabWorktrees')}
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              openNew();
-              setSubTab('conversations');
-              setMobileShowChat(true);
-            }}
-            className="neu-btn inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-xs font-medium lb-text-accent"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t('newShort')}</span>
-          </button>
         </div>
       )}
 
@@ -1302,94 +1286,111 @@ export function ProjectSessionsPane({
               mobileShowChat ? 'hidden lg:flex' : 'flex'
             }`}
           >
-            <div className="space-y-2 border-b border-[var(--lb-border)] p-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {!isSimple && (
-                  <select
-                    value={sessionFilter}
-                    onChange={(e) => setSessionFilter(e.target.value as typeof sessionFilter)}
-                    aria-label={t('filterByEngine')}
-                    className="neu-well min-w-0 flex-1 rounded-lg px-2 py-1.5 text-xs lb-text-muted focus:outline-none"
-                  >
-                    {(
-                      [
-                        ['all', t('all')],
-                        ['claude-code', 'Claude'],
-                        ['antigravity', 'Antigravity'],
-                        ['codex-cli', 'Codex'],
-                        ['grok-build', 'Grok'],
-                      ] as const
-                    )
-                      .map(([key, label]) => {
-                        const n =
-                          key === 'all'
-                            ? projectSessions.length
-                            : projectSessions.filter((x) => x.source === key).length;
-                        return [key, label, n] as const;
-                      })
-                      .filter(([key, , n]) => key === 'all' || n > 0 || sessionFilter === key)
-                      .map(([key, label, n]) => (
-                        <option key={key} value={key}>
-                          {label} · {n}
-                        </option>
-                      ))}
-                  </select>
-                )}
-                {!isSimple && claudeProfiles.length > 1 && (
-                  <select
-                    value={profileFilter}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setProfileFilter(next);
-                      if (next !== 'all') {
-                        setSessionFilter('claude-code');
-                        setDraftProfile(next);
-                      }
+            {projectSessions.length > 0 && (
+              <div className="space-y-2 border-b border-[var(--lb-border)] p-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!isSimple && (
+                    <select
+                      value={sessionFilter}
+                      onChange={(e) => setSessionFilter(e.target.value as typeof sessionFilter)}
+                      aria-label={t('filterByEngine')}
+                      className="neu-well min-w-0 flex-1 rounded-lg px-2 py-1.5 text-xs lb-text-muted focus:outline-none"
+                    >
+                      {(
+                        [
+                          ['all', t('all')],
+                          ['claude-code', 'Claude'],
+                          ['antigravity', 'Antigravity'],
+                          ['codex-cli', 'Codex'],
+                          ['grok-build', 'Grok'],
+                        ] as const
+                      )
+                        .map(([key, label]) => {
+                          const n =
+                            key === 'all'
+                              ? projectSessions.length
+                              : projectSessions.filter((x) => x.source === key).length;
+                          return [key, label, n] as const;
+                        })
+                        .filter(([key, , n]) => key === 'all' || n > 0 || sessionFilter === key)
+                        .map(([key, label, n]) => (
+                          <option key={key} value={key}>
+                            {label} · {n}
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                  {!isSimple && claudeProfiles.length > 1 && (
+                    <select
+                      value={profileFilter}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setProfileFilter(next);
+                        if (next !== 'all') {
+                          setSessionFilter('claude-code');
+                          setDraftProfile(next);
+                        }
+                      }}
+                      aria-label={t('filterByAccount')}
+                      className="neu-well min-w-0 flex-1 rounded-lg px-2 py-1.5 font-mono text-2xs lb-text-muted focus:outline-none"
+                    >
+                      <option value="all">{t('allAccounts')}</option>
+                      {claudeProfiles.map((prof) => {
+                        const cnt = projectSessions.filter(
+                          (x) => x.source === 'claude-code' && x.profile === prof.id,
+                        ).length;
+                        return (
+                          <option key={prof.id} value={prof.id}>
+                            {prof.id.toUpperCase()} · {cnt}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openNew();
+                      setMobileShowChat(true);
                     }}
-                    aria-label={t('filterByAccount')}
-                    className="neu-well min-w-0 flex-1 rounded-lg px-2 py-1.5 font-mono text-2xs uppercase lb-text-muted focus:outline-none"
+                    title={t('newConversation')}
+                    aria-label={t('newConversation')}
+                    className={`neu-btn-gold inline-flex shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 text-xs font-semibold ${
+                      isSimple ? 'h-10' : 'h-8'
+                    }`}
                   >
-                    <option value="all">{t('allAccounts')}</option>
-                    {claudeProfiles.map((prof) => {
-                      const cnt = projectSessions.filter(
-                        (x) => x.source === 'claude-code' && x.profile === prof.id,
-                      ).length;
-                      return (
-                        <option key={prof.id} value={prof.id}>
-                          {prof.id.toUpperCase()} · {cnt}
-                        </option>
-                      );
-                    })}
-                  </select>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void loadProjectSessions(project.project_id)}
-                  title={t('reloadSessions')}
-                  aria-label={t('reloadConversations')}
-                  className={`neu-btn flex shrink-0 items-center justify-center rounded-lg lb-text-muted ${
-                    isSimple ? 'h-10 w-10' : 'h-8 w-8'
-                  }`}
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
-                </button>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{t('newShort')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadProjectSessions(project.project_id)}
+                    title={t('reloadSessions')}
+                    aria-label={t('reloadConversations')}
+                    className={`neu-btn flex shrink-0 items-center justify-center rounded-lg lb-text-muted ${
+                      isSimple ? 'h-10 w-10' : 'h-8 w-8'
+                    }`}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+                <div className="relative w-full">
+                  <Search
+                    className={`pointer-events-none absolute left-2.5 h-3.5 w-3.5 lb-text-dim ${
+                      isSimple ? 'top-3' : 'top-2'
+                    }`}
+                  />
+                  <input
+                    value={sessionSearch}
+                    onChange={(e) => setSessionSearch(e.target.value)}
+                    placeholder={t('searchConversations')}
+                    className={`neu-well w-full rounded-lg pr-2.5 pl-8 focus:border-[color:var(--lb-accent)]/40 focus:outline-none ${
+                      isSimple ? 'min-h-[40px] py-2 text-[16px] sm:text-xs' : 'py-1.5 text-xs'
+                    }`}
+                  />
+                </div>
               </div>
-              <div className="relative w-full">
-                <Search
-                  className={`pointer-events-none absolute left-2.5 h-3.5 w-3.5 lb-text-dim ${
-                    isSimple ? 'top-3' : 'top-2'
-                  }`}
-                />
-                <input
-                  value={sessionSearch}
-                  onChange={(e) => setSessionSearch(e.target.value)}
-                  placeholder={t('searchConversations')}
-                  className={`neu-well w-full rounded-lg pr-2.5 pl-8 focus:border-[color:var(--lb-accent)]/40 focus:outline-none ${
-                    isSimple ? 'min-h-[40px] py-2 text-[16px] sm:text-xs' : 'py-1.5 text-xs'
-                  }`}
-                />
-              </div>
-            </div>
+            )}
 
             <div className="lb-scroll-y flex-1 space-y-1.5 p-2.5">
               {loadingSessions && projectSessions.length === 0 ? (
@@ -1400,14 +1401,16 @@ export function ProjectSessionsPane({
                 </div>
               ) : filteredProjectSessions.length === 0 ? (
                 <div className="neu-well rounded-xl p-5 text-center">
-                  <p className="text-xs lb-text-muted">{t('noConversationsFilter')}</p>
+                  <p className="text-xs lb-text-muted">
+                    {projectSessions.length === 0 ? t('noConversationsYet') : t('noConversationsFilter')}
+                  </p>
                   <button
                     type="button"
                     onClick={() => {
                       openNew();
                       setMobileShowChat(true);
                     }}
-                    className="neu-btn-gold mt-3 inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                    className="neu-btn-gold mt-3 inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1 rounded-[var(--lb-radius-btn)] px-3.5 py-1.5 text-xs font-semibold"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     {t('startNewConversation')}
@@ -1585,20 +1588,36 @@ export function ProjectSessionsPane({
                               className="neu-card flex flex-col justify-between gap-1.5 rounded-xl border border-[color:var(--lb-accent)]/25 p-3 text-left transition hover:border-[color:var(--lb-accent)]/55"
                             >
                               <span className="line-clamp-1 text-xs font-semibold lb-text">
-                                {fu.title}
+                                {fu.title.replace(/`/g, '')}
                               </span>
                               <span className="line-clamp-2 text-2xs lb-text-muted">
-                                {fu.reason}
+                                {fu.reason.replace(/`/g, '')}
                               </span>
                               <span className="flex flex-wrap gap-1">
-                                {fu.evidence.slice(0, 2).map((ev) => (
-                                  <span
-                                    key={ev}
-                                    className="rounded bg-[var(--lb-surface-hi)] px-1.5 py-0.5 font-mono text-[10px] lb-text-dim"
-                                  >
-                                    {ev}
-                                  </span>
-                                ))}
+                                {fu.evidence.slice(0, 2).map((ev) => {
+                                  let label = ev;
+                                  if (ev === 'done:48h') label = t('evidenceDone48h');
+                                  else if (ev === 'git:pending') label = t('evidenceGitPending');
+                                  else if (ev.startsWith('git:')) label = t('evidenceBranch', { branch: ev.slice(4) });
+                                  else if (ev.startsWith('changed:')) {
+                                    const n = Number(ev.slice(8)) || 0;
+                                    label = t('evidenceChanged', { n });
+                                  } else if (ev.startsWith('ahead:')) {
+                                    const n = Number(ev.slice(6)) || 0;
+                                    label = t('evidenceAhead', { n });
+                                  } else if (ev.startsWith('merge:')) label = t('evidenceMerge', { key: ev.slice(6) });
+                                  else if (ev.startsWith('swarm:')) label = 'swarm';
+                                  else if (ev.startsWith('file:')) label = ev.slice(5);
+                                  else if (ev.startsWith('signal:')) label = ev.slice(7);
+                                  return (
+                                    <span
+                                      key={ev}
+                                      className="rounded bg-[var(--lb-surface-hi)] px-1.5 py-0.5 font-mono text-[10px] lb-text-dim"
+                                    >
+                                      {label}
+                                    </span>
+                                  );
+                                })}
                               </span>
                             </button>
                           ))}
@@ -1606,7 +1625,7 @@ export function ProjectSessionsPane({
                       </div>
                     )}
 
-                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="mt-3 grid grid-cols-1 gap-2 pb-8 sm:grid-cols-2">
                       {(isSimple
                         ? [t('promptSimple1'), t('promptSimple2')]
                         : [t('promptDev1'), t('promptDev2')]
@@ -1789,7 +1808,7 @@ export function ProjectSessionsPane({
                                 : t('replyHere', { project: friendlyProjectName })
                               : t('writeWhat', { project: friendlyProjectName })
                         }
-                        className="max-h-36 w-full resize-none bg-transparent px-2.5 py-1.5 text-[16px] leading-relaxed focus:outline-none sm:text-sm"
+                        className="max-h-36 min-h-[40px] w-full resize-none bg-transparent px-2.5 py-1.5 text-[16px] leading-relaxed focus:outline-none sm:text-sm"
                       />
                     </div>
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1.5 pt-1">

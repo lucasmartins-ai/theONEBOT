@@ -51,7 +51,14 @@ pub fn build_http_router(state: DaemonState) -> Router {
         .route("/api/v1/tasks/{id}/events", get(task_events))
         .route("/api/v1/tasks/{id}/diff", get(task_diff))
         .route("/api/v1/tasks/{id}/cancel", post(cancel_task))
-        .route("/api/v1/projects", get(list_projects))
+        .route(
+            "/api/v1/projects",
+            get(list_projects).post(crate::projects_api::http_create_project),
+        )
+        .route(
+            "/api/v1/projects/{id}",
+            delete(crate::projects_api::http_delete_custom_project),
+        )
         .route(
             "/api/v1/projects/radar",
             get(crate::project_radar::http_project_radar),
@@ -70,6 +77,15 @@ pub fn build_http_router(state: DaemonState) -> Router {
             get(crate::rules_api::get_project_rules).post(crate::rules_api::append_project_rule),
         )
         .route("/api/v1/swarms", get(crate::swarm_api::list_all_swarms))
+        .route(
+            "/api/v1/swarms/dispatch",
+            post(crate::swarm_api::dispatch_swarm),
+        )
+        .route(
+            "/api/v1/swarms/hierarchy-preset",
+            get(crate::swarm_api::get_hierarchy_preset)
+                .put(crate::swarm_api::save_hierarchy_preset),
+        )
         .route(
             "/api/v1/projects/{id}/swarms",
             get(crate::swarm_api::list_project_swarms).post(crate::swarm_api::create_project_swarm),
@@ -1060,7 +1076,7 @@ async fn list_projects(State(st): State<DaemonState>) -> Result<Json<Value>, (St
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let index = st.workspace_index().await;
     Ok(Json(json!({
         "projects": index.projects,
         "active_worktrees": worktrees,
@@ -1084,7 +1100,7 @@ async fn list_project_sessions(
     Path(id): Path<String>,
     Query(q): Query<ProjectSessionsQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let index = st.workspace_index().await;
     let Some(proj) = index.find_project(&id) else {
         return Err((StatusCode::NOT_FOUND, format!("project `{id}` not found")));
     };
@@ -2472,7 +2488,7 @@ async fn list_external_sessions(
     Query(q): Query<ExternalSessionsQuery>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let limit = q.limit.clamp(1, 500);
-    let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let index = st.workspace_index().await;
     let profile_filter = q
         .profile
         .as_deref()
@@ -2518,7 +2534,7 @@ async fn external_session_messages(
     State(st): State<DaemonState>,
     Path((source, session_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let index = st.workspace_index().await;
     let transcript =
         crate::sessions::read_external_transcript(&index, &st.dlp, &source, &session_id)
             .await

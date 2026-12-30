@@ -71,6 +71,7 @@ export function SwarmCommandCenter({
 
   const [approving, setApproving] = useState(false);
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [steerDraft, setSteerDraft] = useState('');
   const steerInputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -166,9 +167,14 @@ export function SwarmCommandCenter({
 
   const handleCleanupWorktrees = async () => {
     setCleanupNotice(null);
-    const res = await swarmApi.cleanupWorktrees(swarm.swarm_id);
-    setCleanupNotice(t('swarmCleanupDone', { n: res.cleaned_task_ids.length }));
-    void swarmStore.loadSwarm(swarm.swarm_id).catch(() => {});
+    setActionError(null);
+    try {
+      const res = await swarmApi.cleanupWorktrees(swarm.swarm_id);
+      setCleanupNotice(t('swarmCleanupDone', { n: res.cleaned_task_ids.length }));
+      void swarmStore.loadSwarm(swarm.swarm_id).catch(() => {});
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const canPause = swarm.status === 'RUNNING';
@@ -277,8 +283,8 @@ export function SwarmCommandCenter({
         </div>
       </div>
 
-      {error && (
-        <div className="lb-badge-err border-b px-4 py-2 text-xs">{error}</div>
+      {(error || actionError) && (
+        <div className="lb-badge-err border-b px-4 py-2 text-xs">{actionError || error}</div>
       )}
       {cleanupNotice && (
         <div className="lb-badge-ok border-b px-4 py-1.5 font-mono text-2xs">{cleanupNotice}</div>

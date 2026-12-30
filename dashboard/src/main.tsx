@@ -2,6 +2,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
 if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
@@ -17,14 +18,18 @@ if (import.meta.env.DEV && window.location.pathname === '/__lab') {
   void import('./dev/MascotLab').then(({ MascotLab }) =>
     root.render(
       <StrictMode>
-        <MascotLab />
+        <ErrorBoundary>
+          <MascotLab />
+        </ErrorBoundary>
       </StrictMode>,
     ),
   );
 } else {
   root.render(
     <StrictMode>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </StrictMode>,
   );
 }

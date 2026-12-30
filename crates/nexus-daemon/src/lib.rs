@@ -17,6 +17,7 @@ pub mod onboarding;
 pub mod preferences;
 pub mod progress;
 pub mod project_radar;
+pub mod projects_api;
 pub mod pty_hub;
 pub mod remote;
 pub mod rules_api;
@@ -6954,6 +6955,109 @@ chain = ["codex-rev", "arch-slot"]
             evs.iter()
                 .any(|e| e.event_type == nexus_protocol::EventType::SwarmStage)
         );
+
+        // 4. Hierarchy preset GET/PUT round-trip.
+        let r_preset = client
+            .get(format!("{base}/api/v1/swarms/hierarchy-preset"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_preset.status(), reqwest::StatusCode::OK);
+        let mut preset_v: Value = serde_json::from_str(&r_preset.text().await.unwrap()).unwrap();
+        assert!(!preset_v["preset"]["domain_leads"].as_array().unwrap().is_empty());
+        assert_eq!(preset_v["preset"]["suggested"], true);
+        assert_eq!(preset_v["preset"]["enabled"], false);
+        preset_v["preset"]["enabled"] = json!(true);
+        preset_v["preset"]["default_max_concurrency"] = json!(2);
+        let r_preset_put = client
+            .put(format!("{base}/api/v1/swarms/hierarchy-preset"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(preset_v["preset"].to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_preset_put.status(), reqwest::StatusCode::OK);
+
+        // 5. Folderless project creation (`POST /api/v1/projects`) + path confinement + swarm dispatch.
+        let r_bad_path = client
+            .post(format!("{base}/api/v1/projects"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(json!({ "name": "Escape Test", "repo_path": "/tmp" }).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bad_path.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let unique_name = format!("Scratch QA {}", &nexus_protocol::new_id("prj")[4..10]);
+        let r_create = client
+            .post(format!("{base}/api/v1/projects"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(json!({ "name": unique_name, "init_git": true }).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_create.status(), reqwest::StatusCode::CREATED);
+        let v_created: Value = serde_json::from_str(&r_create.text().await.unwrap()).unwrap();
+        let created_id = v_created["project"]["project_id"].as_str().unwrap().to_owned();
+        let created_path = v_created["project"]["repo_path"].as_str().unwrap().to_owned();
+        assert_eq!(v_created["project"]["managed"], true);
+        assert_eq!(v_created["project"]["is_git_repo"], true);
+
+        // Verify dispatch auto-matches the newly created project by name/id!
+        let r_dispatch = client
+            .post(format!("{base}/api/v1/swarms/dispatch"))
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "goal": format!("Run audit inside {created_id}"),
+                    "project_id": "auto",
+                    "autonomy_mode": "assisted",
+                    "max_concurrency": 2,
+                    "auto_start": false
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_dispatch.status(), reqwest::StatusCode::OK);
+        let v_disp: Value = serde_json::from_str(&r_dispatch.text().await.unwrap()).unwrap();
+        assert_eq!(v_disp["matched_project"]["project_id"], created_id);
+        assert_eq!(v_disp["created_workspace"], false);
+        assert_eq!(v_disp["swarm"]["status"], "AWAITING_PLAN");
+        let disp_swarm_id = v_disp["swarm"]["swarm_id"].as_str().unwrap().to_owned();
+
+        // Deleting a project while an active Swarm exists must be rejected (409 Conflict).
+        let r_del_blocked = client
+            .delete(format!("{base}/api/v1/projects/{created_id}"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_del_blocked.status(), reqwest::StatusCode::CONFLICT);
+
+        // Cancel the active Swarm, then deletion succeeds cleanly.
+        let r_cancel = client
+            .post(format!("{base}/api/v1/swarms/{disp_swarm_id}/cancel"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_cancel.status(), reqwest::StatusCode::OK);
+
+        let r_del = client
+            .delete(format!("{base}/api/v1/projects/{created_id}"))
+            .header("Authorization", &auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_del.status(), reqwest::StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&created_path);
 
         let _ = tx_shut.send(true);
         let _ = srv.await;
