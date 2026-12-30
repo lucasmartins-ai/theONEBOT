@@ -24,7 +24,6 @@ export const common = defineMessages({
     navLibrary: 'Library',
     navBots: 'Bots',
     brandTagline: 'One bot to rule them all',
-    brandTaglineShort: 'One bot to rule them all',
   },
   pt: {
     cancel: 'Cancelar',
@@ -42,12 +41,11 @@ export const common = defineMessages({
     language: 'Idioma',
     navMain: 'Chat principal',
     navChat: 'Chat',
-    navFeed: 'Feed',
+    navFeed: 'Novidades',
     navIdeas: 'Ideias',
     navGoals: 'Metas',
     navLibrary: 'Biblioteca',
     navBots: 'Bots',
     brandTagline: 'Um bot para a todos governar',
-    brandTaglineShort: 'Um bot para a todos governar',
   },
 });

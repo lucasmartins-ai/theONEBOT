@@ -28,18 +28,23 @@ pub async fn load_language(ledger: &Ledger) -> anyhow::Result<Option<Lang>> {
     let Some((raw, _)) = ledger.get_ui_preferences(LANGUAGE_PROFILE_KEY).await? else {
         return Ok(None);
     };
-    Ok(Some(serde_json::from_str::<LanguagePreference>(&raw)?.language))
+    Ok(Some(
+        serde_json::from_str::<LanguagePreference>(&raw)?.language,
+    ))
 }
 
 pub async fn save_language(ledger: &Ledger, language: Lang, ts: i64) -> anyhow::Result<()> {
     let raw = serde_json::to_string(&LanguagePreference { language })?;
-    ledger.upsert_ui_preferences(LANGUAGE_PROFILE_KEY, &raw, ts).await?;
+    ledger
+        .upsert_ui_preferences(LANGUAGE_PROFILE_KEY, &raw, ts)
+        .await?;
     Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SurfaceEngine {
+    Studio,
     LiquidGlass,
     Glassmorphism,
     Neumorphism,
@@ -119,20 +124,20 @@ pub struct ThemeConfig {
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
-            surface: SurfaceEngine::LiquidGlass,
+            surface: SurfaceEngine::Studio,
             overlay: OverlayEngine::None,
             color_mode: ColorMode::Dark,
-            accent_hex: "#eab34d".to_owned(),
-            blur_px: 20,
-            translucency: 0.62,
-            neu_depth: 58,
+            accent_hex: "#e6a83e".to_owned(),
+            blur_px: 0,
+            translucency: 0.95,
+            neu_depth: 40,
             retro_scanlines: 0,
-            retro_grain: 24,
-            radius_scale: RadiusScale::Rounded,
+            retro_grain: 0,
+            radius_scale: RadiusScale::Balanced,
             density: DensityMode::Balanced,
             font_family: FontChoice::System,
             font_scale: 1.0,
-            motion_profile: MotionProfile::Cinematic,
+            motion_profile: MotionProfile::Snappy,
         }
     }
 }
@@ -309,9 +314,7 @@ impl UiPreferencesPayload {
         if self.auto_optimize_threshold_chars != 0
             && !(1_500..=20_000).contains(&self.auto_optimize_threshold_chars)
         {
-            return Err(
-                "autoOptimizeThresholdChars must be 0 (off) or within 1500..=20000".into(),
-            );
+            return Err("autoOptimizeThresholdChars must be 0 (off) or within 1500..=20000".into());
         }
 
         let serialized_len = serde_json::to_vec(self)
@@ -335,6 +338,17 @@ mod tests {
     fn default_preferences_are_valid() {
         let mut p = UiPreferencesPayload::default();
         assert!(p.validate_and_normalize(1_700_000_000).is_ok());
+    }
+
+    #[test]
+    fn default_surface_is_matte_and_saved_glass_still_loads() {
+        let json = serde_json::to_string(&ThemeConfig::default()).unwrap();
+        assert!(json.contains(r#""surface":"studio""#), "{json}");
+        assert!(json.contains(r#""retroGrain":0"#), "{json}");
+
+        let saved = json.replace(r#""surface":"studio""#, r#""surface":"liquid-glass""#);
+        let cfg: ThemeConfig = serde_json::from_str(&saved).unwrap();
+        assert_eq!(cfg.surface, SurfaceEngine::LiquidGlass);
     }
 
     #[test]

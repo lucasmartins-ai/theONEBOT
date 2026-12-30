@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import {
-  Archive,
-  ArchiveRestore,
-  ArrowLeft,
-  MessageSquarePlus,
-  Sparkles,
-  Terminal,
-} from 'lucide-react';
+  ArchiveIcon,
+  ChatAddIcon,
+  ChatsIcon,
+  ComposeIcon,
+  RefreshIcon,
+  RestoreIcon,
+  TerminalIcon,
+} from '../../components/icons/OnebotIcons';
+import { QuietMenu, type QuietMenuGroup } from '../../components/QuietMenu';
+import { TopBarContent, useOperationsItem } from '../../components/TopBar';
 import type {
   ArchiveSuggestionItem,
   ClaudeProfileInfo,
@@ -26,9 +29,14 @@ import { AttentionStrip } from './AttentionStrip';
 import { ProjectComposer } from './ProjectComposer';
 import { ProjectRoutinesPanel } from './ProjectRoutinesPanel';
 import { ProjectRulesPanel } from './ProjectRulesPanel';
-import { ProjectSessionsPane, type PendingExternalDispatch } from './ProjectSessionsPane';
+import {
+  ProjectSessionsPane,
+  type ConversationHeader,
+  type PendingExternalDispatch,
+} from './ProjectSessionsPane';
 import { SwarmCommandCenter } from './SwarmCommandCenter';
 import type { InspectorTab } from './WorkerInspector';
+import { swarmNeedsYou } from './projectHelpers';
 
 export type ShellTab = 'cockpit' | 'swarms' | 'code' | 'routines' | 'rules';
 
@@ -83,6 +91,21 @@ function shortenRepoPath(raw: string): string {
   return `…/${parts.slice(-2).join('/')}`;
 }
 
+/** Below this width the list and the conversation take turns on screen. */
+const ONE_PANE = '(max-width: 1023px)';
+
+function useOnePane(): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(ONE_PANE).matches);
+  useEffect(() => {
+    const query = window.matchMedia(ONE_PANE);
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return narrow;
+}
+
 export function ProjectShell({
   project,
   tasks,
@@ -122,6 +145,10 @@ export function ProjectShell({
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('live');
   const [pendingDispatch, setPendingDispatch] = useState<PendingExternalDispatch | null>(null);
   const [prefillDraft, setPrefillDraft] = useState<{ id: number; text: string } | null>(null);
+  const [conversation, setConversation] = useState<ConversationHeader | null>(null);
+  const onePane = useOnePane();
+
+  const operationsItem = useOperationsItem();
 
   const projectSwarms = useProjectSwarms(project.project_id);
 
@@ -199,13 +226,7 @@ export function ProjectShell({
     setTab('cockpit');
   }, []);
 
-  const swarmAttentionCount = projectSwarms.filter(
-    (s) =>
-      s.status === 'AWAITING_PLAN' ||
-      s.node_counts.awaiting_merge > 0 ||
-      s.node_counts.blocked > 0 ||
-      s.node_counts.failed > 0,
-  ).length;
+  const swarmAttentionCount = projectSwarms.filter(swarmNeedsYou).length;
 
   const projectWorktreeCount = tasks.filter(
     (tk) => tk.project_id === project.project_id && Boolean(tk.worktree_path || tk.branch_name),
@@ -236,173 +257,181 @@ export function ProjectShell({
     if (nextIdx >= 0) {
       e.preventDefault();
       setTab(order[nextIdx]);
+      document.getElementById(`${baseId}-tab-${order[nextIdx]}`)?.focus();
     }
   };
 
   const friendlyProjectName = project.name || project.project_id;
-  const friendlyProjectSubtitle = project.managed
-    ? tp('managedWorkspaceLabel')
-    : isSimple
-      ? tp('syncedConversations')
-      : shortenRepoPath(project.repo_path);
-
   const showComposer =
     !isSimple && tab === 'swarms' && (projectSwarms.length === 0 || swarmComposerOpen);
+  // On a phone an open conversation owns the screen: its title in the bar, no tabs under it.
+  const focused = onePane && conversation?.coversList === true;
+
+  // What is open inside the project, after its name in the bar.
+  const openTitle =
+    tab === 'swarms'
+      ? projectSwarms.find((s) => s.swarm_id === selectedSwarmId)?.title
+      : onePane
+        ? undefined
+        : conversation?.title;
+
+  const menuGroups: QuietMenuGroup[] = [
+    {
+      items: [
+        ...(conversation?.onNew
+          ? [{ key: 'new', label: tp('newConversation'), icon: ComposeIcon, run: conversation.onNew }]
+          : []),
+        ...(conversation?.onRefresh
+          ? [
+              {
+                key: 'refresh',
+                label: tp('refreshHistory'),
+                icon: RefreshIcon,
+                run: conversation.onRefresh,
+              },
+            ]
+          : []),
+        ...(isSimple
+          ? []
+          : [
+              {
+                key: 'terminal',
+                label: tp('projectTerminal'),
+                icon: TerminalIcon,
+                run: () => onOpenProjectTerminal(project),
+              },
+              {
+                key: 'thread',
+                label: tp('openThread'),
+                icon: ChatAddIcon,
+                run: () => onStartProjectChat(project),
+              },
+            ]),
+      ],
+    },
+    {
+      items:
+        onToggleProjectArchive
+          ? [
+              {
+                key: 'archive',
+                label: isArchived ? tp('restoreProject') : tp('archiveProject'),
+                icon: isArchived ? RestoreIcon : ArchiveIcon,
+                run: () =>
+                  void onToggleProjectArchive(
+                    project.project_id,
+                    !isArchived,
+                    archiveSuggestion?.reason_code ?? 'manual',
+                  ),
+              },
+            ]
+          : [],
+    },
+    // The Swarm tab has its own menu, but the project's is the one always in the bar.
+    { items: operationsItem },
+  ].filter((group) => group.items.length > 0);
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
-      <header className="lb-header-surface w-full shrink-0 border-b px-3 pt-2 pb-0 sm:px-5 sm:pt-2.5">
-        <div className="flex w-full min-w-0 items-center justify-between gap-2 pb-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSession(null);
-                onSelectProject(null);
-              }}
-              aria-label={tp('backToAll')}
-              className="neu-btn inline-flex h-8 shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 text-xs lb-text-muted hover:lb-text"
+      <TopBarContent
+        onBack={() => {
+          if (focused) {
+            conversation?.onBackToList();
+            return;
+          }
+          onSelectSession(null);
+          onSelectProject(null);
+        }}
+        backLabel={focused ? tp('backToList') : tp('backToAll')}
+        actions={
+          menuGroups.length > 0 && (
+            <QuietMenu label={tp('projectMenu')} groups={menuGroups} testId="project-menu" />
+          )
+        }
+      >
+        {focused ? (
+          <h1 className="min-w-0 truncate text-sm font-medium lb-text">{conversation?.title}</h1>
+        ) : (
+          <div className="flex min-w-0 items-baseline gap-2">
+            <h1
+              className={`min-w-0 truncate text-sm font-medium lb-text ${openTitle ? 'max-w-[50%] shrink-0' : 'shrink-0 max-lg:shrink'}`}
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{tp('breadcrumbProjects')}</span>
-            </button>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {project.managed && (
-                  <Sparkles className="h-3.5 w-3.5 shrink-0 lb-text-accent" aria-hidden="true" />
-                )}
-                <h1 className="truncate text-sm font-bold tracking-tight lb-text sm:text-base">
-                  {friendlyProjectName}
-                </h1>
-                {!isSimple && project.is_git_repo && !project.managed && (
-                  <span className="hidden shrink-0 font-mono text-2xs lb-text-dim sm:inline">git</span>
-                )}
-              </div>
-              <p className="truncate font-mono text-2xs lb-text-dim">
-                {friendlyProjectSubtitle}
-              </p>
-            </div>
+              {friendlyProjectName}
+            </h1>
+            {openTitle ? (
+              <>
+                <span aria-hidden="true" className="lb-text-dim">
+                  /
+                </span>
+                <span className="min-w-0 truncate text-sm lb-text-muted">{openTitle}</span>
+              </>
+            ) : (
+              !isSimple &&
+              !project.managed && (
+                <span className="lb-code hidden min-w-0 truncate lb-text-dim lg:inline" title={project.repo_path}>
+                  {shortenRepoPath(project.repo_path)}
+                </span>
+              )
+            )}
           </div>
+        )}
+      </TopBarContent>
 
-          {!isSimple && (
-            <div className="flex shrink-0 items-center gap-1.5">
-              {tab === 'swarms' && (
-                <div
-                  className="neu-well hidden rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs sm:inline-flex"
-                  title={autonomyMode === 'assisted' ? ts('modeHintAssisted') : ts('modeHintAuto')}
-                >
-                  <button
-                    type="button"
-                    aria-pressed={autonomyMode === 'assisted'}
-                    onClick={() => setAutonomy('assisted')}
-                    className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-0.5 transition ${
-                      autonomyMode === 'assisted'
-                        ? 'neu-active lb-text-accent font-semibold'
-                        : 'lb-text-muted'
-                    }`}
-                  >
-                    {ts('modeAssisted')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={autonomyMode === 'auto'}
-                    onClick={() => setAutonomy('auto')}
-                    className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-0.5 transition ${
-                      autonomyMode === 'auto'
-                        ? 'neu-active lb-text-accent font-semibold'
-                        : 'lb-text-muted'
-                    }`}
-                  >
-                    {ts('modeAuto')}
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onOpenProjectTerminal(project)}
-                title={tp('openTerminalTitle')}
-                aria-label={tp('projectTerminal')}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)] hover:lb-text"
-              >
-                <Terminal className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onStartProjectChat(project)}
-                title={tp('openThread')}
-                aria-label={tp('openThread')}
-                className="hidden h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)] lg:inline-flex"
-              >
-                <MessageSquarePlus className="h-4 w-4" />
-              </button>
-              {onToggleProjectArchive && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onToggleProjectArchive(
-                      project.project_id,
-                      !isArchived,
-                      archiveSuggestion?.reason_code ?? 'manual',
-                    )
-                  }
-                  title={isArchived ? tp('restoreProject') : tp('archiveProject')}
-                  aria-label={isArchived ? tp('restoreProject') : tp('archiveProject')}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)] hover:lb-text-accent"
-                >
-                  {isArchived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Single unified tab rail — eliminates nested double tab bars */}
-        <div
-          role="tablist"
-          aria-label={friendlyProjectName}
-          onKeyDown={handleTabKeyDown}
-          className="lb-tab-rail flex items-center gap-3.5 overflow-x-auto border-t border-[var(--lb-border)] pr-4 sm:gap-5 sm:pr-0"
-        >
-          {visibleTabs.map(([key, label, badge]) => (
-            <button
-              key={key}
-              id={`${baseId}-tab-${key}`}
-              type="button"
-              role="tab"
-              aria-selected={tab === key}
-              onClick={() => setTab(key)}
-              className="lb-tab-underline shrink-0 whitespace-nowrap"
-            >
-              <span>{label}</span>
-              {badge > 0 && (
-                <span className="font-mono text-2xs lb-text-accent tabular-nums">({badge})</span>
-              )}
-            </button>
-          ))}
-        </div>
-      </header>
-
+      <div
+        className={`shrink-0 items-center gap-3 border-b border-[var(--lb-border)] pr-3 ${focused ? 'hidden' : 'flex'}`}
+      >
+      <div
+        role="tablist"
+        aria-label={friendlyProjectName}
+        onKeyDown={handleTabKeyDown}
+        className="lb-tab-rail flex min-w-0 flex-1 items-center gap-5 overflow-x-auto px-4 sm:px-5"
+      >
+        {visibleTabs.map(([key, label, badge]) => (
+          <button
+            key={key}
+            id={`${baseId}-tab-${key}`}
+            type="button"
+            role="tab"
+            data-testid={`project-tab-${key}`}
+            aria-selected={tab === key}
+            tabIndex={tab === key ? 0 : -1}
+            onClick={() => setTab(key)}
+            className="lb-tab-underline shrink-0 whitespace-nowrap"
+          >
+            {label}
+            {badge > 0 && <span className="text-2xs lb-text-dim tabular-nums">{badge}</span>}
+            {key === 'swarms' && swarmAttentionCount > 0 && (
+              <span aria-hidden="true" className="lb-dot !h-1.5 !w-1.5 sm:!hidden" data-tone="ask" />
+            )}
+          </button>
+        ))}
+      </div>
       <AttentionStrip projectId={project.project_id} onFocusItem={handleFocusAttention} />
+      {conversation?.onToggleList && (
+        <button
+          type="button"
+          onClick={conversation.onToggleList}
+          aria-pressed={conversation.listOpen}
+          aria-label={conversation.listOpen ? tp('hideList') : tp('showList')}
+          title={conversation.listOpen ? tp('hideList') : tp('showList')}
+          data-testid="project-list-toggle"
+          className="lb-icon-btn max-lg:!hidden"
+        >
+          <ChatsIcon size={18} />
+        </button>
+      )}
+      </div>
 
-      {archiveSuggestion && onToggleProjectArchive && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[color:var(--lb-accent)]/25 bg-[color:var(--lb-accent)]/8 px-3 py-1.5 text-xs sm:px-5">
-          <div className="flex min-w-0 items-center gap-2">
-            <Archive className="h-3.5 w-3.5 shrink-0 lb-text-accent" />
-            <span className="truncate font-medium lb-text">{tp('archivePromptShell')}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+      {!focused && archiveSuggestion && onToggleProjectArchive && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--lb-border)] px-4 py-1.5 sm:px-5">
+          <p className="min-w-0 flex-1 basis-56 text-xs lb-text-muted">{tp('archivePromptShell')}</p>
+          <div className="flex shrink-0 items-center">
             <button
               type="button"
               onClick={() =>
-                void onToggleProjectArchive(
-                  project.project_id,
-                  true,
-                  archiveSuggestion.reason_code,
-                )
+                void onToggleProjectArchive(project.project_id, true, archiveSuggestion.reason_code)
               }
-              className="neu-btn rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold text-emerald-300"
+              className="lb-quiet-btn lb-text"
             >
               {tp('archiveNow')}
             </button>
@@ -410,7 +439,7 @@ export function ProjectShell({
               <button
                 type="button"
                 onClick={() => void onDismissArchiveSuggestion(project.project_id)}
-                className="rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text-muted hover:bg-[var(--lb-surface-hi)]"
+                className="lb-quiet-btn"
               >
                 {tp('keepActive')}
               </button>
@@ -423,6 +452,7 @@ export function ProjectShell({
         <ProjectComposer
           project={project}
           autonomyMode={autonomyMode}
+          onChangeAutonomy={setAutonomy}
           defaultSource={draftSource}
           defaultMode="swarm"
           onSendChat={handleSendChat}
@@ -456,6 +486,7 @@ export function ProjectShell({
             onSelectSession={onSelectSession}
             onChangeDraftSource={onChangeDraftSource}
             onRefresh={onRefresh}
+            onHeader={setConversation}
           />
         </div>
       )}

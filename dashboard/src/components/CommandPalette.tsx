@@ -1,28 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  Brain,
-  Bot,
-  CheckSquare,
-  Cpu,
-  Database,
-  FileDiff,
-  FolderGit2,
-  GitFork,
-  HeartPulse,
-  LayoutGrid,
-  Languages,
-  Lightbulb,
-  MessageSquare,
-  Newspaper,
-  Palette,
-  PanelRight,
-  Plus,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Terminal,
-} from 'lucide-react';
+  ActivityIcon,
+  BotsIcon,
+  ChatIcon,
+  ChatsIcon,
+  DiffIcon,
+  FeedIcon,
+  GoalsIcon,
+  HealthIcon,
+  IdeasIcon,
+  LanguageIcon,
+  LearningIcon,
+  LibraryIcon,
+  MemoryIcon,
+  OperationsIcon,
+  PaletteIcon,
+  PlusIcon,
+  PoolIcon,
+  ProjectsIcon,
+  RefreshIcon,
+  SearchIcon,
+  SwarmsIcon,
+  TerminalIcon,
+} from './icons/OnebotIcons';
 import type { ExternalSession, ProjectInfo, ThreadSummary } from '../api/client';
 import { useTheme } from '../theme/ThemeProvider';
 import { BUILT_IN_PRESETS } from '../theme/types';
@@ -57,7 +57,7 @@ interface PaletteItem {
   group: string;
   title: string;
   subtitle: string;
-  icon: typeof Search;
+  icon: typeof SearchIcon;
   swatch?: string;
   action: () => void;
 }
@@ -144,7 +144,7 @@ export function CommandPalette({
         group: t('groupCompanion'),
         title: t('openFeed'),
         subtitle: t('openFeedSub'),
-        icon: Newspaper,
+        icon: FeedIcon,
         action: () => onSelectView('feed'),
       },
       ...(showIdeas
@@ -154,7 +154,7 @@ export function CommandPalette({
               group: t('groupCompanion'),
               title: t('openIdeas'),
               subtitle: t('openIdeasSub'),
-              icon: Lightbulb,
+              icon: IdeasIcon,
               action: () => onSelectView('ideas'),
             },
           ]
@@ -164,7 +164,7 @@ export function CommandPalette({
         group: t('groupCompanion'),
         title: t('openGoals'),
         subtitle: t('openGoalsSub'),
-        icon: CheckSquare,
+        icon: GoalsIcon,
         action: () => onSelectView('goals'),
       },
       {
@@ -172,7 +172,7 @@ export function CommandPalette({
         group: t('groupCompanion'),
         title: t('openLibrary'),
         subtitle: t('openLibrarySub'),
-        icon: LayoutGrid,
+        icon: LibraryIcon,
         action: () => onSelectView('library'),
       },
       {
@@ -180,7 +180,7 @@ export function CommandPalette({
         group: t('groupCompanion'),
         title: t('openBots'),
         subtitle: t('openBotsSub'),
-        icon: Bot,
+        icon: BotsIcon,
         action: () => onSelectView('bots'),
       },
       {
@@ -188,7 +188,7 @@ export function CommandPalette({
         group: t('groupCompanion'),
         title: t('health'),
         subtitle: t('healthSub'),
-        icon: HeartPulse,
+        icon: HealthIcon,
         action: () => onSelectView('health'),
       },
     ];
@@ -198,7 +198,7 @@ export function CommandPalette({
         group: t('groupCompanion'),
         title: t('learnings'),
         subtitle: t('learningsSub'),
-        icon: Brain,
+        icon: LearningIcon,
         action: onOpenLearnings,
       });
     }
@@ -208,7 +208,7 @@ export function CommandPalette({
         group: t('groupCompanion'),
         title: t('pulseNow'),
         subtitle: t('pulseNowSub'),
-        icon: Sparkles,
+        icon: IdeasIcon,
         action: onPulseNow,
       });
     }
@@ -220,7 +220,7 @@ export function CommandPalette({
         group: t('groupQuick'),
         title: uiMode === 'simple' ? t('newSideChat') : t('newChat'),
         subtitle: t('newChatSub'),
-        icon: Plus,
+        icon: PlusIcon,
         action: onNewThread,
       },
       ...(onToggleOpsIsle
@@ -230,7 +230,7 @@ export function CommandPalette({
               group: t('groupQuick'),
               title: t('toggleOpsIsle'),
               subtitle: t('toggleOpsIsleSub'),
-              icon: PanelRight,
+              icon: OperationsIcon,
               action: onToggleOpsIsle,
             },
           ]
@@ -240,7 +240,7 @@ export function CommandPalette({
         group: t('groupQuick'),
         title: t('openStudio'),
         subtitle: t('studioSub'),
-        icon: Palette,
+        icon: PaletteIcon,
         action: () => onSelectView('studio'),
       },
       ...(uiMode === 'advanced'
@@ -250,7 +250,7 @@ export function CommandPalette({
               group: t('groupQuick'),
               title: t('searchMemory'),
               subtitle: t('searchMemorySub'),
-              icon: Database,
+              icon: MemoryIcon,
               action: onOpenMemory,
             },
           ]
@@ -260,7 +260,7 @@ export function CommandPalette({
         group: t('groupQuick'),
         title: t('syncAll'),
         subtitle: t('syncAllSub'),
-        icon: RefreshCw,
+        icon: RefreshIcon,
         action: onRefresh,
       },
       {
@@ -268,7 +268,7 @@ export function CommandPalette({
         group: t('groupQuick'),
         title: lang === 'en' ? t('switchToPt') : t('switchToEn'),
         subtitle: t('switchLangSub'),
-        icon: Languages,
+        icon: LanguageIcon,
         action: () => chooseLang(lang === 'en' ? 'pt' : 'en'),
       },
       {
@@ -276,7 +276,7 @@ export function CommandPalette({
         group: t('groupNav'),
         title: t('goSwarms'),
         subtitle: t('goSwarmsSub'),
-        icon: GitFork,
+        icon: SwarmsIcon,
         action: () => onSelectView('swarms'),
       },
       {
@@ -284,7 +284,7 @@ export function CommandPalette({
         group: t('groupNav'),
         title: uiMode === 'simple' ? t('goMainChat') : t('goChat'),
         subtitle: t('chatSub'),
-        icon: MessageSquare,
+        icon: ChatIcon,
         action: () => onSelectView('chat'),
       },
       ...(uiMode === 'advanced'
@@ -295,7 +295,7 @@ export function CommandPalette({
               group: t('groupNav'),
               title: t('goProjects'),
               subtitle: 'Claude Code · Antigravity · Codex',
-              icon: FolderGit2,
+              icon: ProjectsIcon,
               action: () => onSelectView('projects'),
             },
             {
@@ -303,7 +303,7 @@ export function CommandPalette({
               group: t('groupNav'),
               title: t('goActivity'),
               subtitle: t('activitySub'),
-              icon: Activity,
+              icon: ActivityIcon,
               action: () => onSelectView('activity'),
             },
             {
@@ -311,7 +311,7 @@ export function CommandPalette({
               group: t('groupNav'),
               title: t('goDiffs'),
               subtitle: t('diffsSub'),
-              icon: FileDiff,
+              icon: DiffIcon,
               action: () => onSelectView('diffs'),
             },
             {
@@ -319,7 +319,7 @@ export function CommandPalette({
               group: t('groupNav'),
               title: t('goTerminal'),
               subtitle: t('terminalSub'),
-              icon: Terminal,
+              icon: TerminalIcon,
               action: () => onSelectView('terminal'),
             },
             {
@@ -327,7 +327,7 @@ export function CommandPalette({
               group: t('groupNav'),
               title: t('goPool'),
               subtitle: t('poolSub'),
-              icon: Cpu,
+              icon: PoolIcon,
               action: () => onSelectView('pool'),
             },
           ]
@@ -339,8 +339,8 @@ export function CommandPalette({
         id: `preset-custom-${p.id}`,
         group: t('groupMyPresets'),
         title: t('themePrefix', { name: p.name }),
-        subtitle: `${p.config.surface}${p.tagline ? ` · ${p.tagline}` : ''}`,
-        icon: Sparkles,
+        subtitle: `${p.config.surface}${p.tagline ? `, ${p.tagline}` : ''}`,
+        icon: PaletteIcon,
         swatch: p.config.accentHex,
         action: () => applyPreset(p.id),
       });
@@ -352,7 +352,7 @@ export function CommandPalette({
         group: t('groupCurated'),
         title: t('themePrefix', { name: p.name }),
         subtitle: p.tagline,
-        icon: Palette,
+        icon: PaletteIcon,
         swatch: p.config.accentHex,
         action: () => applyPreset(p.id),
       });
@@ -364,7 +364,7 @@ export function CommandPalette({
         group: t('groupProjects'),
         title: proj.name || proj.project_id,
         subtitle: proj.repo_path,
-        icon: FolderGit2,
+        icon: ProjectsIcon,
         action: () => onSelectProject(proj.project_id),
       });
     }
@@ -375,7 +375,7 @@ export function CommandPalette({
         group: t('groupThreads'),
         title: th.title || th.thread_id,
         subtitle: th.channel === 'whatsapp' ? t('whatsappContinuity') : th.pinned_slot || 'Auto',
-        icon: MessageSquare,
+        icon: ChatIcon,
         action: () => onSelectThread(th.thread_id),
       });
     }
@@ -385,8 +385,8 @@ export function CommandPalette({
         id: `ext-${s.source}-${s.session_id}`,
         group: t('groupExternal'),
         title: s.title || s.session_id,
-        subtitle: `${s.source} · ${s.project_id}`,
-        icon: Sparkles,
+        subtitle: `${s.source}, ${s.project_id}`,
+        icon: ChatsIcon,
         action: () => onSelectExternalSession(s.project_id, s.source, s.session_id),
       });
     }
@@ -421,7 +421,9 @@ export function CommandPalette({
         (it) =>
           it.title.toLowerCase().includes(q) ||
           it.subtitle.toLowerCase().includes(q) ||
-          it.group.toLowerCase().includes(q),
+          it.group.toLowerCase().includes(q) ||
+          // The page's own id, so its old or English name still finds it ("feed").
+          it.id === `view-${q}`,
       )
       .slice(0, 24);
   }, [allItems, query]);
@@ -460,23 +462,23 @@ export function CommandPalette({
     >
       <div className="neu-panel flex max-h-[75dvh] w-full flex-col overflow-hidden">
         <div className="flex items-center gap-2.5 border-b border-[var(--lb-border)] px-4 py-3">
-          <Search className="h-4 w-4 shrink-0 lb-text-accent" />
+          <SearchIcon className="h-4 w-4 shrink-0 lb-text-dim" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={t('placeholder')}
-            className="w-full bg-transparent text-[16px] focus:outline-none sm:text-sm"
+            className="w-full bg-transparent text-[16px] sm:text-sm"
           />
-          <kbd className="neu-well hidden px-2 py-0.5 font-mono text-2xs lb-text-muted sm:inline">
+          <kbd className="hidden text-2xs lb-text-dim sm:inline">
             ESC
           </kbd>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2">
           {filtered.length === 0 ? (
-            <p className="py-8 text-center font-mono text-xs lb-text-dim">
+            <p className="py-8 text-center text-xs lb-text-dim">
               {t('noMatch')}
             </p>
           ) : (
@@ -501,16 +503,16 @@ export function CommandPalette({
                           style={{ backgroundColor: item.swatch }}
                         />
                       ) : (
-                        <Icon className="h-4 w-4 shrink-0 lb-text-accent" />
+                        <Icon className="h-4 w-4 shrink-0 lb-text-dim" />
                       )}
                       <div className="min-w-0">
                         <div className="truncate text-sm font-medium">{item.title}</div>
-                        <div className="truncate font-mono text-2xs lb-text-muted">
+                        <div className="truncate text-2xs lb-text-muted">
                           {item.subtitle}
                         </div>
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-2xs uppercase tracking-wider lb-text-dim">
+                    <span className="shrink-0 text-2xs tracking-wider lb-text-dim">
                       {item.group}
                     </span>
                   </button>

@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useId, type RefObject } from 'react';
-import { Eye, GitBranch, RotateCcw, ShieldCheck, Square } from 'lucide-react';
+import { EyeIcon, RetryIcon, StopIcon } from '../../components/icons/OnebotIcons';
 import type { SwarmMemberState, SwarmNode, SwarmNodeStage } from '../../api/swarm';
 import { Fellow } from '../../components/Fellow';
 import { useT } from '../../i18n';
@@ -12,6 +12,8 @@ import {
   useSwarmNode,
 } from '../../live/swarmStore';
 import type { Archetype, Mood } from '../../mascot/crew';
+import { providerName } from './projectHelpers';
+import { memberTone } from './swarmTone';
 import { WorkerDiffTab } from './WorkerDiffTab';
 import { WorkerLiveTab } from './WorkerLiveTab';
 
@@ -33,9 +35,13 @@ interface WorkerInspectorProps {
   activeTab: InspectorTab;
   onChangeTab: (tab: InspectorTab) => void;
   onOpenBoard?: () => void;
+  /** Where the provider of a worker is switched. */
+  onOpenMembers?: () => void;
   steerDraft: string;
   onChangeSteerDraft: (v: string) => void;
   steerInputRef: RefObject<HTMLTextAreaElement | null>;
+  /** The app bar already shows the worker's name (phone), so it is not repeated here. */
+  titleInBar?: boolean;
 }
 
 function stageLabelKey(stage: SwarmNodeStage) {
@@ -104,9 +110,11 @@ export function WorkerInspector({
   activeTab,
   onChangeTab,
   onOpenBoard,
+  onOpenMembers,
   steerDraft,
   onChangeSteerDraft,
   steerInputRef,
+  titleInBar = false,
 }: WorkerInspectorProps) {
   const t = useT(swarmMsg);
   const baseId = useId();
@@ -126,7 +134,7 @@ export function WorkerInspector({
 
   if (!node) {
     return (
-      <div className="flex flex-1 items-center justify-center p-8 text-center text-xs lb-text-dim">
+      <div className="flex flex-1 items-center justify-center p-8 text-center text-sm leading-relaxed lb-text-muted">
         {t('inspectorSelectWorker')}
       </div>
     );
@@ -137,8 +145,10 @@ export function WorkerInspector({
   const mKind = effectiveMemberKind(node);
   const isInherit = wsMode === 'inherit';
 
+  // Without quota a retry stops at the same place: the way out is another provider.
+  const needsProvider = mState === 'paused_quota' && onOpenMembers !== undefined;
   const canRetry =
-    mState !== 'killed' && (node.stage === 'failed' || node.stage === 'blocked');
+    !needsProvider && mState !== 'killed' && (node.stage === 'failed' || node.stage === 'blocked');
   const canStop =
     mState !== 'killed' &&
     (node.stage === 'queued' ||
@@ -156,133 +166,123 @@ export function WorkerInspector({
     if (next >= 0) {
       e.preventDefault();
       onChangeTab(order[next]);
+      document.getElementById(`${baseId}-tab-${order[next]}`)?.focus();
     }
   };
 
+  const facts = (
+    <p className="flex min-w-0 flex-wrap items-center gap-x-3.5 text-xs lb-text-muted">
+      <span className="inline-flex items-center gap-2">
+        <span aria-hidden="true" className="lb-dot" data-tone={memberTone(mState, node.stage)} />
+        {!isInherit && mState !== 'killed' && mState !== 'paused_quota'
+          ? t(stageLabelKey(node.stage))
+          : t(memberStateLabelKey(mState))}
+      </span>
+      <span>{providerName(node.preferred_source, t('providerAuto'))}</span>
+      {mKind === 'verifier' && <span>{t('membersKindVerifier')}</span>}
+      {isInherit ? (
+        <span>{t('membersWorkspaceInherit')}</span>
+      ) : (
+        activeTab !== 'diff' && (
+          <span className="lb-code min-w-0 truncate lb-text-dim">nexus/{node.task_id}</span>
+        )
+      )}
+    </p>
+  );
+
+  const actions = (
+    <>
+      {needsProvider && (
+        <button type="button" onClick={onOpenMembers} className="lb-quiet-btn shrink-0">
+          {t('membersSwitchModel')}
+        </button>
+      )}
+      {canRetry && (
+        <button
+          type="button"
+          onClick={() => void swarmStore.retryNode(swarmId, node.node_key)}
+          className="lb-quiet-btn shrink-0"
+        >
+          <RetryIcon size={16} />
+          <span>{t('inspectorRetry')}</span>
+        </button>
+      )}
+      {canStop && (
+        <button
+          type="button"
+          onClick={() => void swarmStore.cancelNode(swarmId, node.node_key)}
+          aria-label={t('inspectorCancelWorker')}
+          title={t('inspectorCancelWorker')}
+          className="lb-icon-btn shrink-0 hover:!text-[var(--lb-danger)]"
+        >
+          <StopIcon size={18} />
+        </button>
+      )}
+    </>
+  );
+
+  const tabs = (
+    <div
+      role="tablist"
+      aria-label={node.title}
+      onKeyDown={handleTabKeyDown}
+      className="lb-tab-rail flex min-w-0 flex-1 items-center gap-5 overflow-x-auto"
+    >
+      {(
+        [
+          ['live', t('inspectorTabLive')],
+          ['diff', t('inspectorTabDiff')],
+          ['pty', t('inspectorTabPty')],
+        ] as const
+      ).map(([key, label]) => (
+        <button
+          key={key}
+          id={`${baseId}-tab-${key}`}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === key}
+          onClick={() => onChangeTab(key)}
+          className="lb-tab-underline shrink-0 whitespace-nowrap"
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
-    <section className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--lb-surface)]">
-      <div className="lb-header-surface shrink-0 border-b px-4 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
+    <section className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      {titleInBar ? (
+        // Name and state are in the bar above, so the phone gets one row here.
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--lb-border)] px-4">
+          {tabs}
+          {actions}
+        </div>
+      ) : (
+        <div className="shrink-0 border-b border-[var(--lb-border)] px-4 pt-3 sm:px-5">
+          <div className="flex items-center gap-3 pb-1.5">
             <Fellow
               archetype={safeArchetype(node.fellow)}
               mood={moodForNode(node)}
               size={32}
               className="shrink-0"
             />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                <h3 className="truncate text-sm font-semibold lb-text">{node.title}</h3>
-                <span className="font-mono text-2xs lb-text-dim" aria-hidden="true">
-                  ·
-                </span>
-                <span className="inline-flex items-center gap-1 font-mono text-2xs lb-text-muted">
-                  {isInherit ? (
-                    <Eye className="h-3 w-3 shrink-0 lb-text-accent" />
-                  ) : (
-                    <GitBranch className="h-3 w-3 shrink-0 lb-text-accent" />
-                  )}
-                  <span>
-                    {isInherit
-                      ? t('membersWorkspaceInherit')
-                      : t('membersWorkspaceWorktree')}
-                  </span>
-                </span>
-                {mKind === 'verifier' && (
-                  <>
-                    <span className="font-mono text-2xs lb-text-dim" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-2xs text-sky-300">
-                      <ShieldCheck className="h-3 w-3 shrink-0" />
-                      <span>{t('membersKindVerifier')}</span>
-                    </span>
-                  </>
-                )}
-                <span className="font-mono text-2xs lb-text-dim" aria-hidden="true">
-                  ·
-                </span>
-                <span
-                  className={`font-mono text-2xs font-medium ${
-                    mState === 'paused_quota'
-                      ? 'text-amber-300'
-                      : mState === 'killed'
-                        ? 'lb-text-dim'
-                        : 'lb-text-accent'
-                  }`}
-                >
-                  {t(memberStateLabelKey(mState))}
-                  {!isInherit && mState !== 'killed' && mState !== 'paused_quota'
-                    ? ` · ${t(stageLabelKey(node.stage))}`
-                    : ''}
-                </span>
-              </div>
-              <p className="truncate font-mono text-2xs lb-text-dim">
-                {isInherit
-                  ? `@${node.node_key} · ${node.preferred_source}`
-                  : `@${node.node_key} · nexus/${node.task_id} · ${node.preferred_source}`}
-              </p>
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-sm font-semibold lb-text">{node.title}</h2>
+              {facts}
             </div>
+            {actions}
           </div>
-
-          <div className="flex items-center gap-1.5">
-            {canRetry && (
-              <button
-                type="button"
-                onClick={() => void swarmStore.retryNode(swarmId, node.node_key)}
-                className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs lb-text-accent"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>{t('inspectorRetry')}</span>
-              </button>
-            )}
-            {canStop && (
-              <button
-                type="button"
-                onClick={() => void swarmStore.cancelNode(swarmId, node.node_key)}
-                className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs text-rose-300"
-              >
-                <Square className="h-3 w-3" />
-                <span>{t('inspectorCancelWorker')}</span>
-              </button>
-            )}
-          </div>
+          {tabs}
         </div>
-
-        <div
-          role="tablist"
-          aria-label={node.title}
-          onKeyDown={handleTabKeyDown}
-          className="lb-tab-rail flex items-center gap-5 overflow-x-auto"
-        >
-          {(
-            [
-              ['live', t('inspectorTabLive'), 'L'],
-              ['diff', t('inspectorTabDiff'), 'D'],
-              ['pty', t('inspectorTabPty'), 'T'],
-            ] as const
-          ).map(([key, label, shortcut]) => (
-            <button
-              key={key}
-              id={`${baseId}-tab-${key}`}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === key}
-              onClick={() => onChangeTab(key)}
-              className="lb-tab-underline shrink-0 whitespace-nowrap"
-            >
-              <span>{label}</span>
-              <span className="hidden opacity-65 lg:inline">({shortcut})</span>
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
       <div
         role="tabpanel"
         aria-labelledby={`${baseId}-tab-live`}
         className={activeTab === 'live' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
       >
+        {titleInBar && <div className="shrink-0 px-4 pt-4">{facts}</div>}
         <WorkerLiveTab
           swarmId={swarmId}
           projectId={projectId}
@@ -321,16 +321,16 @@ export function WorkerInspector({
       >
         {isInherit ? (
           <div className="flex flex-1 items-center justify-center p-6">
-            <div className="neu-card max-w-md space-y-2 rounded-[var(--lb-radius-card)] p-5 text-center">
-              <Eye className="mx-auto h-6 w-6 lb-text-accent opacity-80" />
-              <p className="text-xs font-semibold lb-text">{t('diffInheritTitle')}</p>
-              <p className="text-xs leading-relaxed lb-text-muted">{t('ptyInheritNotice')}</p>
+            <div className="max-w-sm text-center">
+              <EyeIcon size={24} className="mx-auto lb-text-dim" />
+              <p className="mt-3 text-sm font-semibold lb-text">{t('diffInheritTitle')}</p>
+              <p className="mt-1.5 text-sm leading-relaxed lb-text-muted">{t('ptyInheritNotice')}</p>
             </div>
           </div>
         ) : (
           <Suspense
             fallback={
-              <div className="flex flex-1 items-center justify-center p-6 font-mono text-xs lb-text-dim">
+              <div className="flex flex-1 items-center justify-center p-6 text-sm lb-text-muted">
                 {t('ptyLoading')}
               </div>
             }

@@ -2,21 +2,19 @@ import { defineMessages } from '..';
 
 export const diffsMsg = defineMessages({
   en: {
-    worktrees: 'Worktrees & Branches ({n})',
-    noWorktrees: 'No active worktree. Launch a code task in Projects.',
-    author: 'author',
-    unifiedDiff: 'Unified diff',
-    filesCount: '{n} file(s)',
-    truncated: ' · truncated',
-    noChanges: 'No pending changes for this task.',
+    worktrees: 'Branches with changes',
+    noWorktrees: 'No branch has changes right now. Coding tasks from Projects show up here.',
+    unifiedDiff: 'Changes',
+    filesCount: ({ n }) => (n === 1 ? '1 file' : `${n} files`),
+    noChanges: 'This task has no pending changes.',
+    filesCountTruncated: '{n} files, cut short',
   },
   pt: {
-    worktrees: 'Worktrees & Branches ({n})',
-    noWorktrees: 'Nenhuma worktree ativa. Lance uma tarefa de código em Projetos.',
-    author: 'autor',
-    unifiedDiff: 'Diff Unificado',
-    filesCount: '{n} arquivo(s)',
-    truncated: ' · truncado',
-    noChanges: 'Sem alterações pendentes para esta tarefa.',
+    worktrees: 'Branches com mudanças',
+    noWorktrees: 'Nenhum branch com mudanças agora. As tarefas de código de Projetos aparecem aqui.',
+    unifiedDiff: 'Mudanças',
+    filesCount: ({ n }) => (n === 1 ? '1 arquivo' : `${n} arquivos`),
+    noChanges: 'Esta tarefa não tem mudanças pendentes.',
+    filesCountTruncated: '{n} arquivos, exibição cortada',
   },
 });

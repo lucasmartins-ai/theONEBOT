@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Play, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { PlusIcon, TrashIcon, WarningIcon } from '../../components/icons/OnebotIcons';
 import type {
   PathOverlapWarning,
   PlannedNodeInput,
@@ -10,6 +10,7 @@ import type {
 } from '../../api/swarm';
 import { useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
+import { providerName } from './projectHelpers';
 
 interface SwarmPlanEditorProps {
   swarmId: string;
@@ -134,6 +135,7 @@ export function SwarmPlanEditor({
   approving,
 }: SwarmPlanEditorProps) {
   const t = useT(swarmMsg);
+  const baseId = useId();
   const [draft, setDraft] = useState<DraftNodeRow[]>(() => toDraftRows(initialNodes));
   const [error, setError] = useState<string | null>(null);
 
@@ -231,7 +233,7 @@ export function SwarmPlanEditor({
 
   return (
     <div
-      className="lb-scroll-y flex-1 px-3 py-4 sm:px-6"
+      className="lb-scroll-y flex-1 px-4 py-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:px-10"
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !approving) {
           e.preventDefault();
@@ -239,23 +241,23 @@ export function SwarmPlanEditor({
         }
       }}
     >
-      <div className="mx-auto max-w-4xl space-y-4">
+      <div className="mx-auto max-w-[54rem] space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold lb-text">{t('planTitle')}</h2>
-            <p className="mt-0.5 text-xs lb-text-muted">{t('planSubtitle')}</p>
+            <h2 className="text-xl font-semibold text-balance lb-text">{t('planTitle')}</h2>
+            <p className="mt-1 max-w-[34rem] text-sm leading-relaxed text-pretty lb-text-muted">{t('planSubtitle')}</p>
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-mono text-2xs lb-text-dim tabular-nums">
+            <span className="text-[13px] tabular-nums lb-text-dim max-sm:hidden">
               {t('membersCountLabel', { n: draft.length, max: MAX_SWARM_NODES })}
             </span>
             {draft.length < MAX_SWARM_NODES && (
               <button
                 type="button"
                 onClick={addWorker}
-                className="neu-btn inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1.5 text-xs font-medium lb-text"
+                className="lb-quiet-btn !min-h-[36px]"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <PlusIcon size={16} />
                 <span>{t('planAddWorker')}</span>
               </button>
             )}
@@ -263,52 +265,45 @@ export function SwarmPlanEditor({
               type="button"
               disabled={approving}
               onClick={() => void submit()}
-              className="neu-btn-gold inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-4 py-1.5 text-xs font-semibold disabled:opacity-45"
+              title="⌘↵"
+              className="neu-btn-gold inline-flex min-h-[36px] items-center rounded-[8px] px-4 text-[13px] font-semibold disabled:opacity-45 pointer-coarse:min-h-[44px]"
             >
-              <Play className="h-3.5 w-3.5" />
-              <span>
-                {t('planApprove')}
-                <span className="hidden opacity-75 lg:inline"> (⌘↵)</span>
-              </span>
+              {t('planApprove')}
             </button>
           </div>
         </div>
 
         {liveOverlaps.length > 0 && (
-          <div className="lb-badge-warn space-y-2 rounded-[var(--lb-radius-btn)] border px-3.5 py-2.5 text-xs">
-            <div className="flex items-center gap-2 font-semibold">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{t('planOverlapWarning')}</span>
-            </div>
-            <ul className="space-y-1">
-              {liveOverlaps.map((ov, i) => (
-                <li
-                  key={`${ov.node_a}-${ov.node_b}-${i}`}
-                  className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs"
-                >
-                  <span>
-                    {ov.node_a} ({ov.path_a}) ↔ {ov.node_b} ({ov.path_b})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => serializeOverlap(ov)}
-                    className="neu-btn rounded-[var(--lb-radius-btn)] px-2 py-0.5 text-2xs font-semibold"
+          <div role="alert" className="flex items-start gap-3 text-sm">
+            <WarningIcon size={20} className="shrink-0 lb-text-accent" />
+            <div className="min-w-0 flex-1">
+              <p className="leading-relaxed text-pretty lb-text">{t('planOverlapWarning')}</p>
+              <ul className="mt-1.5 space-y-1">
+                {liveOverlaps.map((ov, i) => (
+                  <li
+                    key={`${ov.node_a}-${ov.node_b}-${i}`}
+                    className="flex flex-wrap items-center gap-x-3 text-[13px] lb-text-muted"
                   >
-                    {t('planSerialize')} ({ov.node_a} → {ov.node_b})
-                  </button>
-                </li>
-              ))}
-            </ul>
+                    <span className="lb-code">
+                      @{ov.node_a} {ov.path_a}, @{ov.node_b} {ov.path_b}
+                    </span>
+                    <button type="button" onClick={() => serializeOverlap(ov)} className="lb-quiet-btn">
+                      {t('planSerialize')}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         )}
 
         {error && (
-          <div className="lb-badge-err rounded-[var(--lb-radius-btn)] border px-3 py-2 text-xs">
+          <p role="alert" className="text-sm text-[var(--lb-danger)]">
             {error}
-          </div>
+          </p>
         )}
 
-        <div className="space-y-3">
+        <div className="divide-y divide-[var(--lb-border)] border-t border-[var(--lb-border)]">
           {draft.map((node, idx) => {
             const siblings = draft.filter((_, sIdx) => sIdx !== idx);
             const wsMode = node.workspace_mode ?? 'worktree';
@@ -316,62 +311,68 @@ export function SwarmPlanEditor({
             return (
               <article
                 key={node._uid}
-                className="neu-card space-y-3 rounded-[var(--lb-radius-card)] p-4"
+                className="space-y-3 py-6"
               >
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
                   <div className="sm:col-span-4">
-                    <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                    <label htmlFor={`${baseId}-${node._uid}-title`} className="mb-1.5 block text-xs lb-text-muted">
                       {t('planFieldTitle')}
                     </label>
                     <input
+                      id={`${baseId}-${node._uid}-title`}
                       value={node.title}
                       onChange={(e) => updateNode(idx, { title: e.target.value })}
-                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 text-xs focus:outline-none"
+                      className="neu-well w-full rounded-[var(--lb-radius-btn)] min-h-[36px] px-2.5 py-1.5 text-sm pointer-coarse:min-h-[44px] pointer-coarse:text-[16px]"
                     />
                   </div>
                   <div className="sm:col-span-3">
-                    <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                    <label htmlFor={`${baseId}-${node._uid}-key`} className="mb-1.5 block text-xs lb-text-muted">
                       {t('planFieldKey')}
                     </label>
                     <input
+                      id={`${baseId}-${node._uid}-key`}
                       value={node.node_key}
                       onChange={(e) =>
                         updateNode(idx, {
                           node_key: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''),
                         })
                       }
-                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 font-mono text-xs focus:outline-none"
+                      className="neu-well w-full rounded-[var(--lb-radius-btn)] min-h-[36px] px-2.5 py-1.5 text-sm pointer-coarse:min-h-[44px] pointer-coarse:text-[16px]"
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                    <label htmlFor={`${baseId}-${node._uid}-workspacemode`} className="mb-1.5 block text-xs lb-text-muted">
                       {t('planFieldWorkspaceMode')}
                     </label>
                     <select
+                      id={`${baseId}-${node._uid}-workspacemode`}
                       value={wsMode}
                       onChange={(e) =>
                         updateNode(idx, {
                           workspace_mode: e.target.value as SwarmWorkspaceMode,
                         })
                       }
-                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2 py-1.5 font-mono text-xs focus:outline-none"
+                      className="lb-select w-full"
+                      data-boxed
                     >
                       <option value="inherit">{t('membersWorkspaceInherit')}</option>
                       <option value="worktree">{t('membersWorkspaceWorktree')}</option>
                     </select>
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                    <label htmlFor={`${baseId}-${node._uid}-memberkind`} className="mb-1.5 block text-xs lb-text-muted">
                       {t('planFieldMemberKind')}
                     </label>
                     <select
+                      id={`${baseId}-${node._uid}-memberkind`}
                       value={memberKind}
                       onChange={(e) =>
                         updateNode(idx, {
                           member_kind: e.target.value as SwarmMemberKind,
                         })
                       }
-                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2 py-1.5 font-mono text-xs focus:outline-none"
+                      className="lb-select w-full"
+                      data-boxed
                     >
                       <option value="worker">{t('membersKindWorker')}</option>
                       <option value="verifier">{t('membersKindVerifier')}</option>
@@ -384,39 +385,42 @@ export function SwarmPlanEditor({
                         onClick={() => removeWorker(idx)}
                         title={t('planRemoveWorker')}
                         aria-label={t('planRemoveWorker')}
-                        className="neu-btn flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] text-rose-300"
+                        className="lb-icon-btn hover:!text-[var(--lb-danger)]"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <TrashIcon size={18} />
                       </button>
                     )}
                   </div>
                 </div>
 
                 <div>
-                  <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                  <label htmlFor={`${baseId}-${node._uid}-objective`} className="mb-1.5 block text-xs lb-text-muted">
                     {t('planFieldObjective')}
                   </label>
                   <textarea
+                    id={`${baseId}-${node._uid}-objective`}
                     rows={2}
                     value={node.objective}
                     onChange={(e) => updateNode(idx, { objective: e.target.value })}
-                    className="neu-well w-full resize-y rounded-[var(--lb-radius-btn)] p-2 text-xs focus:outline-none"
+                    className="neu-well w-full resize-y rounded-[var(--lb-radius-btn)] p-2.5 text-sm leading-relaxed pointer-coarse:text-[16px]"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
                   <div className="sm:col-span-3">
-                    <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                    <label htmlFor={`${baseId}-${node._uid}-source`} className="mb-1.5 block text-xs lb-text-muted">
                       {t('planFieldSource')}
                     </label>
                     <select
+                      id={`${baseId}-${node._uid}-source`}
                       value={node.preferred_source}
                       onChange={(e) => updateNode(idx, { preferred_source: e.target.value })}
-                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 font-mono text-xs focus:outline-none"
+                      className="lb-select w-full"
+                      data-boxed
                     >
                       {SOURCES.map((src) => (
                         <option key={src} value={src}>
-                          {src}
+                          {providerName(src, t('providerAuto'))}
                         </option>
                       ))}
                     </select>
@@ -424,10 +428,11 @@ export function SwarmPlanEditor({
 
                   {wsMode === 'worktree' ? (
                     <div className="sm:col-span-5">
-                      <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                      <label htmlFor={`${baseId}-${node._uid}-paths`} className="mb-1.5 block text-xs lb-text-muted">
                         {t('planFieldPaths')}
                       </label>
                       <input
+                        id={`${baseId}-${node._uid}-paths`}
                         value={node.owned_paths.join(', ')}
                         onChange={(e) =>
                           updateNode(idx, {
@@ -437,12 +442,12 @@ export function SwarmPlanEditor({
                               .filter(Boolean),
                           })
                         }
-                        className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 font-mono text-xs focus:outline-none"
+                        className="neu-well w-full rounded-[var(--lb-radius-btn)] min-h-[36px] px-2.5 py-1.5 text-sm pointer-coarse:min-h-[44px] pointer-coarse:text-[16px]"
                       />
                     </div>
                   ) : (
                     <div className="flex items-end sm:col-span-5">
-                      <p className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 text-2xs lb-text-dim">
+                      <p className="pb-2 text-[13px] lb-text-muted">
                         {t('recruitWorkspaceInheritHint')}
                       </p>
                     </div>
@@ -450,16 +455,16 @@ export function SwarmPlanEditor({
 
                   {siblings.length > 0 && (
                     <div className="sm:col-span-4">
-                      <span className="mb-1 block font-mono text-2xs lb-text-dim">
+                      <span className="mb-1.5 block text-xs lb-text-muted">
                         {t('planFieldDeps')}
                       </span>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap gap-x-4">
                         {siblings.map((sib) => {
                           const checked = node.depends_on.includes(sib.node_key);
                           return (
                             <label
                               key={sib.node_key}
-                              className="neu-well inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text-muted"
+                              className="inline-flex min-h-[32px] cursor-pointer items-center gap-2 text-[13px] lb-text-muted pointer-coarse:min-h-[44px]"
                             >
                               <input
                                 type="checkbox"
@@ -467,7 +472,7 @@ export function SwarmPlanEditor({
                                 onChange={() => toggleDep(idx, sib.node_key)}
                                 className="accent-[color:var(--lb-accent)]"
                               />
-                              <span>{sib.node_key}</span>
+                              <span>{sib.title || sib.node_key}</span>
                             </label>
                           );
                         })}

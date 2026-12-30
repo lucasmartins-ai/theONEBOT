@@ -1,21 +1,14 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowUp,
-  Check,
-  Copy,
-  Database,
-  FolderGit2,
-  HeartPulse,
-  Minimize2,
-  Shield,
-  ShieldAlert,
-  SlidersHorizontal,
-  Smartphone,
-  Sparkles,
-  Undo2,
-  Zap,
-} from 'lucide-react';
+  BoltIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CopyIcon,
+  MemoryIcon,
+  SendIcon,
+  ShieldIcon,
+} from '../components/icons/OnebotIcons';
 import {
   api,
   ApiError,
@@ -28,10 +21,10 @@ import {
 } from '../api/client';
 import { MascotBody } from '../components/CompanionMascot';
 import { MascotHub, MascotLine } from '../components/MascotHub';
-import { RingEmblem } from '../components/RingEmblem';
 import { AgentWatch, eyeStateFor, headlineFor } from '../components/AgentWatch';
 import { MarkdownMessage } from '../components/MarkdownMessage';
 import { MicButton } from '../components/MicButton';
+import { QuietMenu, type QuietMenuGroup } from '../components/QuietMenu';
 import { useTheme } from '../theme/ThemeProvider';
 import { LiveReply } from '../live/LiveReply';
 import { TurnTrail } from '../live/TurnTrail';
@@ -66,7 +59,6 @@ interface ThreadsViewProps {
   onOpenProject: (projectId: string) => void;
   onOpenMemory: () => void;
   onOpenHealth?: () => void;
-  onOpenApprovals?: () => void;
   onOpenProjects?: () => void;
   onOpenSetup?: () => void;
 }
@@ -99,6 +91,7 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
   copied,
   noTextLabel,
   copyReplyLabel,
+  tokensLabel,
   onCopy,
 }: {
   m: ThreadMessage;
@@ -106,97 +99,63 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
   copied: boolean;
   noTextLabel: string;
   copyReplyLabel: string;
+  tokensLabel: (tokensIn: number, tokensOut: number) => string;
   onCopy: (msgId: number, content: string) => void;
 }) {
   if (m.role === 'system') {
     return (
-      <article className="lb-msg-row flex w-full min-w-0 justify-center">
-        <div className="neu-well flex max-w-2xl items-start gap-2 rounded-xl border border-amber-400/25 px-3.5 py-2.5 text-xs text-amber-100/90">
-          <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-          <div className="min-w-0 flex-1">
-            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
-              {/* The icon beside it already says it is a warning. */}
-              {m.content.replace(/^(?:❌|⚠️?)\s*/u, '')}
-            </p>
-            <div className="mt-1 font-mono text-2xs lb-text-dim tabular-nums">
-              {fmtTime(m.created_at)}
-            </div>
-          </div>
-        </div>
+      <article className="lb-msg-row flex w-full min-w-0 items-baseline gap-2.5 text-sm">
+        <span aria-hidden="true" className="lb-dot shrink-0 -translate-y-px" data-tone="ask" />
+        <p className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed lb-text-muted">
+          {/* The dot beside it already says it is a warning. */}
+          {m.content.replace(/^(?:❌|⚠️?)\s*/u, '')}
+        </p>
+        <time className="shrink-0 text-2xs lb-text-dim tabular-nums">{fmtTime(m.created_at)}</time>
       </article>
     );
   }
-  const isUser = m.role === 'user';
-  return (
-    <article className={`lb-msg-row flex w-full min-w-0 gap-2.5 sm:gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
-      {!isUser && (
-        <div className="neu-well mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl">
-          <RingEmblem className="h-5 w-5" />
+  if (m.role === 'user') {
+    return (
+      <article className="lb-msg-row flex w-full min-w-0 flex-col items-end gap-1">
+        <div className="lb-msg-bubble">
+          <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.content}</p>
         </div>
-      )}
-
-      <div
-        className={`min-w-0 ${
-          isUser
-            ? 'neu-card lb-msg-bubble max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 sm:max-w-[76%]'
-            : 'min-w-0 flex-1 overflow-hidden'
-        }`}
-      >
-        {!isUser && (
-          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span translate="no" className="font-semibold lb-text-accent">
-                theONEBOT
-              </span>
-              {!isSimple && m.slot_id && (
-                <span className="inline-flex items-center gap-1 font-mono text-2xs">
-                  <Sparkles className="h-2.5 w-2.5 lb-text-accent" />
-                  {m.slot_id}
-                </span>
-              )}
-              {!isSimple && (m.tokens_in > 0 || m.tokens_out > 0) && (
-                <span className="font-mono text-2xs lb-text-dim tabular-nums">
-                  {m.tokens_in}→{m.tokens_out}t
-                </span>
-              )}
-              <span className="font-mono text-2xs lb-text-dim tabular-nums">
-                {fmtTime(m.created_at)}
-              </span>
-            </div>
-
-            {m.content.trim() && (
-              <button
-                type="button"
-                onClick={() => onCopy(m.msg_id, m.content)}
-                aria-label={copyReplyLabel}
-                className="lb-hit inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 lb-text-muted transition hover:bg-[var(--lb-surface-hi)]"
-              >
-                {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-              </button>
-            )}
-          </div>
-        )}
-
-        {isUser ? (
-          <>
-            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14.5px] leading-relaxed">
-              {m.content}
-            </p>
-            <div className="mt-1 text-right font-mono text-2xs lb-text-dim tabular-nums">
-              {fmtTime(m.created_at)}
-            </div>
-          </>
+        <time className="px-1 text-2xs lb-text-dim tabular-nums">{fmtTime(m.created_at)}</time>
+      </article>
+    );
+  }
+  return (
+    <article className="lb-msg-row group/reply w-full min-w-0">
+      <div className="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-4 py-3">
+        {m.task_id && <SavedAssistantTrail taskId={m.task_id} />}
+        {m.content.trim() ? (
+          <MarkdownMessage content={m.content} />
         ) : (
-          <div className="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-3.5 py-3 sm:px-4">
-            {m.task_id && <SavedAssistantTrail taskId={m.task_id} />}
-            {m.content.trim() ? (
-              <MarkdownMessage content={m.content} />
-            ) : (
-              <p className="font-mono text-xs italic lb-text-dim">{noTextLabel}</p>
-            )}
-          </div>
+          <p className="text-sm lb-text-dim">{noTextLabel}</p>
         )}
       </div>
+      <footer className="mt-1 flex min-h-[28px] items-center gap-3 text-2xs lb-text-dim">
+        {m.content.trim() && (
+          <button
+            type="button"
+            onClick={() => onCopy(m.msg_id, m.content)}
+            aria-label={copyReplyLabel}
+            title={copyReplyLabel}
+            className="lb-icon-btn -ml-2"
+          >
+            {copied ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
+          </button>
+        )}
+        <time className="tabular-nums">{fmtTime(m.created_at)}</time>
+        {!isSimple && m.slot_id && (
+          <span
+            className="min-w-0 truncate"
+            title={m.tokens_in > 0 || m.tokens_out > 0 ? tokensLabel(m.tokens_in, m.tokens_out) : undefined}
+          >
+            {m.slot_id}
+          </span>
+        )}
+      </footer>
     </article>
   );
 });
@@ -220,7 +179,6 @@ export function ThreadsView({
   onOpenProject,
   onOpenMemory,
   onOpenHealth,
-  onOpenApprovals,
   onOpenProjects,
   onOpenSetup,
 }: ThreadsViewProps) {
@@ -254,7 +212,6 @@ export function ThreadsView({
   } | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
-  const [showControls, setShowControls] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [undoDraft, setUndoDraft] = useState<string | null>(null);
   const [optSummary, setOptSummary] = useState<{ saved: number; method: string } | null>(null);
@@ -300,7 +257,6 @@ export function ThreadsView({
       loadedMessagesThreadRef.current = null;
       setActiveThread(null);
       setMessages([]);
-      setShowControls(false);
       setError(null);
       setApprovalNotice(null);
       setTurnNotice(null);
@@ -614,7 +570,7 @@ export function ThreadsView({
                   {where && <span className="font-normal lb-text-muted"> {where}</span>}
                 </span>
                 {a.short_code && (
-                  <span className="ml-auto font-mono text-2xs lb-text-dim">#{a.short_code}</span>
+                  <span className="ml-auto text-2xs lb-text-dim tabular-nums">#{a.short_code}</span>
                 )}
               </div>
               <pre className="lb-watch-cmd">{what}</pre>
@@ -649,8 +605,9 @@ export function ThreadsView({
                 </button>
               </div>
               {isWhatsApp && (
-                <p className="mt-2 font-mono text-2xs lb-text-dim">
-                  {t('onWhatsApp')} <code>/approve</code>, <code>/approve session</code> {t('or')} <code>/reject</code>.
+                <p className="mt-2 text-xs lb-text-dim">
+                  {t('onWhatsApp')} <code className="lb-code">/approve</code>,{' '}
+                  <code className="lb-code">/approve session</code> {t('or')} <code className="lb-code">/reject</code>.
                 </p>
               )}
             </div>
@@ -703,6 +660,11 @@ export function ThreadsView({
     }
   };
 
+  const tokensLabel = useCallback(
+    (tokensIn: number, tokensOut: number) => t('tokensInOut', { in: tokensIn, out: tokensOut }),
+    [t],
+  );
+
   const starterPrompts = isSimple
     ? [
         t('starterSimple1'),
@@ -715,278 +677,147 @@ export function ThreadsView({
         t('starterDev3'),
       ];
 
+  const roles = [
+    ['chat', t('roleChat'), t('roleChatHint')],
+    ['architect', t('roleArchitect'), t('roleArchitectHint')],
+    ['small_task', t('roleQuick'), t('roleQuickHint')],
+  ] as const;
+  const roleLabel = roles.find(([key]) => key === role)?.[1] ?? role;
+  const pinnedSlot = visibleThread?.pinned_slot ?? null;
+  const lastReply = [...messages].reverse().find((m) => m.role === 'assistant');
+  const warmLeft = lastReply?.slot_id ? 300 - Math.max(0, nowTick - lastReply.created_at) : 0;
+  // What used to be a row of badges: read only by whoever opens the model menu.
+  const modelNotes = [
+    warmLeft > 0 && lastReply?.slot_id
+      ? t('cacheWarm', { slot: lastReply.slot_id, min: Math.ceil(warmLeft / 60) })
+      : null,
+    lastCacheTokens ? t('cacheTokens', { n: lastCacheTokens }) : null,
+    visibleThread?.summary ? t('summaryActive') : null,
+  ].filter((line): line is string => line !== null);
+  const modelMenu: QuietMenuGroup[] = [
+    {
+      label: t('role'),
+      items: roles.map(([key, label, hint]) => ({
+        key,
+        label,
+        note: hint,
+        checked: role === key,
+        run: () => setRole(key),
+      })),
+    },
+    ...(visibleThread
+      ? [
+          {
+            label: t('model'),
+            items: [
+              {
+                key: 'auto-model',
+                label: t('modelAuto'),
+                checked: pinnedSlot === null,
+                run: () => void handlePin(''),
+              },
+              ...slots.map((sl) => ({
+                key: `slot-${sl.slot_id}`,
+                label: sl.slot_id,
+                checked: pinnedSlot === sl.slot_id,
+                run: () => void handlePin(sl.slot_id),
+              })),
+            ],
+          },
+        ]
+      : []),
+  ];
+  const runsAlone = visibleThread?.autonomy_mode === 'auto';
+  const autonomyMenu: QuietMenuGroup[] = [
+    {
+      items: [
+        {
+          key: 'balanced',
+          label: t('balancedMode'),
+          icon: ShieldIcon,
+          checked: !runsAlone,
+          run: () => {
+            if (runsAlone) void toggleAutonomy();
+          },
+        },
+        {
+          key: 'auto',
+          label: t('autoMode'),
+          icon: BoltIcon,
+          checked: runsAlone,
+          run: () => {
+            if (!runsAlone) void toggleAutonomy();
+          },
+        },
+      ],
+    },
+  ];
+
   return (
     <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
-      {/* Simple-Mode Calm Attention Banner (only shown when something needs review) */}
-      {isSimple && (approvals.length > 0 || healthIssuesCount > 0) && (
-        <div className="lb-header-surface flex w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 sm:px-6">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs font-medium">
-            {approvals.length > 0 && onOpenApprovals && (
-              <button
-                type="button"
-                onClick={onOpenApprovals}
-                className="lb-badge-warn lb-plain inline-flex min-h-[34px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-1 underline-offset-4 hover:underline"
-              >
-                <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
-                <span>
-                  {t('approvalsPending', { n: approvals.length })}
-                </span>
-              </button>
-            )}
-            {healthIssuesCount > 0 && onOpenHealth && (
-              <button
-                type="button"
-                onClick={onOpenHealth}
-                className="lb-badge-err lb-plain inline-flex min-h-[34px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-1 underline-offset-4 hover:underline"
-              >
-                <HeartPulse aria-hidden="true" className="h-3.5 w-3.5" />
-                <span>
-                  {t('routinesAlert', { n: healthIssuesCount })}
-                </span>
-              </button>
-            )}
-          </div>
+      {/* Pending approvals are already in the bar and above the message field. */}
+      {isSimple && healthIssuesCount > 0 && onOpenHealth && (
+        <div className="flex w-full shrink-0 flex-wrap items-center gap-x-2 border-b border-[var(--lb-border)] px-2 py-1 sm:px-4">
+          <button type="button" onClick={onOpenHealth} className="lb-quiet-btn">
+            <span aria-hidden="true" className="lb-dot" data-tone="bad" />
+            {t('routinesAlert', { n: healthIssuesCount })}
+          </button>
         </div>
       )}
 
-      {/* Compact Thread Context Ribbon (Advanced / Dev mode only) */}
-      {!isSimple && visibleThread && (
-        <div className="lb-header-surface flex w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2">
-            {isWhatsApp && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-2xs lb-text-muted">
-                <Smartphone className="h-3 w-3" />
-                WhatsApp
-              </span>
-            )}
-            {visibleThread.summary && (
-              <span className="hidden font-mono text-2xs text-[var(--lb-text-dim)] sm:inline">
-                {t('summaryActive')}
-              </span>
-            )}
-            {lastCacheTokens !== null && lastCacheTokens > 0 && (
-              <span className="hidden font-mono text-2xs text-emerald-300/85 tabular-nums md:inline">
-                KV-cache {lastCacheTokens}t
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {/* Desktop inline selectors; mobile toggles collapsible controls drawer */}
-            <div className="hidden items-center gap-1.5 md:flex">
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as 'chat' | 'architect' | 'small_task')}
-                aria-label={t('routingMode')}
-                className="neu-well rounded-lg px-2.5 py-1 font-mono text-2xs text-[color:var(--lb-gold-hi)] focus:outline-none"
-              >
-                <option value="chat">chat · Auto (Neon / Claude)</option>
-                <option value="architect">architect · Neon XHigh</option>
-                <option value="small_task">small_task · Fast (Hydrogen)</option>
-              </select>
-
-              <select
-                value={visibleThread.pinned_slot ?? ''}
-                onChange={(e) => handlePin(e.target.value)}
-                aria-label={t('pinnedModel')}
-                className="neu-well rounded-lg px-2.5 py-1 font-mono text-2xs text-[var(--lb-text)] focus:outline-none"
-              >
-                <option value="">Auto KV-affinity</option>
-                {slots.map((s) => (
-                  <option key={s.slot_id} value={s.slot_id}>
-                    {s.slot_id}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                onClick={toggleAutonomy}
-                className={`neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-2xs ${
-                  visibleThread.autonomy_mode === 'auto'
-                    ? 'border-[color:var(--lb-accent)]/45 text-[color:var(--lb-gold-hi)]'
-                    : 'text-[var(--lb-text-muted)]'
-                }`}
-              >
-                {visibleThread.autonomy_mode === 'auto' ? (
-                  <>
-                    <Zap className="h-3 w-3" /> auto
-                  </>
-                ) : (
-                  <>
-                    <Shield className="h-3 w-3" /> balanced
-                  </>
-                )}
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowControls((v) => !v)}
-              aria-label={t('modelAutonomyOptions')}
-              className={`neu-btn inline-flex max-w-[160px] items-center gap-1 rounded-lg px-2.5 py-1.5 font-mono text-2xs md:hidden ${
-                showControls ? 'neu-active lb-text-accent' : 'lb-text-muted'
-              }`}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{visibleThread.pinned_slot || role}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Mobile Collapsible Model / Autonomy Sheet (Advanced mode only) */}
-      {!isSimple && visibleThread && showControls && (
-        <div className="lb-sidebar-surface w-full shrink-0 space-y-2 border-b px-3 py-2.5 md:hidden">
-          <div className="grid grid-cols-2 gap-2">
-            <label className="min-w-0 space-y-1">
-              <span className="block font-mono text-2xs uppercase text-[var(--lb-text-dim)]">{t('role')}</span>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as 'chat' | 'architect' | 'small_task')}
-                className="neu-well min-w-0 w-full max-w-full rounded-lg px-2.5 py-2 font-mono text-xs text-[color:var(--lb-gold-hi)] focus:outline-none"
-              >
-                <option value="chat">chat · Auto (Neon / Claude)</option>
-                <option value="architect">architect · Neon XHigh</option>
-                <option value="small_task">small_task · Fast (Hydrogen)</option>
-              </select>
-            </label>
-            <label className="min-w-0 space-y-1">
-              <span className="block font-mono text-2xs uppercase text-[var(--lb-text-dim)]">{t('model')}</span>
-              <select
-                value={visibleThread.pinned_slot ?? ''}
-                onChange={(e) => handlePin(e.target.value)}
-                className="neu-well min-w-0 w-full max-w-full rounded-lg px-2.5 py-2 font-mono text-xs text-[var(--lb-text-muted)] focus:outline-none"
-              >
-                <option value="">Auto KV-affinity</option>
-                {slots.map((s) => (
-                  <option key={s.slot_id} value={s.slot_id}>
-                    {s.slot_id}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={toggleAutonomy}
-              className={`neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs ${
-                visibleThread.autonomy_mode === 'auto'
-                  ? 'border-[color:var(--lb-accent)]/45 text-[color:var(--lb-gold-hi)]'
-                  : 'text-[var(--lb-text-muted)]'
-              }`}
-            >
-              {visibleThread.autonomy_mode === 'auto' ? (
-                <>
-                  <Zap className="h-3.5 w-3.5" /> {t('autoMode')}
-                </>
-              ) : (
-                <>
-                  <Shield className="h-3.5 w-3.5" /> {t('balancedMode')}
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenMemory}
-              className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs text-[color:var(--lb-accent)]"
-            >
-              <Database className="h-3.5 w-3.5" /> {t('memory')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Message Stream */}
-      <div ref={scrollRef} className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
-        <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
+      <div ref={scrollRef} className="lb-scroll-y lb-chat-scroll min-w-0 flex-1">
+        <div ref={contentRef} className="lb-chat-col flex min-h-full flex-col">
           {loadingMsgs && messages.length === 0 && !waiting && !liveTurn ? (
-            <div className="space-y-4 py-8">
-              <div className="neu-card ml-auto h-14 w-2/3 animate-pulse rounded-2xl" />
-              <div className="neu-well h-28 w-5/6 animate-pulse rounded-2xl" />
+            <div className="space-y-6 py-4" aria-hidden="true">
+              <div className="ml-auto h-12 w-1/2 animate-pulse rounded-[14px] bg-[var(--lb-hover)]" />
+              <div className="space-y-3">
+                {[92, 84, 60].map((w) => (
+                  <div key={w} className="h-4 animate-pulse rounded bg-[var(--lb-hover)]" style={{ width: `${w}%` }} />
+                ))}
+              </div>
             </div>
           ) : showWelcome ? (
-            /* Hero Empty State — theONEBOT Voxel Mascot in Companion, 3D ring in Dev */
-            <div data-welcome className="my-auto flex flex-col items-center justify-center py-8 text-center sm:py-14">
-              <MascotHub size={132} side="below" />
-
-              <h2 translate="no" className="lb-gold-glow mt-5 text-2xl font-bold tracking-tight sm:text-3xl">
-                {isSimple ? 'theONEBOT' : 'theONEBOT'}
+            <div data-welcome className="my-auto flex flex-col items-center py-4">
+              <MascotHub size={88} side="below" />
+              <h2 className="mt-6 text-center text-xl font-semibold tracking-tight text-balance lb-text sm:text-2xl">
+                {t('welcomeTitle')}
               </h2>
-              <p className="mt-1.5 font-mono text-2xs uppercase tracking-[0.18em] lb-text-accent">
-                {isSimple ? t('companion') : tc('brandTagline')}
-              </p>
-              <p className="mt-3 max-w-md text-sm leading-relaxed lb-text-muted">
-                {isSimple
-                  ? t('introSimple')
-                  : t('introDev')}
+              <p className="mt-2 max-w-[44ch] text-center text-sm leading-relaxed text-pretty lb-text-muted">
+                {isSimple ? t('introSimple') : t('introDev')}
               </p>
 
-              {/* Quick Starter Prompts */}
-              <div className="mt-6 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div className="mt-8 w-full max-w-[36rem] divide-y divide-[var(--lb-border)]">
                 {starterPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => void sendText(prompt)}
-                    className="neu-card min-h-[56px] min-w-0 rounded-2xl p-4 text-left text-sm leading-snug transition sm:text-xs sm:leading-relaxed"
-                  >
+                  <button key={prompt} type="button" onClick={() => void sendText(prompt)} className="lb-starter">
                     {prompt}
                   </button>
                 ))}
+                {isSimple && onOpenProjects && (
+                  <button type="button" onClick={onOpenProjects} className="lb-starter">
+                    {t('openProjects')}
+                    <span className="mt-0.5 block text-xs lb-text-dim">{t('openProjectsHint')}</span>
+                  </button>
+                )}
               </div>
 
-              {/* Direct projects shortcut (Simple mode) */}
-              {isSimple && onOpenProjects && (
-                <div className="mt-5 w-full max-w-2xl">
-                  <button
-                    type="button"
-                    onClick={onOpenProjects}
-                    className="neu-btn flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left transition"
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-3">
-                      <span className="neu-well flex h-9 w-9 shrink-0 items-center justify-center rounded-xl">
-                        <Sparkles aria-hidden="true" className="h-4 w-4 lb-text-accent" />
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block text-sm font-semibold">
-                          {t('openProjects')}
-                        </span>
-                        <span className="block truncate text-xs lb-text-muted">
-                          {t('openProjectsHint')}
-                        </span>
-                      </span>
-                    </span>
-                    <span className="shrink-0 text-xs font-semibold lb-text-accent">{t('open')}</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Direct Project Chips (Dev mode only) */}
               {!isSimple && projects.length > 0 && (
-                <div className="mt-6 w-full max-w-2xl">
-                  <p className="mb-2.5 font-mono text-2xs uppercase tracking-[0.15em] lb-text-dim">
-                    {t('quickProjects')}
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {projects.slice(0, 6).map((p) => (
-                      <button
-                        key={p.project_id}
-                        type="button"
-                        onClick={() => onOpenProject(p.project_id)}
-                        className="neu-btn inline-flex max-w-full items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs"
-                      >
-                        <FolderGit2 className="h-3.5 w-3.5 shrink-0 lb-text-accent" />
-                        <span className="truncate">{p.project_id}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <p className="mt-6 flex max-w-[36rem] flex-wrap items-center justify-center gap-x-1 text-xs lb-text-dim">
+                  <span className="mr-1">{t('quickProjects')}</span>
+                  {projects.slice(0, 5).map((p) => (
+                    <button
+                      key={p.project_id}
+                      type="button"
+                      onClick={() => onOpenProject(p.project_id)}
+                      className="lb-quiet-btn !px-2 !text-xs"
+                    >
+                      {p.name || p.project_id}
+                    </button>
+                  ))}
+                </p>
               )}
             </div>
           ) : (
-            <div className="w-full min-w-0 space-y-5 pb-4">
+            <div className="w-full min-w-0 space-y-7">
               {messages.map((m) => (
                 <ThreadMessageRow
                   key={m.msg_id}
@@ -995,6 +826,7 @@ export function ThreadsView({
                   copied={copiedId === m.msg_id}
                   noTextLabel={t('noTextReply')}
                   copyReplyLabel={t('copyReply')}
+                  tokensLabel={tokensLabel}
                   onCopy={handleCopyMessage}
                 />
               ))}
@@ -1002,10 +834,8 @@ export function ThreadsView({
               {/* On its way: gone as soon as the saved copy is in the list above */}
               {unsaved.map((p) => (
                 <article key={p.tempId} className="lb-msg-row flex justify-end">
-                  <div className="neu-card lb-msg-bubble max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
-                    <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14.5px] leading-relaxed">
-                      {p.content}
-                    </p>
+                  <div className="lb-msg-bubble">
+                    <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{p.content}</p>
                   </div>
                 </article>
               ))}
@@ -1015,29 +845,21 @@ export function ThreadsView({
                   key={liveTurn.taskId}
                   turn={liveTurn}
                   steps={stepsByTask[liveTurn.taskId]}
-                  avatar={
-                    <div className="neu-well mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl">
-                      <RingEmblem className="h-5 w-5" />
-                    </div>
-                  }
-                  bodyClassName="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-3.5 py-3 sm:px-4"
+                  bodyClassName="lb-reply neu-card min-w-0 max-w-full overflow-hidden px-4 py-3"
                 />
               )}
 
-              {/* Inline Approval Feedback */}
               {approvalNotice && (
-                <div
-                  role="status"
-                  className="flex items-center justify-between gap-2 border-l-2 border-emerald-500/60 py-1 pl-3 text-[13px] lb-text-muted"
-                >
-                  <span className="min-w-0 break-words">{approvalNotice}</span>
+                <div role="status" className="flex items-center gap-2.5 text-sm lb-text-muted">
+                  <span aria-hidden="true" className="lb-dot" data-tone="ok" />
+                  <span className="min-w-0 flex-1 break-words">{approvalNotice}</span>
                   <button
                     type="button"
                     aria-label={t('dismissNotice')}
                     onClick={() => setApprovalNotice(null)}
-                    className="shrink-0 rounded-md px-1.5 py-0.5 text-[var(--lb-text-dim)] hover:text-[var(--lb-text)]"
+                    className="lb-icon-btn"
                   >
-                    ×
+                    <CloseIcon size={16} />
                   </button>
                 </div>
               )}
@@ -1047,27 +869,24 @@ export function ThreadsView({
       </div>
       <ToNewest show={away} onClick={() => toBottom('smooth')} />
 
-      {/* Floating Theme-Adaptive Composer with Token Saver (LCC 0-token) & KV-Cache Indicator */}
-      <div className="w-full shrink-0 px-3 pt-2 pb-2.5 sm:px-6 sm:pb-3">
-        <div className="mx-auto w-full max-w-3xl">
+      <div className="lb-composer-dock w-full shrink-0 px-4 sm:px-6">
+        <div className="lb-chat-col">
           {error && (
-            <div className="mb-2 rounded-xl border border-rose-500/35 bg-rose-950/50 px-3 py-2 font-mono text-xs text-rose-200">
+            <p role="alert" className="mb-2 px-1 text-sm text-[var(--lb-danger)]">
               {error}
-            </div>
+            </p>
           )}
 
           {turnNotice && (
-            <div
-              role="alert"
-              className={`mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-3 py-2 text-xs ${
-                turnNotice.kind === 'error'
-                  ? 'border-rose-500/35 bg-rose-950/50 text-rose-200'
-                  : 'border-amber-500/35 bg-amber-950/50 text-amber-100'
-              }`}
-            >
-              <span className="min-w-0 flex-1 basis-56 break-words">
-                {turnNotice.kind === 'error' && <span className="block text-[13px]">{t('turnFailed')}</span>}
-                <span className={turnNotice.kind === 'error' ? 'mt-0.5 block opacity-70' : undefined}>
+            <div role="alert" className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-sm">
+              <span
+                aria-hidden="true"
+                className="lb-dot"
+                data-tone={turnNotice.kind === 'error' ? 'bad' : 'ask'}
+              />
+              <span className="min-w-0 flex-1 basis-56 break-words lb-text">
+                {turnNotice.kind === 'error' && <span className="block">{t('turnFailed')}</span>}
+                <span className={turnNotice.kind === 'error' ? 'block text-xs lb-text-dim' : undefined}>
                   {turnNotice.text}
                 </span>
               </span>
@@ -1078,7 +897,7 @@ export function ThreadsView({
                     carriedDraft = draft;
                     onOpenSetup();
                   }}
-                  className="neu-btn-gold min-h-[36px] shrink-0 px-3 py-1.5 text-xs font-semibold pointer-coarse:min-h-[44px]"
+                  className="neu-btn-gold min-h-[36px] shrink-0 px-3.5 text-sm font-medium pointer-coarse:min-h-[44px]"
                 >
                   {t('openSetup')}
                 </button>
@@ -1087,19 +906,19 @@ export function ThreadsView({
                 type="button"
                 aria-label={t('dismissNotice')}
                 onClick={() => setTurnNotice(null)}
-                className="shrink-0 rounded-md px-1.5 py-0.5 opacity-70 hover:opacity-100"
+                className="lb-icon-btn"
               >
-                ×
+                <CloseIcon size={16} />
               </button>
             </div>
           )}
 
           {optSummary && (
-            <div className="neu-well mb-2 flex items-center justify-between gap-2 px-3 py-1.5 font-mono text-2xs">
-              <span className="text-emerald-400 tabular-nums">
+            <div className="mb-1 flex items-center justify-between gap-2 px-1 text-xs lb-text-muted">
+              <span className="tabular-nums">
                 {optSummary.saved > 0
                   ? t('tokensSaved', { saved: optSummary.saved, method: optSummary.method.toUpperCase() })
-                  : t('alreadyCompact', { method: optSummary.method })}
+                  : t('alreadyCompact')}
               </span>
               {undoDraft !== null && (
                 <button
@@ -1109,9 +928,8 @@ export function ThreadsView({
                     setUndoDraft(null);
                     setOptSummary(null);
                   }}
-                  className="inline-flex items-center gap-1 lb-text-accent hover:underline"
+                  className="lb-quiet-btn"
                 >
-                  <Undo2 className="h-3 w-3" />
                   {t('undo')}
                 </button>
               )}
@@ -1120,147 +938,163 @@ export function ThreadsView({
 
           <div className={watchMode ? 'lb-watch-panel' : undefined}>
             {watchMode && (
-                <AgentWatch
-                  state={watchState}
-                  face={<MascotHub size={60} side="above" face={<MascotBody state={watchState} size={60} />} />}
-                  headline={
-                    watchMode === 'approval'
-                      ? t('needYourOk')
-                      : watchMode === 'parked'
-                        ? t('parkedTitle')
-                        : headlineFor(watchStage, lastStep)
-                  }
-                  startedAtSec={watchMode === 'running' ? watchStartSec ?? undefined : undefined}
-                  resumeAtSec={watchMode === 'parked' ? parkedTask?.resume_at ?? undefined : undefined}
-                  onStop={watchMode === 'parked' && parkedTask ? () => void cancelParked(parkedTask.task_id) : undefined}
-                  stopping={cancellingId !== null && cancellingId === parkedTask?.task_id}
-                  subline={
-                    watchMode === 'approval'
-                      ? threadApprovals.length === 1
-                        ? t('oneCommandWaiting')
-                        : t('manyRequestsWaiting', { n: threadApprovals.length })
-                      : watchMode === 'parked'
-                        ? t('parkedLine')
-                        : `theONEBOT${watchSteps.length > 0 ? ` · ${t('stepCount', { n: watchSteps.length })}` : ''}`
-                  }
-                  steps={watchMode === 'running' ? watchSteps : []}
-                >
-                  {watchMode === 'approval' ? approvalCards : null}
-                </AgentWatch>
+              <AgentWatch
+                state={watchState}
+                face={<MascotHub size={40} side="above" face={<MascotBody state={watchState} size={40} />} />}
+                headline={
+                  watchMode === 'approval'
+                    ? t('needYourOk')
+                    : watchMode === 'parked'
+                      ? t('parkedTitle')
+                      : headlineFor(watchStage, lastStep)
+                }
+                startedAtSec={watchMode === 'running' ? watchStartSec ?? undefined : undefined}
+                resumeAtSec={watchMode === 'parked' ? parkedTask?.resume_at ?? undefined : undefined}
+                onStop={watchMode === 'parked' && parkedTask ? () => void cancelParked(parkedTask.task_id) : undefined}
+                stopping={cancellingId !== null && cancellingId === parkedTask?.task_id}
+                subline={
+                  watchMode === 'approval'
+                    ? threadApprovals.length === 1
+                      ? t('oneCommandWaiting')
+                      : t('manyRequestsWaiting', { n: threadApprovals.length })
+                    : watchMode === 'parked'
+                      ? t('parkedLine')
+                      : watchSteps.length > 0
+                        ? t('stepCount', { n: watchSteps.length })
+                        : 'theONEBOT'
+                }
+                steps={watchMode === 'running' ? watchSteps : []}
+              >
+                {watchMode === 'approval' ? approvalCards : null}
+              </AgentWatch>
             )}
-          <form onSubmit={handleSubmit} className={watchMode ? 'px-2 pb-2 pt-2.5 sm:px-2.5' : 'neu-composer p-2 sm:p-2.5'}>
-            {!watchMode && !showWelcome && <MascotLine here={activeId} />}
-            <div className="flex items-start gap-1">
-            {!watchMode && !showWelcome && <MascotHub size={44} side="above" />}
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                if (optSummary) setOptSummary(null);
-              }}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                isSimple
-                  ? t('placeholderSimple')
-                  : isWhatsApp
-                    ? t('placeholderWhatsApp')
-                    : t('placeholderDev')
-              }
-              className="max-h-40 w-full resize-none overflow-y-hidden bg-transparent px-2.5 py-2 text-[16px] leading-relaxed focus:outline-none sm:text-[14.5px]"
-            />
-            </div>
+            <form
+              onSubmit={handleSubmit}
+              data-testid="chat-composer"
+              className={watchMode ? 'p-2' : 'neu-composer p-2'}
+            >
+              {!watchMode && !showWelcome && <MascotLine here={activeId} />}
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  if (optSummary) setOptSummary(null);
+                }}
+                onKeyDown={handleKeyDown}
+                aria-label={t('messageField')}
+                placeholder={
+                  isSimple
+                    ? t('placeholderSimple')
+                    : isWhatsApp
+                      ? t('placeholderWhatsApp')
+                      : t('placeholderDev')
+                }
+                className="block max-h-40 min-h-[44px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-2 text-[16px] leading-relaxed lb-text focus:outline-none sm:text-[15px]"
+              />
 
-            <div className="mt-1 flex items-center justify-between gap-2 px-1.5 pt-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {!isSimple && (
-                  <button
-                    type="button"
-                    onClick={onOpenMemory}
-                    title={t('searchMemoryTitle')}
-                    className="neu-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-2xs font-medium"
-                  >
-                    <Database className="h-3.5 w-3.5 lb-text-accent" />
-                    <span className="hidden sm:inline">{t('memory')}</span>
-                  </button>
-                )}
-
-                {!isSimple && draft.trim().length >= 240 && (
-                  <button
-                    type="button"
-                    disabled={optimizing || sending}
-                    onClick={() => void optimizeDraft()}
-                    title={t('compactTitle')}
-                    className="neu-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 font-mono text-2xs disabled:opacity-50"
-                  >
-                    <Minimize2 className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>{optimizing ? t('compacting') : t('compactLcc')}</span>
-                  </button>
-                )}
-
-                {!isSimple && draft.trim().length > 0 && (
-                  <span
-                    title={t('tokenEstimateTitle')}
-                    className="font-mono text-2xs lb-text-muted tabular-nums"
-                  >
-                    ~{Math.ceil(draft.length / 4)} tok
-                  </span>
-                )}
-
-                {!isSimple &&
-                  (() => {
-                    const lastAsst = [...messages].reverse().find((m) => m.role === 'assistant');
-                    const rem = lastAsst ? 300 - Math.max(0, nowTick - lastAsst.created_at) : 0;
-                    if (rem <= 0 || !lastAsst?.slot_id) return null;
-                    return (
-                      <span
-                        title={t('kvWarmTitle', { slot: lastAsst.slot_id, sec: rem })}
-                        className="hidden items-center gap-1 font-mono text-2xs text-emerald-400 tabular-nums sm:inline-flex"
-                      >
-                        <Zap className="h-3 w-3" />
-                        KV {Math.ceil(rem / 60)}m · {lastAsst.slot_id}
-                      </span>
-                    );
-                  })()}
-
-                {isWhatsApp && (
-                  <label className="neu-well inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-xs text-emerald-400">
-                    <input
-                      type="checkbox"
-                      checked={mirrorWhatsapp}
-                      onChange={(e) => setMirrorWhatsapp(e.target.checked)}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-0.5">
+                  {!watchMode && !showWelcome && <MascotHub size={28} side="above" />}
+                  {!isSimple && (
+                    <QuietMenu
+                      label={t('modelAutonomyOptions')}
+                      groups={modelMenu}
+                      footer={
+                        modelNotes.length > 0
+                          ? modelNotes.map((line) => (
+                              <span key={line} className="block">
+                                {line}
+                              </span>
+                            ))
+                          : undefined
+                      }
+                      trigger={
+                        <>
+                          <span className="truncate">{pinnedSlot ?? roleLabel}</span>
+                          <ChevronDownIcon size={16} className="shrink-0 lb-text-dim" />
+                        </>
+                      }
+                      triggerClassName="lb-quiet-btn min-w-0 !gap-1 !px-2"
+                      testId="chat-model-menu"
                     />
-                    <span>{isSimple ? t('sendOnWhatsApp') : t('mirrorWa')}</span>
-                  </label>
-                )}
-              </div>
+                  )}
+                  {!isSimple && visibleThread && (
+                    <QuietMenu
+                      label={t('autonomy')}
+                      groups={autonomyMenu}
+                      trigger={
+                        <>
+                          {/* On a phone there is room for the words or the drawing: the words say more. */}
+                          {runsAlone ? <BoltIcon size={16} className="shrink-0 max-sm:hidden" /> : <ShieldIcon size={16} className="shrink-0 max-sm:hidden" />}
+                          <span className="truncate">{runsAlone ? t('autoMode') : t('balancedMode')}</span>
+                        </>
+                      }
+                      triggerClassName="lb-quiet-btn min-w-0 !gap-1.5 !px-2"
+                      testId="chat-autonomy-menu"
+                    />
+                  )}
+                  {isWhatsApp && (
+                    <label className="inline-flex min-h-[36px] min-w-0 cursor-pointer items-center gap-2 px-2 text-xs lb-text-muted">
+                      <input
+                        type="checkbox"
+                        checked={mirrorWhatsapp}
+                        onChange={(e) => setMirrorWhatsapp(e.target.checked)}
+                        className="accent-[color:var(--lb-accent)]"
+                      />
+                      <span className="truncate">{t('sendOnWhatsApp')}</span>
+                    </label>
+                  )}
+                  {!isSimple && draft.trim().length >= 240 && (
+                    <button
+                      type="button"
+                      disabled={optimizing || sending}
+                      onClick={() => void optimizeDraft()}
+                      title={t('compactTitle')}
+                      className="lb-quiet-btn min-w-0 !px-2"
+                    >
+                      <span className="truncate">
+                        {optimizing ? t('compacting') : t('compactLcc', { n: Math.ceil(draft.length / 4) })}
+                      </span>
+                    </button>
+                  )}
+                </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
-                <MicButton
-                  key={activeId ?? 'none'}
-                  disabled={sending}
-                  onError={setError}
-                  onTranscript={(text) => {
-                    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-                    if (optSummary) setOptSummary(null);
-                    textareaRef.current?.focus();
-                  }}
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim()}
-                  aria-label={t('sendMessage')}
-                  className="neu-btn-gold flex h-11 w-11 shrink-0 items-center justify-center disabled:opacity-40 sm:w-auto sm:gap-1.5 sm:px-4"
-                >
-                  <ArrowUp className="h-4 w-4 stroke-[2.5]" />
-                  <span className="hidden text-xs font-semibold sm:inline">
-                    {sending ? t('sending') : t('send')}
-                  </span>
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  {!isSimple && (
+                    <button
+                      type="button"
+                      onClick={onOpenMemory}
+                      title={t('searchMemoryTitle')}
+                      aria-label={t('searchMemoryTitle')}
+                      className="lb-icon-btn max-sm:!hidden"
+                    >
+                      <MemoryIcon size={18} />
+                    </button>
+                  )}
+                  <MicButton
+                    key={activeId ?? 'none'}
+                    disabled={sending}
+                    onError={setError}
+                    onTranscript={(text) => {
+                      setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
+                      if (optSummary) setOptSummary(null);
+                      textareaRef.current?.focus();
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!draft.trim()}
+                    aria-label={t('sendMessage')}
+                    title={t('sendMessage')}
+                    className="lb-send"
+                  >
+                    <SendIcon size={18} />
+                  </button>
+                </div>
               </div>
-            </div>
-          </form>
+            </form>
           </div>
         </div>
       </div>

@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ArrowDown,
-  ArrowDownToLine,
-  ArrowUp,
-  MessageSquare,
-  Search,
-  User,
-  X,
-} from 'lucide-react';
+  ArrowDownIcon,
+  BoardIcon,
+  CloseIcon,
+  SearchIcon,
+  SendIcon,
+  UserIcon,
+} from '../../components/icons/OnebotIcons';
 import type { SwarmMessage, SwarmMessageKind, SwarmNode } from '../../api/swarm';
 import { Fellow } from '../../components/Fellow';
 import { useT } from '../../i18n';
@@ -25,10 +25,14 @@ interface SwarmBoardPanelProps {
   swarmId: string;
   selectedNodeKey: string | null;
   onSelectNode: (nodeKey: string) => void;
+  /** Where the search button goes (the tab strip), so the board adds no row of its own. */
+  toolsSlot?: HTMLElement | null;
 }
 
 const VALID_ARCHETYPES = new Set<Archetype>(['pip', 'sage', 'grak', 'wren', 'rook', 'nib']);
 const MENTION_SPLIT_RE = /(@[a-zA-Z0-9_-]+)/g;
+/** The `@…` being typed right before the caret. */
+const OPEN_MENTION_RE = /(?:^|[\s(])@([a-zA-Z0-9_-]*)$/;
 const FIRST_MENTION_RE = /(?:^|[^a-zA-Z0-9_.-])@([a-zA-Z0-9_-]+)/;
 
 function safeArchetype(raw?: string | null): Archetype {
@@ -62,21 +66,15 @@ function kindLabelKey(kind: SwarmMessageKind) {
   }
 }
 
+/** Only what changes how a post is read gets a colour. */
 function kindTextClass(kind: SwarmMessageKind): string {
-  switch (kind) {
-    case 'plan':
-      return 'lb-text-accent';
-    case 'blocker':
-      return 'text-amber-300';
-    case 'summary':
-      return 'text-emerald-300';
-    case 'review':
-      return 'text-sky-300';
-    case 'handoff':
-      return 'lb-text-muted';
-    default:
-      return 'lb-text-dim';
-  }
+  if (kind === 'blocker') return 'lb-text-accent';
+  return 'lb-text-dim';
+}
+
+interface MentionOption {
+  token: string;
+  hint: string;
 }
 
 interface IndexedPost {
@@ -89,11 +87,14 @@ export function SwarmBoardPanel({
   swarmId,
   selectedNodeKey,
   onSelectNode,
+  toolsSlot = null,
 }: SwarmBoardPanelProps) {
   const t = useT(swarmMsg);
+  const mentionListId = useId();
   const nodes = useSwarmNodes(swarmId);
   const messages = useSwarmMessages(swarmId);
 
+  const [findOpen, setFindOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [memberFilter, setMemberFilter] = useState('');
   const [follow, setFollow] = useState(true);
@@ -105,24 +106,36 @@ export function SwarmBoardPanel({
   const feedRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const programmaticScrollRef = useRef(false);
+  /** Following stops by itself when you scroll up and comes back at the end, unless you turned it off. */
+  const followOffByHand = useRef(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionAt, setMentionAt] = useState(0);
 
-  const { nodesByKey, nodesByLower, quickMentions } = useMemo(() => {
+  const { nodesByKey, nodesByLower, mentionOptions } = useMemo(() => {
     const byKey = new Map<string, SwarmNode>();
     const byLower = new Map<string, SwarmNode>();
     for (const n of nodes) {
       byKey.set(n.node_key, n);
       byLower.set(n.node_key.toLowerCase(), n);
     }
-    const activeKeys = nodes
-      .filter((n) => effectiveMemberState(n) !== 'killed')
-      .slice(0, 4)
-      .map((n) => n.node_key);
-    return {
-      nodesByKey: byKey,
-      nodesByLower: byLower,
-      quickMentions: ['coordinator', 'all', ...activeKeys],
-    };
-  }, [nodes]);
+    const options: MentionOption[] = [
+      { token: 'coordinator', hint: t('swarmCoordinator') },
+      { token: 'all', hint: t('boardFilterAll') },
+      ...nodes
+        .filter((n) => effectiveMemberState(n) !== 'killed')
+        .map((n) => ({ token: n.node_key, hint: n.title })),
+    ];
+    return { nodesByKey: byKey, nodesByLower: byLower, mentionOptions: options };
+  }, [nodes, t]);
+
+  const mentionMatches = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    return mentionOptions
+      .filter((o) => o.token.toLowerCase().includes(q) || o.hint.toLowerCase().includes(q))
+      .slice(0, 7);
+  }, [mentionQuery, mentionOptions]);
+  const mentionOpen = mentionMatches.length > 0;
 
   const orderedPosts = useMemo<IndexedPost[]>(() => {
     const decorated = messages.map((msg, idx) => ({
@@ -210,7 +223,7 @@ export function SwarmBoardPanel({
     const el = composerRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 108)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [draft]);
 
   const handleFeedScroll = () => {
@@ -222,10 +235,13 @@ export function SwarmBoardPanel({
     setScrolledUp(isAway);
     if (isAway && follow) {
       setFollow(false);
+    } else if (!isAway && !follow && !followOffByHand.current) {
+      setFollow(true);
     }
   };
 
   const jumpToLatest = () => {
+    followOffByHand.current = false;
     setFollow(true);
     setScrolledUp(false);
     const el = feedRef.current;
@@ -238,13 +254,42 @@ export function SwarmBoardPanel({
     }
   };
 
-  const insertMention = (token: string) => {
-    const tag = `@${token} `;
-    setDraft((prev) => {
-      if (!prev.trim()) return tag;
-      return prev.endsWith(' ') || prev.endsWith('\n') ? `${prev}${tag}` : `${prev} ${tag}`;
+  /** Reads the `@…` before the caret and opens or closes the list of names. */
+  const syncMention = () => {
+    const el = composerRef.current;
+    if (!el) return;
+    const match = el.value.slice(0, el.selectionStart).match(OPEN_MENTION_RE);
+    setMentionQuery(match ? match[1] : null);
+    setMentionAt(0);
+  };
+
+  const pickMention = (token: string) => {
+    const el = composerRef.current;
+    const caret = el?.selectionStart ?? draft.length;
+    const before = draft.slice(0, caret).replace(/@[a-zA-Z0-9_-]*$/, '');
+    const after = draft.slice(caret).replace(/^ /, '');
+    const next = `${before}@${token} `;
+    setDraft(next + after);
+    setMentionQuery(null);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(next.length, next.length);
     });
-    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const startMention = () => {
+    const el = composerRef.current;
+    const caret = el?.selectionStart ?? draft.length;
+    const before = draft.slice(0, caret);
+    const gap = before && !/\s$/.test(before) ? ' ' : '';
+    const next = `${before}${gap}@`;
+    setDraft(next + draft.slice(caret));
+    setMentionQuery('');
+    setMentionAt(0);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(next.length, next.length);
+    });
   };
 
   const submitPost = async () => {
@@ -264,12 +309,14 @@ export function SwarmBoardPanel({
       }
     }
     setDraft('');
+    setMentionQuery(null);
     try {
       await swarmStore.postBoardMessage(swarmId, {
         body: trimmed,
         to_node: inferredTarget,
         kind: 'steer',
       });
+      followOffByHand.current = false;
       setFollow(true);
     } catch (err) {
       setDraft(trimmed);
@@ -293,14 +340,14 @@ export function SwarmBoardPanel({
             key={idx}
             type="button"
             onClick={() => onSelectNode(targetNode.node_key)}
-            className="inline font-mono font-semibold lb-text-accent hover:underline"
+            className="lb-code inline font-medium lb-text underline decoration-[var(--lb-border-strong)] underline-offset-4 hover:decoration-current"
           >
             {part}
           </button>
         );
       }
       return (
-        <span key={idx} className="font-mono font-semibold lb-text-accent">
+        <span key={idx} className="lb-code font-medium lb-text">
           {part}
         </span>
       );
@@ -329,9 +376,9 @@ export function SwarmBoardPanel({
     return (
       <span
         aria-hidden="true"
-        className="neu-well mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-accent"
+        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center lb-text-muted"
       >
-        <User className="h-3.5 w-3.5" />
+        <UserIcon size={20} />
       </span>
     );
   };
@@ -342,216 +389,216 @@ export function SwarmBoardPanel({
     if (lower === 'monitor') return t('membersKindMonitor');
     if (lower === 'user') return t('boardSenderYou');
     const worker = nodesByLower.get(lower);
-    return worker ? worker.node_key : fromNode;
+    return worker ? worker.title : fromNode;
   };
 
+  const filtering = Boolean(search.trim() || memberFilter);
+
+  const findButton = (
+    <button
+      type="button"
+      data-testid="swarm-board-find"
+      aria-expanded={findOpen}
+      aria-label={t('boardFind')}
+      title={t('boardFind')}
+      onClick={() => {
+        if (findOpen) {
+          setSearch('');
+          setMemberFilter('');
+        }
+        setFindOpen((v) => !v);
+      }}
+      className="lb-icon-btn"
+    >
+      {findOpen ? <CloseIcon size={18} /> : <SearchIcon size={18} />}
+      {filtering && !findOpen && (
+        <span aria-hidden="true" className="lb-dot absolute top-1.5 right-1.5" data-tone="ask" />
+      )}
+    </button>
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--lb-well)]">
-      {/* Compact Toolbar: Search + Member Filter + Follow */}
-      <div className="flex items-center gap-1.5 border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2">
-        <div className="neu-well relative flex min-w-[120px] flex-1 items-center rounded-[var(--lb-radius-btn)] px-2">
-          <Search className="h-3.5 w-3.5 shrink-0 lb-text-dim" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t('boardSearchPlaceholder')}
-            className="min-w-0 flex-1 bg-transparent px-1.5 py-1 text-xs lb-text placeholder:text-[var(--lb-text-dim)] focus:outline-none"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch('')}
-              aria-label={t('boardFilterAll')}
-              className="lb-text-dim hover:lb-text"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
-        </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {toolsSlot && createPortal(findButton, toolsSlot)}
 
-        <select
-          aria-label={t('boardFilterMemberLabel')}
-          value={memberFilter}
-          onChange={(e) => setMemberFilter(e.target.value)}
-          className="neu-well w-[98px] shrink-0 truncate rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text focus:outline-none sm:w-[116px]"
-        >
-          <option value="">{t('boardFilterAll')}</option>
-          <option value="coordinator">{t('swarmCoordinator')}</option>
-          <option value="monitor">{t('membersKindMonitor')}</option>
-          {nodes.map((n) => (
-            <option key={n.node_key} value={n.node_key}>
-              @{n.node_key}
-            </option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          data-testid="swarm-board-follow"
-          aria-pressed={follow}
-          onClick={() => (follow ? setFollow(false) : jumpToLatest())}
-          className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs transition ${
-            follow ? 'neu-active lb-text-accent font-semibold' : 'neu-btn lb-text-muted'
-          }`}
-        >
-          <ArrowDownToLine className="h-3 w-3" />
-          <span>{t('boardFollow')}</span>
-        </button>
-      </div>
-
-      {/* Chronological Feed */}
-      <div
-        ref={feedRef}
-        onScroll={handleFeedScroll}
-        className="lb-scroll-y relative flex-1 space-y-2 p-3"
-      >
-        {orderedPosts.length === 0 ? (
-          <div className="neu-card mx-auto my-8 flex max-w-sm flex-col items-center rounded-[var(--lb-radius-card)] p-6 text-center">
-            <MessageSquare className="h-7 w-7 lb-text-accent opacity-70" />
-            <p className="mt-2 text-xs font-semibold lb-text">{t('boardEmptyTitle')}</p>
-            <p className="mt-1 text-2xs leading-relaxed lb-text-muted">{t('boardEmptyHint')}</p>
+      {findOpen && (
+        <div className="mx-auto flex w-full max-w-[46rem] flex-wrap items-center gap-2 px-4 pt-3 sm:px-6">
+          <div className="lb-field min-w-[180px] flex-1">
+            <SearchIcon size={16} className="shrink-0" />
+            <input
+              type="search"
+              autoFocus
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t('boardSearchPlaceholder')}
+              aria-label={t('boardSearchPlaceholder')}
+            />
           </div>
-        ) : filteredPosts.length === 0 ? (
-          <div className="neu-card rounded-[var(--lb-radius-card)] p-6 text-center text-xs lb-text-muted">
-            {t('boardNoMatches')}
-          </div>
-        ) : (
-          filteredPosts.map(({ msg, postSeq, mentions }) => {
-            const senderWorker = nodesByLower.get(msg.from_node.toLowerCase());
-            const isSelectedSender =
-              Boolean(senderWorker) && senderWorker?.node_key === selectedNodeKey;
-            const displayTargets =
-              mentions.length > 0
-                ? mentions
-                : msg.to_node && msg.to_node.trim()
-                  ? [msg.to_node]
-                  : [];
-
-            return (
-              <div key={msg.msg_id} className="space-y-2">
-                {firstUnreadSeq === postSeq && (
-                  <div className="flex items-center gap-2 py-0.5">
-                    <span className="h-px flex-1 bg-[color:var(--lb-accent)]/40" />
-                    <span className="font-mono text-2xs font-semibold uppercase tracking-[0.08em] lb-text-accent">
-                      {t('boardUnreadDivider')}
-                    </span>
-                    <span className="h-px flex-1 bg-[color:var(--lb-accent)]/40" />
-                  </div>
-                )}
-
-                <article
-                  data-testid="swarm-board-post"
-                  data-seq={postSeq}
-                  className={`flex items-start gap-2.5 rounded-[var(--lb-radius-card)] p-3 transition ${
-                    isSelectedSender
-                      ? 'neu-active border-[color:var(--lb-accent)]/50'
-                      : 'neu-card'
-                  }`}
-                >
-                  {renderSenderAvatar(msg.from_node)}
-
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-start justify-between gap-2 font-mono text-2xs">
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <span className="lb-text-dim tabular-nums">#{postSeq}</span>
-
-                        {senderWorker ? (
-                          <button
-                            type="button"
-                            onClick={() => onSelectNode(senderWorker.node_key)}
-                            className="truncate font-semibold lb-text hover:lb-text-accent hover:underline"
-                          >
-                            {senderDisplayName(msg.from_node)}
-                          </button>
-                        ) : (
-                          <span className="font-semibold lb-text">
-                            {senderDisplayName(msg.from_node)}
-                          </span>
-                        )}
-
-                        {displayTargets.length > 0 && (
-                          <>
-                            <span className="lb-text-dim" aria-hidden="true">
-                              →
-                            </span>
-                            <span className="flex flex-wrap items-center gap-1">
-                              {displayTargets.map((tok) => {
-                                const clean = tok.replace(/^@/, '');
-                                const targetWorker = nodesByLower.get(clean.toLowerCase());
-                                return targetWorker ? (
-                                  <button
-                                    key={clean}
-                                    type="button"
-                                    onClick={() => onSelectNode(targetWorker.node_key)}
-                                    className="lb-text-accent hover:underline"
-                                  >
-                                    @{clean}
-                                  </button>
-                                ) : (
-                                  <span key={clean} className="lb-text-accent">
-                                    @{clean}
-                                  </span>
-                                );
-                              })}
-                            </span>
-                          </>
-                        )}
-
-                        <span className="lb-text-dim" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className={kindTextClass(msg.kind)}>
-                          {t(kindLabelKey(msg.kind))}
-                        </span>
-                      </div>
-
-                      <span className="shrink-0 lb-text-dim tabular-nums">
-                        {fmtAgo(msg.created_at)}
-                      </span>
-                    </div>
-
-                    <p className="whitespace-pre-wrap break-words text-xs leading-relaxed lb-text">
-                      {renderBodyWithMentions(msg.body)}
-                    </p>
-                  </div>
-                </article>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {!follow && scrolledUp && filteredPosts.length > 3 && (
-        <div className="flex justify-center border-t border-[var(--lb-border)] bg-[var(--lb-surface)]/80 py-1">
+          <select
+            aria-label={t('boardFilterMemberLabel')}
+            value={memberFilter}
+            onChange={(e) => setMemberFilter(e.target.value)}
+            className="lb-select max-w-[180px]"
+          >
+            <option value="">{t('boardFilterAll')}</option>
+            <option value="coordinator">{t('swarmCoordinator')}</option>
+            <option value="monitor">{t('membersKindMonitor')}</option>
+            {nodes.map((n) => (
+              <option key={n.node_key} value={n.node_key}>
+                {n.title}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
-            onClick={jumpToLatest}
-            className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-0.5 font-mono text-2xs lb-text-accent"
+            data-testid="swarm-board-follow"
+            aria-pressed={follow}
+            onClick={() => {
+              if (follow) {
+                followOffByHand.current = true;
+                setFollow(false);
+              } else {
+                jumpToLatest();
+              }
+            }}
+            className="lb-quiet-btn"
           >
-            <ArrowDown className="h-3 w-3" />
-            <span>{t('boardJumpLatest')}</span>
+            {t('boardFollow')}
           </button>
         </div>
       )}
 
-      {/* Bottom Board Composer with Quick @mention buttons */}
-      <div className="lb-header-surface shrink-0 border-t px-3 py-2.5">
-        <div className="mb-2 flex flex-wrap items-center gap-1.5">
-          {quickMentions.map((tok) => (
-            <button
-              key={tok}
-              type="button"
-              onClick={() => insertMention(tok)}
-              className="neu-btn rounded-[var(--lb-radius-btn)] px-2 py-0.5 font-mono text-2xs lb-text-muted hover:lb-text-accent"
-            >
-              @{tok}
-            </button>
-          ))}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={feedRef} onScroll={handleFeedScroll} className="lb-scroll-y min-h-0 flex-1">
+          <div className="mx-auto w-full max-w-[46rem] px-4 py-5 sm:px-6 sm:py-6">
+            {orderedPosts.length === 0 ? (
+              <div className="mx-auto flex max-w-sm flex-col items-center py-16 text-center">
+                <BoardIcon size={26} className="lb-text-dim" />
+                <p className="mt-4 text-base font-semibold lb-text">{t('boardEmptyTitle')}</p>
+                <p className="mt-1.5 text-sm leading-relaxed lb-text-muted">{t('boardEmptyHint')}</p>
+              </div>
+            ) : filteredPosts.length === 0 ? (
+              <p className="py-16 text-center text-sm lb-text-muted">{t('boardNoMatches')}</p>
+            ) : (
+              <div className="space-y-7">
+                {filteredPosts.map(({ msg, postSeq, mentions }) => {
+                  const senderWorker = nodesByLower.get(msg.from_node.toLowerCase());
+                  const bodyLower = msg.body.toLowerCase();
+                  // The addressee is worth a word only when the text does not already name it.
+                  const unnamedTargets = (
+                    mentions.length > 0 ? mentions : msg.to_node.trim() ? [msg.to_node] : []
+                  )
+                    .map((tok) => tok.replace(/^@/, ''))
+                    .filter(
+                      (tok) =>
+                        tok.toLowerCase() !== 'all' && !bodyLower.includes(`@${tok.toLowerCase()}`),
+                    );
+
+                  return (
+                    <div key={msg.msg_id}>
+                      {firstUnreadSeq === postSeq && (
+                        <div className="mb-7 flex items-center gap-3 text-xs lb-text-accent">
+                          <span>{t('boardUnreadDivider')}</span>
+                          <span className="h-px flex-1 bg-[var(--lb-border)]" />
+                        </div>
+                      )}
+
+                      <article
+                        data-testid="swarm-board-post"
+                        data-seq={postSeq}
+                        className="flex items-start gap-3"
+                      >
+                        {renderSenderAvatar(msg.from_node)}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-2.5">
+                            {senderWorker ? (
+                              <button
+                                type="button"
+                                onClick={() => onSelectNode(senderWorker.node_key)}
+                                aria-current={
+                                  senderWorker.node_key === selectedNodeKey ? 'true' : undefined
+                                }
+                                title={`@${senderWorker.node_key}`}
+                                className="lb-tap flex min-w-0 text-left text-sm font-semibold lb-text underline-offset-4 hover:underline"
+                              >
+                                <span className="truncate">{senderDisplayName(msg.from_node)}</span>
+                              </button>
+                            ) : (
+                              <span className="min-w-0 truncate text-sm font-semibold lb-text">
+                                {senderDisplayName(msg.from_node)}
+                              </span>
+                            )}
+                            {senderWorker && (
+                              <span className="lb-code min-w-0 truncate !text-xs lb-text-dim max-sm:hidden">
+                                @{senderWorker.node_key}
+                              </span>
+                            )}
+                            {msg.kind !== 'steer' && (
+                              <span className={`shrink-0 text-xs ${kindTextClass(msg.kind)}`}>
+                                {t(kindLabelKey(msg.kind))}
+                              </span>
+                            )}
+                            <span className="ml-auto flex shrink-0 gap-2.5 text-xs tabular-nums lb-text-dim">
+                              <span>#{postSeq}</span>
+                              <span>{fmtAgo(msg.created_at)}</span>
+                            </span>
+                          </div>
+
+                          <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-[1.6] lb-text">
+                            {renderBodyWithMentions(msg.body)}
+                          </p>
+                          {unnamedTargets.length > 0 && (
+                            <p className="mt-1 text-xs lb-text-dim">
+                              {t('boardTo')}{' '}
+                              {unnamedTargets.map((tok, i) => {
+                                const worker = nodesByLower.get(tok.toLowerCase());
+                                return (
+                                  <Fragment key={tok}>
+                                    {i > 0 && ' '}
+                                    {worker ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => onSelectNode(worker.node_key)}
+                                        className="lb-tap lb-code underline-offset-4 hover:underline"
+                                      >
+                                        @{tok}
+                                      </button>
+                                    ) : (
+                                      <span className="lb-code">@{tok}</span>
+                                    )}
+                                  </Fragment>
+                                );
+                              })}
+                            </p>
+                          )}
+                        </div>
+                      </article>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
+        {!follow && scrolledUp && filteredPosts.length > 3 && (
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="lb-menu absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 !rounded-[8px] !px-3 !py-1.5 text-xs lb-text"
+          >
+            <ArrowDownIcon size={16} />
+            <span>{t('boardJumpLatest')}</span>
+          </button>
+        )}
+      </div>
+
+      <div className="lb-composer-dock mx-auto w-full max-w-[46rem] shrink-0 px-4 sm:px-6">
         {postError && (
-          <p className="mb-1.5 font-mono text-2xs text-rose-300">{postError}</p>
+          <p role="alert" className="mb-2 text-sm text-[var(--lb-danger)]">
+            {postError}
+          </p>
         )}
 
         <form
@@ -559,36 +606,105 @@ export function SwarmBoardPanel({
             e.preventDefault();
             void submitPost();
           }}
-          className="neu-composer flex items-end gap-2 rounded-[var(--lb-radius-card)] p-2"
+          className="neu-composer relative rounded-[12px] p-2"
         >
+          {mentionOpen && (
+            <ul
+              id={mentionListId}
+              role="listbox"
+              aria-label={t('boardMentionsLabel')}
+              data-testid="swarm-mention-list"
+              className="lb-menu absolute bottom-[calc(100%+6px)] left-0 z-20 w-full max-w-sm"
+            >
+              {mentionMatches.map((option, i) => (
+                <li
+                  key={option.token}
+                  id={`${mentionListId}-${i}`}
+                  role="option"
+                  aria-selected={i === mentionAt}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    pickMention(option.token);
+                  }}
+                  onPointerEnter={() => setMentionAt(i)}
+                  className="lb-menu-item cursor-pointer"
+                >
+                  <span className="lb-code shrink-0 lb-text">@{option.token}</span>
+                  <span className="min-w-0 flex-1 truncate text-right lb-text-dim">{option.hint}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
           <textarea
             ref={composerRef}
             data-testid="swarm-board-composer"
             rows={1}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            role="combobox"
+            aria-label={t('boardComposerPlaceholder')}
+            aria-expanded={mentionOpen}
+            aria-controls={mentionOpen ? mentionListId : undefined}
+            aria-activedescendant={mentionOpen ? `${mentionListId}-${mentionAt}` : undefined}
+            aria-autocomplete="list"
+            onChange={(e) => {
+              setDraft(e.target.value);
+              syncMention();
+            }}
+            onSelect={syncMention}
+            onBlur={() => setMentionQuery(null)}
             onKeyDown={(e) => {
-              if (
-                ((e.key === 'Enter' && !e.shiftKey) ||
-                  ((e.metaKey || e.ctrlKey) && e.key === 'Enter')) &&
-                !e.nativeEvent.isComposing
-              ) {
+              if (e.nativeEvent.isComposing) return;
+              if (mentionOpen) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  const step = e.key === 'ArrowDown' ? 1 : -1;
+                  setMentionAt(
+                    (i) => (i + step + mentionMatches.length) % mentionMatches.length,
+                  );
+                  return;
+                }
+                if ((e.key === 'Enter' && !e.metaKey && !e.ctrlKey) || e.key === 'Tab') {
+                  e.preventDefault();
+                  pickMention(mentionMatches[Math.min(mentionAt, mentionMatches.length - 1)].token);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMentionQuery(null);
+                  return;
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void submitPost();
               }
             }}
             placeholder={t('boardComposerPlaceholder')}
-            className="max-h-28 min-h-[34px] flex-1 resize-none overflow-y-hidden bg-transparent px-2 py-1 text-xs leading-snug focus:outline-none"
+            className="block max-h-40 min-h-[36px] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[16px] leading-[1.5] focus:outline-none sm:text-sm"
           />
-          <button
-            type="submit"
-            data-testid="swarm-board-send"
-            disabled={!draft.trim() || sending}
-            className="neu-btn-gold inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-3 text-xs font-semibold disabled:opacity-40"
-          >
-            <ArrowUp className="h-3.5 w-3.5" />
-            <span>{sending ? t('boardSending') : t('boardSend')}</span>
-          </button>
+          <div className="mt-1 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="swarm-board-mention"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={startMention}
+              className="lb-quiet-btn"
+            >
+              {t('boardMention')}
+            </button>
+            <button
+              type="submit"
+              data-testid="swarm-board-send"
+              disabled={!draft.trim() || sending}
+              aria-label={sending ? t('boardSending') : t('boardSend')}
+              title={t('boardSend')}
+              className="lb-send"
+            >
+              <SendIcon size={18} />
+            </button>
+          </div>
         </form>
       </div>
     </div>

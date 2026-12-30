@@ -1,13 +1,5 @@
 import { useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  Eye,
-  GitBranch,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-  UserX,
-} from 'lucide-react';
+import { ChevronDownIcon, RefreshIcon, UserOffIcon } from '../../components/icons/OnebotIcons';
 import type {
   SwarmMemberKind,
   SwarmMemberState,
@@ -28,13 +20,13 @@ import {
   useSwarmNodes,
 } from '../../live/swarmStore';
 import type { Archetype, Mood } from '../../mascot/crew';
+import { providerName } from './projectHelpers';
+import { memberTone, swarmStatusTone } from './swarmTone';
 
 interface SwarmMembersPanelProps {
   swarmId: string;
   selectedNodeKey: string | null;
   onSelectNode: (nodeKey: string) => void;
-  onOpenRecruit?: () => void;
-  showRecruitTestId?: boolean;
 }
 
 const MAX_SWARM_MEMBERS = 24;
@@ -64,15 +56,6 @@ function moodForMember(node: SwarmNode, memberState: SwarmMemberState): Mood {
     default:
       return node.stage === 'failed' ? 'error' : 'waiting';
   }
-}
-
-function stateDotClass(memberState: SwarmMemberState, stage: SwarmNode['stage']): string {
-  if (memberState === 'working') return 'animate-pulse bg-[color:var(--lb-accent)]';
-  if (memberState === 'paused_quota') return 'bg-amber-400';
-  if (memberState === 'done') return 'bg-emerald-400';
-  if (memberState === 'killed') return 'bg-[var(--lb-text-dim)]';
-  if (stage === 'failed') return 'bg-rose-400';
-  return 'bg-sky-400';
 }
 
 function stateLabelKey(memberState: SwarmMemberState) {
@@ -122,12 +105,20 @@ function statusLabelKey(status: SwarmStatus) {
   }
 }
 
+/** Lines up with the rows where the model can be changed: same column, no arrow. */
+function MemberModel({ label }: { label: string }) {
+  return (
+    <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs lb-text-dim">
+      <span className="max-w-[9rem] truncate">{label}</span>
+      <span aria-hidden="true" className="w-4" />
+    </span>
+  );
+}
+
 export function SwarmMembersPanel({
   swarmId,
   selectedNodeKey,
   onSelectNode,
-  onOpenRecruit,
-  showRecruitTestId = false,
 }: SwarmMembersPanelProps) {
   const t = useT(swarmMsg);
   const swarm = useSwarmMeta(swarmId);
@@ -139,6 +130,8 @@ export function SwarmMembersPanel({
   const [switchingKey, setSwitchingKey] = useState<string | null>(null);
   const [killingKey, setKillingKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  /** Rows whose provider controls were opened by hand; a stopped worker shows them anyway. */
+  const [switchOpen, setSwitchOpen] = useState<ReadonlySet<string>>(new Set());
 
   const latestPostBySender = useMemo(() => {
     const map = new Map<string, number>();
@@ -239,103 +232,106 @@ export function SwarmMembersPanel({
         ? [node.preferred_source, ...DEFAULT_SOURCES]
         : [...DEFAULT_SOURCES];
 
+    const showSwitch = canSwitchModel && (needsWake || switchOpen.has(node.node_key));
+    const modelLabel =
+      node.model_override?.trim() || providerName(node.preferred_source, t('providerAuto'));
+
     return (
       <article
         key={node.node_key}
         data-testid="swarm-member-row"
         data-node-key={node.node_key}
-        className={`rounded-[var(--lb-radius-card)] p-3 transition ${
-          selected
-            ? 'neu-active border-[color:var(--lb-accent)]/60'
-            : mState === 'paused_quota'
-              ? 'neu-card border-amber-400/40'
-              : 'neu-card'
+        className={`group -mx-3 rounded-[10px] px-3 py-3 transition-colors ${
+          selected ? 'bg-[var(--lb-hover)]' : 'hover:bg-[var(--lb-hover)]'
         } ${mState === 'killed' ? 'opacity-65' : ''}`}
       >
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => onSelectNode(node.node_key)}
-            className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+            aria-current={selected ? 'true' : undefined}
+            className="flex min-w-0 flex-1 items-center gap-3 text-left pointer-coarse:min-h-[44px]"
           >
             <Fellow
               archetype={safeArchetype(node.fellow)}
               mood={moodForMember(node, mState)}
-              size={30}
-              className="mt-0.5 shrink-0"
+              size={32}
+              className="shrink-0"
             />
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-xs font-semibold lb-text">{node.title}</span>
-                <span className="truncate font-mono text-2xs lb-text-accent">
-                  @{node.node_key}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-2xs">
-                <span className="inline-flex items-center gap-1 lb-text-muted">
-                  {wsMode === 'inherit' ? (
-                    <Eye className="h-3 w-3 shrink-0 lb-text-accent" />
-                  ) : (
-                    <GitBranch className="h-3 w-3 shrink-0 lb-text-accent" />
-                  )}
-                  <span>
-                    {wsMode === 'inherit'
-                      ? t('membersWorkspaceInherit')
-                      : t('membersWorkspaceWorktree')}
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-baseline gap-2.5">
+                <span className="truncate text-sm font-medium lb-text">{node.title}</span>
+                {node.title.toLowerCase() !== node.node_key.toLowerCase() && (
+                  <span className="lb-code min-w-0 truncate text-xs lb-text-dim max-sm:hidden">
+                    @{node.node_key}
                   </span>
-                </span>
-
-                {mKind !== 'worker' && (
-                  <>
-                    <span className="lb-text-dim" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-sky-300">
-                      <ShieldCheck className="h-3 w-3 shrink-0" />
-                      <span>{t(kindLabelKey(mKind))}</span>
-                    </span>
-                  </>
                 )}
-
-                <span className="lb-text-dim" aria-hidden="true">
-                  ·
-                </span>
-                <span className="inline-flex items-center gap-1 lb-text-muted">
+              </span>
+              <span className="mt-0.5 flex flex-wrap items-center gap-x-3.5 text-xs lb-text-muted">
+                <span className="inline-flex items-center gap-2">
                   <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${stateDotClass(mState, node.stage)}`}
+                    aria-hidden="true"
+                    className="lb-dot"
+                    data-tone={memberTone(mState, node.stage)}
                   />
-                  <span>{t(stateLabelKey(mState))}</span>
+                  {t(stateLabelKey(mState))}
                 </span>
-
-                <span className="lb-text-dim" aria-hidden="true">
-                  ·
+                <span>
+                  {wsMode === 'inherit'
+                    ? t('membersWorkspaceInherit')
+                    : t('membersWorkspaceWorktree')}
                 </span>
-                <span className="lb-text-dim tabular-nums">
+                {mKind !== 'worker' && <span>{t(kindLabelKey(mKind))}</span>}
+                <span className="tabular-nums lb-text-dim max-sm:hidden">
                   {latestSeq > 0
                     ? t('membersLatestPost', { seq: latestSeq })
                     : t('membersNoPostsYet')}
                 </span>
-              </div>
-            </div>
+              </span>
+            </span>
           </button>
 
-          {mState !== 'killed' && (
+          {canSwitchModel && !needsWake && (
+            <button
+              type="button"
+              aria-expanded={showSwitch}
+              aria-label={`${t('membersSwitchModel')} ${node.node_key}`}
+              title={t('membersSwitchModel')}
+              onClick={() =>
+                setSwitchOpen((prev) => {
+                  const next = new Set(prev);
+                  if (!next.delete(node.node_key)) next.add(node.node_key);
+                  return next;
+                })
+              }
+              className="lb-quiet-btn -mr-2 min-w-0 !px-2 !text-xs"
+            >
+              <span className="max-w-[9rem] truncate">{modelLabel}</span>
+              <span className="grid w-4 place-items-center">
+                <ChevronDownIcon size={14} />
+              </span>
+            </button>
+          )}
+          {/* A stopped member has its model in the field below. */}
+          {!canSwitchModel && <MemberModel label={modelLabel} />}
+          {mState === 'killed' ? (
+            <span aria-hidden="true" className="lb-member-end" />
+          ) : (
             <button
               type="button"
               disabled={killingKey === node.node_key}
               onClick={() => void handleKill(node.node_key)}
               title={t('membersKill')}
               aria-label={`${t('membersKill')} ${node.node_key}`}
-              className="neu-btn inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted hover:text-rose-300 disabled:opacity-40"
+              className="lb-icon-btn hover:!text-[var(--lb-danger)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100"
             >
-              <UserX className="h-3.5 w-3.5" />
+              <UserOffIcon size={18} />
             </button>
           )}
         </div>
 
-        {canSwitchModel && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--lb-border)] pt-2">
+        {showSwitch && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 sm:pl-11">
             <select
               data-testid={`swarm-model-select-${node.node_key}`}
               aria-label={`${t('planFieldSource')} ${node.node_key}`}
@@ -347,39 +343,38 @@ export function SwarmMembersPanel({
                   setOverrideDrafts((prev) => ({ ...prev, [node.node_key]: '' }));
                 }
               }}
-              className="neu-well w-[108px] shrink-0 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text focus:outline-none"
+              className="lb-select"
+              data-boxed
             >
               {sourceOptions.map((src) => (
                 <option key={src} value={src}>
-                  {src}
+                  {providerName(src, t('providerAuto'))}
                 </option>
               ))}
             </select>
-            <input
-              type="text"
-              aria-label={`${t('membersModelOverridePlaceholder')} ${node.node_key}`}
-              value={currentOverride}
-              onChange={(e) =>
-                setOverrideDrafts((prev) => ({ ...prev, [node.node_key]: e.target.value }))
-              }
-              placeholder={t('membersModelOverridePlaceholder')}
-              className="neu-well min-w-[116px] flex-1 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text placeholder:text-[var(--lb-text-dim)] focus:outline-none"
-            />
+            <div className="lb-field pointer-fine:!min-h-[32px] flex-1 basis-[150px]">
+              <input
+                type="text"
+                aria-label={`${t('membersModelOverridePlaceholder')} ${node.node_key}`}
+                value={currentOverride}
+                onChange={(e) =>
+                  setOverrideDrafts((prev) => ({ ...prev, [node.node_key]: e.target.value }))
+                }
+                placeholder={t('membersModelOverridePlaceholder')}
+              />
+            </div>
             <button
               type="button"
               data-testid={`swarm-model-apply-${node.node_key}`}
               disabled={switchingKey === node.node_key}
               onClick={() => void handleSwitchModel(node)}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold disabled:opacity-45 ${
-                mState === 'paused_quota' ? 'neu-btn-gold' : 'neu-btn lb-text-accent'
-              }`}
+              className="neu-btn inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-[8px] px-3 text-xs font-medium lb-text disabled:opacity-45"
             >
-              <RefreshCw
-                className={`h-3 w-3 ${switchingKey === node.node_key ? 'animate-spin' : ''}`}
+              <RefreshIcon
+                size={16}
+                className={switchingKey === node.node_key ? 'animate-spin' : ''}
               />
-              <span>
-                {needsWake ? t('membersSwitchModelAndWake') : t('membersSwitchModel')}
-              </span>
+              <span>{needsWake ? t('membersSwitchModelAndWake') : t('membersSwitchModel')}</span>
             </button>
           </div>
         )}
@@ -397,136 +392,72 @@ export function SwarmMembersPanel({
           ? 'error'
           : 'idle';
 
+  const renderGroup = (label: string, members: SwarmNode[]) =>
+    members.length > 0 && (
+      <section>
+        <h2 className="flex items-baseline gap-2 pb-1 text-xs font-medium lb-text-muted">
+          <span>{label}</span>
+          <span className="tabular-nums lb-text-dim">{members.length}</span>
+        </h2>
+        <div className="space-y-0.5">{members.map(renderMemberRow)}</div>
+      </section>
+    );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--lb-well)]">
-      {/* Header Summary Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-2 font-mono text-2xs">
-          <span className="font-semibold lb-text tabular-nums">
-            {t('membersCountLabel', { n: nodes.length, max: MAX_SWARM_MEMBERS })}
-          </span>
-          {groups.pausedQuota.length > 0 && (
-            <>
-              <span className="lb-text-dim" aria-hidden="true">
-                ·
-              </span>
-              <span className="inline-flex items-center gap-1 text-amber-300">
-                <AlertTriangle className="h-3 w-3 shrink-0" />
-                <span>
-                  {groups.pausedQuota.length} {t('membersStatePausedQuota')}
-                </span>
-              </span>
-            </>
-          )}
-        </div>
-
-        {onOpenRecruit && (
-          <button
-            type="button"
-            data-testid={showRecruitTestId ? 'swarm-recruit-open' : undefined}
-            onClick={onOpenRecruit}
-            className="neu-btn-gold inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold"
-          >
-            <Plus className="h-3 w-3" />
-            <span>{t('membersRecruitButton').replace(/^\+\s*/, '')}</span>
-          </button>
+    <div className="lb-scroll-y min-h-0 flex-1">
+      <div className="mx-auto w-full max-w-[46rem] space-y-7 px-4 py-5 sm:px-6 sm:py-6">
+        {actionError && (
+          <p role="alert" className="text-sm text-[var(--lb-danger)]">
+            {actionError}
+          </p>
         )}
-      </div>
 
-      {actionError && (
-        <div className="lb-badge-err border-b px-3 py-1.5 font-mono text-2xs">{actionError}</div>
-      )}
-
-      {/* Grouped Member Sections */}
-      <div className="lb-scroll-y flex-1 space-y-4 p-3">
-        {/* 1. Coordinator */}
-        <section className="space-y-1.5">
-          <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.08em] lb-text-dim">
-            {t('membersSectionCoordinator')}
-          </h3>
-          <div className="neu-panel flex items-center gap-2.5 rounded-[var(--lb-radius-card)] p-3">
+        <section>
+          <h2 className="flex items-baseline justify-between gap-2 pb-1 text-xs font-medium lb-text-muted">
+            <span>{t('membersSectionCoordinator')}</span>
+            <span className="font-normal tabular-nums lb-text-dim">
+              {t('membersCountLabel', { n: nodes.length, max: MAX_SWARM_MEMBERS })}
+            </span>
+          </h2>
+          <div className="flex items-center gap-3 py-3">
             <Fellow archetype="pip" mood={coordMood} size={32} className="shrink-0" />
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs font-semibold lb-text">{t('swarmCoordinator')}</span>
-                <span className="font-mono text-2xs lb-text-accent">@coordinator</span>
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-sm font-medium lb-text">{t('swarmCoordinator')}</span>
+                <span className="lb-code text-xs lb-text-dim">@coordinator</span>
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-2xs lb-text-muted">
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    swarm?.status === 'RUNNING'
-                      ? 'animate-pulse bg-[color:var(--lb-accent)]'
-                      : swarm?.status === 'DONE'
-                        ? 'bg-emerald-400'
-                        : swarm?.status === 'FAILED'
-                          ? 'bg-rose-400'
-                          : 'bg-amber-400'
-                  }`}
-                />
-                <span>{swarm ? t(statusLabelKey(swarm.status)) : ''}</span>
-                <span className="lb-text-dim">·</span>
-                <span className="lb-text-dim tabular-nums">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-3.5 text-xs lb-text-muted">
+                {swarm && (
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="lb-dot"
+                      data-tone={swarmStatusTone(swarm.status)}
+                    />
+                    {t(statusLabelKey(swarm.status))}
+                  </span>
+                )}
+                <span className="tabular-nums lb-text-dim">
                   {coordLatestSeq > 0
                     ? t('membersLatestPost', { seq: coordLatestSeq })
                     : t('membersNoPostsYet')}
                 </span>
               </div>
             </div>
+            {/* The coordinator always goes through the router. */}
+            <MemberModel label={t('providerAuto')} />
+            <span aria-hidden="true" className="lb-member-end" />
           </div>
         </section>
 
         {nodes.length === 0 ? (
-          <div className="neu-card rounded-[var(--lb-radius-card)] p-6 text-center text-xs lb-text-muted">
-            {t('membersEmpty')}
-          </div>
+          <p className="py-10 text-center text-sm lb-text-muted">{t('membersEmpty')}</p>
         ) : (
           <>
-            {/* 2. Active (working) */}
-            {groups.working.length > 0 && (
-              <section className="space-y-1.5">
-                <h3 className="flex items-center justify-between px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.08em] lb-text-accent">
-                  <span>{t('membersSectionActive')}</span>
-                  <span className="tabular-nums">{groups.working.length}</span>
-                </h3>
-                <div className="space-y-2">{groups.working.map(renderMemberRow)}</div>
-              </section>
-            )}
-
-            {/* 3. Quota paused */}
-            {groups.pausedQuota.length > 0 && (
-              <section className="space-y-1.5">
-                <h3 className="flex items-center justify-between px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.08em] text-amber-300">
-                  <span className="inline-flex items-center gap-1">
-                    <AlertTriangle className="h-3 w-3" />
-                    <span>{t('membersSectionPausedQuota')}</span>
-                  </span>
-                  <span className="tabular-nums">{groups.pausedQuota.length}</span>
-                </h3>
-                <div className="space-y-2">{groups.pausedQuota.map(renderMemberRow)}</div>
-              </section>
-            )}
-
-            {/* 4. Waiting · 0 tokens */}
-            {groups.waiting.length > 0 && (
-              <section className="space-y-1.5">
-                <h3 className="flex items-center justify-between px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.08em] lb-text-muted">
-                  <span>{t('membersSectionWaiting')}</span>
-                  <span className="tabular-nums">{groups.waiting.length}</span>
-                </h3>
-                <div className="space-y-2">{groups.waiting.map(renderMemberRow)}</div>
-              </section>
-            )}
-
-            {/* 5. Done & Retired */}
-            {groups.doneRetired.length > 0 && (
-              <section className="space-y-1.5">
-                <h3 className="flex items-center justify-between px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.08em] lb-text-dim">
-                  <span>{t('membersSectionDoneRetired')}</span>
-                  <span className="tabular-nums">{groups.doneRetired.length}</span>
-                </h3>
-                <div className="space-y-2">{groups.doneRetired.map(renderMemberRow)}</div>
-              </section>
-            )}
+            {renderGroup(t('membersSectionPausedQuota'), groups.pausedQuota)}
+            {renderGroup(t('membersSectionActive'), groups.working)}
+            {renderGroup(t('membersSectionWaiting'), groups.waiting)}
+            {renderGroup(t('membersSectionDoneRetired'), groups.doneRetired)}
           </>
         )}
       </div>

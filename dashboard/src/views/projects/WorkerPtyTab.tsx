@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { RefreshCw } from 'lucide-react';
+import { RefreshIcon } from '../../components/icons/OnebotIcons';
 import { api, ptyWsUrl } from '../../api/client';
 import type { SwarmNodeStage } from '../../api/swarm';
 import { useT } from '../../i18n';
@@ -63,7 +63,7 @@ export function WorkerPtyTab({ taskId, stage, visible }: WorkerPtyTabProps) {
           theme: {
             background: '#0e1013',
             foreground: '#ebe9e4',
-            cursor: '#eab34d',
+            cursor: '#e6a83e',
             selectionBackground: 'rgba(234, 179, 77, 0.28)',
           },
         });
@@ -168,7 +168,7 @@ export function WorkerPtyTab({ taskId, stage, visible }: WorkerPtyTabProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-mono text-2xs lb-text-muted">
+        <div className="flex items-center gap-2 text-2xs lb-text-muted">
           <span
             className={`h-2 w-2 rounded-full ${
               connected ? 'bg-emerald-400' : 'bg-[var(--lb-border-strong)]'
@@ -179,14 +179,14 @@ export function WorkerPtyTab({ taskId, stage, visible }: WorkerPtyTabProps) {
         <button
           type="button"
           onClick={() => setNonce((n) => n + 1)}
-          className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs lb-text-muted"
+          className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-2xs lb-text-muted"
         >
-          <RefreshCw className="h-3 w-3" />
+          <RefreshIcon className="h-4 w-4" />
           <span>{t('ptyReconnect')}</span>
         </button>
       </div>
       {error && (
-        <p className="font-mono text-xs text-rose-300">{error}</p>
+        <p className="text-xs text-rose-300">{error}</p>
       )}
       <div className="neu-well min-h-0 flex-1 overflow-hidden rounded-[var(--lb-radius-card)] p-2">
         <div ref={containerRef} className="h-full w-full" />

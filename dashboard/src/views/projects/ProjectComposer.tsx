@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, GitFork, Sparkles } from 'lucide-react';
+import { SendIcon } from '../../components/icons/OnebotIcons';
 import type { ExternalSource, ProjectInfo } from '../../api/client';
 import type { SwarmAutonomyMode, SwarmSnapshot } from '../../api/swarm';
+import { SwarmOptions } from './SwarmOptions';
 import { useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
 import { swarmStore } from '../../live/swarmStore';
@@ -47,6 +48,7 @@ export function parseDelegationTokens(raw: string): ParsedPrompt {
 interface ProjectComposerProps {
   project: ProjectInfo;
   autonomyMode: SwarmAutonomyMode;
+  onChangeAutonomy: (mode: SwarmAutonomyMode) => void;
   defaultSource: ExternalSource;
   defaultMode?: ComposerMode;
   onSendChat: (text: string, source: ExternalSource) => void;
@@ -56,6 +58,7 @@ interface ProjectComposerProps {
 export function ProjectComposer({
   project,
   autonomyMode,
+  onChangeAutonomy,
   defaultSource,
   defaultMode = 'chat',
   onSendChat,
@@ -134,98 +137,67 @@ export function ProjectComposer({
         : t('composerSubmitSwarm');
 
   return (
-    <section className="border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2.5 sm:px-5">
-      <div className="mx-auto flex max-w-5xl flex-col gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="neu-well inline-flex rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs">
-            {(
-              [
-                ['chat', t('composerModeChat')],
-                ['plan', t('composerModePlan')],
-                ['swarm', t('composerModeSwarm')],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={mode === key}
-                onClick={() => setMode(key)}
-                className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
-                  mode === key
-                    ? 'neu-active lb-text-accent font-semibold'
-                    : 'lb-text-muted hover:text-[var(--lb-text)]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {mode === 'swarm' && (
-            <div className="flex items-center gap-2 font-mono text-2xs lb-text-muted">
-              <span className="inline-flex items-center gap-1">
-                <GitFork className="h-3 w-3 lb-text-accent" />
-                {t('composerConcurrency')}
-              </span>
-              <div className="neu-well inline-flex rounded-[var(--lb-radius-btn)] p-0.5">
-                {[1, 2, 3, 4].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    aria-pressed={concurrency === n}
-                    onClick={() => setConcurrency(n)}
-                    className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-0.5 tabular-nums transition ${
-                      concurrency === n ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
-                    }`}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <span className="hidden font-mono text-2xs lb-text-dim md:inline">
-            <Sparkles className="mr-1 inline h-3 w-3 lb-text-accent" />
-            {t('composerHintKeys')}
-          </span>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
+    <section className="mx-auto w-full max-w-[46rem] px-4 pt-4 sm:px-6">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+        className="neu-composer rounded-[12px] p-2"
+      >
+        <textarea
+          ref={textareaRef}
+          rows={2}
+          value={text}
+          aria-label={placeholder}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void submit();
+            }
           }}
-          className="neu-composer flex flex-col gap-2 rounded-[var(--lb-radius-card)] p-2 sm:flex-row sm:items-end"
-        >
-          <textarea
-            ref={textareaRef}
-            rows={2}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void submit();
-              }
-            }}
-            placeholder={placeholder}
-            className="max-h-32 min-h-[44px] flex-1 resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm leading-snug focus:outline-none"
-          />
+          placeholder={placeholder}
+          className="block max-h-32 min-h-[52px] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[16px] leading-[1.5] focus:outline-none sm:text-sm"
+        />
+        <div className="mt-1 flex items-end gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1">
+            <select
+              aria-label={t('composerModeLabel')}
+              value={mode}
+              onChange={(e) => setMode(e.target.value as ComposerMode)}
+              className="lb-select"
+            >
+              <option value="swarm">{t('composerModeSwarm')}</option>
+              <option value="plan">{t('composerModePlan')}</option>
+              <option value="chat">{t('composerModeChat')}</option>
+            </select>
+            {mode === 'swarm' && (
+              <SwarmOptions
+                autonomy={autonomyMode}
+                concurrency={concurrency}
+                onAutonomy={onChangeAutonomy}
+                onConcurrency={setConcurrency}
+              />
+            )}
+          </div>
           <button
             type="submit"
             disabled={!text.trim() || submitting}
-            className="neu-btn-gold inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3.5 text-xs font-semibold disabled:opacity-40"
+            aria-label={submitLabel}
+            title={submitLabel}
+            className="lb-send"
           >
-            <ArrowUp className="h-3.5 w-3.5" />
-            <span>{submitLabel}</span>
+            <SendIcon size={18} />
           </button>
-        </form>
+        </div>
+      </form>
 
-        {error && (
-          <p className="font-mono text-xs text-rose-300">{error}</p>
-        )}
-      </div>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-[var(--lb-danger)]">
+          {error}
+        </p>
+      )}
     </section>
   );
 }

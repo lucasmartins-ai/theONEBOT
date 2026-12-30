@@ -1,16 +1,16 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import {
-  Check,
-  CheckCircle2,
-  Copy,
-  Edit3,
-  MessageSquare,
-  Pin,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from 'lucide-react';
+  ChatIcon,
+  CheckIcon,
+  CheckRingIcon,
+  CloseIcon,
+  CopyIcon,
+  EditIcon,
+  PinIcon,
+  PlusIcon,
+  SearchIcon,
+  TrashIcon,
+} from '../components/icons/OnebotIcons';
 import { api, type LibraryItem } from '../api/client';
 import { MascotBody } from '../components/CompanionMascot';
 import { MarkdownMessage } from '../components/MarkdownMessage';
@@ -215,18 +215,15 @@ export function LibraryView({
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-4">
         <div className="flex items-start justify-between gap-3 px-0.5">
-          <div>
-            <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navLibrary')}</h2>
-            <p className="mt-0.5 text-xs lb-text-muted">
+          <p className="self-center text-sm lb-text-muted">
               {t('subtitle')}
             </p>
-          </div>
           <button
             type="button"
             onClick={() => setCreatingOpen(true)}
-            className="neu-btn-gold inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold"
+            className="neu-btn inline-flex min-h-[36px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <PlusIcon className="h-4 w-4" />
             <span>{t('newNote')}</span>
           </button>
         </div>
@@ -234,7 +231,7 @@ export function LibraryView({
         {/* Search + Filter chips */}
         <div className="space-y-2.5">
           <div className="relative">
-            <Search
+            <SearchIcon
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 lb-text-dim"
             />
@@ -244,7 +241,7 @@ export function LibraryView({
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t('searchPlaceholder')}
               aria-label={t('searchLabel')}
-              className="neu-well min-h-[44px] w-full rounded-xl py-2 pr-3 pl-10 text-base sm:text-sm focus:outline-none"
+              className="neu-well min-h-[44px] w-full rounded-xl py-2 pr-3 pl-10 text-base sm:text-sm"
             />
           </div>
 
@@ -287,23 +284,21 @@ export function LibraryView({
                 <button
                   type="button"
                   onClick={() => void openDetail(item)}
-                  className="neu-panel lb-animate-in w-full p-4 text-left transition hover:border-amber-400/35"
+                  className="neu-panel lb-animate-in w-full p-4 text-left"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="lb-tag lb-badge-neutral">
-                        {kindLabel(item.kind)}
-                      </span>
-                      <span className="lb-tag lb-text-dim">
-                        {item.source === 'external' ? t('sourceExternal') : 'theONEBOT'}
-                      </span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs lb-text-muted">
+                      <span>{kindLabel(item.kind)}</span>
+                      {item.source === 'external' && (
+                        <span className="lb-text-dim">{t('sourceExternal')}</span>
+                      )}
                       {item.status === 'APPROVED' && (
                         <span className="lb-tag lb-badge-ok">
                           {t('approved')}
                         </span>
                       )}
                       {item.pinned && (
-                        <Pin className="h-3 w-3 lb-text-accent" aria-label={t('pinned')} />
+                        <PinIcon className="h-4 w-4 lb-text-dim" aria-label={t('pinned')} />
                       )}
                     </div>
                     <span className="shrink-0 text-xs lb-text-dim tabular-nums">
@@ -328,14 +323,14 @@ export function LibraryView({
         ref={detailDialogRef}
         aria-labelledby={detailTitleId}
         {...({ closedby: 'any' } as Record<string, string>)}
-        className="lb-dialog-sheet neu-panel m-auto max-h-[88dvh] w-[min(94vw,44rem)] flex-col overflow-hidden p-0 text-inherit backdrop:bg-black/65 backdrop:backdrop-blur-xs"
+        className="lb-dialog-sheet neu-panel m-auto max-h-[88dvh] w-[min(94vw,44rem)] flex-col overflow-hidden p-0 text-inherit backdrop:bg-black/65"
       >
         {activeItem && (
           <>
             <div className="flex items-center justify-between gap-2 border-b border-[var(--lb-border)] px-4 py-3.5 sm:px-5">
               <div className="min-w-0 flex-1">
-                <span className="text-2xs font-medium lb-text-accent">
-                  {kindLabel(activeItem.kind)} ·{' '}
+                <span className="text-2xs font-medium lb-text-dim">
+                  {kindLabel(activeItem.kind)},{' '}
                   {activeItem.source === 'external' ? t('sourceExternal') : 'theONEBOT'}
                 </span>
                 <h1 id={detailTitleId} className="truncate text-base font-semibold">
@@ -348,18 +343,18 @@ export function LibraryView({
                   onClick={() => void handleTogglePin()}
                   aria-label={activeItem.pinned ? t('unpin') : t('pin')}
                   className={`neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl ${
-                    activeItem.pinned ? 'lb-text-accent' : 'lb-text-muted'
+                    activeItem.pinned ? 'lb-text-dim' : 'lb-text-muted'
                   }`}
                 >
-                  <Pin className="h-4 w-4" />
+                  <PinIcon className="h-4 w-4" />
                 </button>
                 <form method="dialog">
                   <button
                     type="submit"
                     aria-label={c('close')}
-                    className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-muted"
+                    className="lb-icon-btn"
                   >
-                    <X className="h-4 w-4" />
+                    <CloseIcon className="h-4 w-4" />
                   </button>
                 </form>
               </div>
@@ -374,13 +369,13 @@ export function LibraryView({
                     type="text"
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
-                    className="neu-well w-full rounded-xl px-3.5 py-2 text-base font-medium sm:text-sm focus:outline-none"
+                    className="neu-well w-full rounded-xl px-3.5 py-2 text-base font-medium sm:text-sm"
                   />
                   <textarea
                     rows={12}
                     value={editBody}
                     onChange={(e) => setEditBody(e.target.value)}
-                    className="neu-well w-full rounded-xl px-3.5 py-2.5 font-mono text-base sm:text-xs leading-relaxed focus:outline-none"
+                    className="neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-xs leading-relaxed"
                   />
                 </div>
               ) : (
@@ -397,7 +392,7 @@ export function LibraryView({
                     onClick={() => void handleSaveEdit()}
                     className="neu-btn-gold inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-4 py-2 text-xs font-semibold"
                   >
-                    <Check className="h-3.5 w-3.5" />
+                    <CheckIcon className="h-4 w-4" />
                     <span>{saving ? t('saving') : t('saveChanges')}</span>
                   </button>
                   <button
@@ -415,7 +410,7 @@ export function LibraryView({
                     onClick={() => void handleCopy()}
                     className="neu-btn-gold inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-4 py-2 text-xs font-semibold"
                   >
-                    {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copied ? <CheckIcon className="h-4 w-4" /> : <CopyIcon className="h-4 w-4" />}
                     <span>{copied ? t('copiedBang') : t('copyReady')}</span>
                   </button>
                   <button
@@ -427,7 +422,7 @@ export function LibraryView({
                     }}
                     className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-2 text-xs font-medium"
                   >
-                    <MessageSquare className="h-3.5 w-3.5 lb-text-accent" />
+                    <ChatIcon className="h-4 w-4 lb-text-dim" />
                     <span>{t('discussInChat')}</span>
                   </button>
                   <button
@@ -439,7 +434,7 @@ export function LibraryView({
                     }}
                     className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-2 text-xs font-medium"
                   >
-                    <Edit3 className="h-3.5 w-3.5" />
+                    <EditIcon className="h-4 w-4" />
                     <span>{c('edit')}</span>
                   </button>
                   {activeItem.status !== 'APPROVED' && (
@@ -447,9 +442,9 @@ export function LibraryView({
                       type="button"
                       disabled={saving}
                       onClick={() => void handleApprove()}
-                      className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-400"
+                      className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--lb-text-muted)]"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <CheckRingIcon className="h-4 w-4" />
                       <span>{c('approve')}</span>
                     </button>
                   )}
@@ -459,9 +454,9 @@ export function LibraryView({
                         type="button"
                         disabled={saving}
                         onClick={() => void handleDelete()}
-                        className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1 px-3 py-2 text-xs font-semibold text-rose-400"
+                        className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1 px-3 py-2 text-xs font-semibold text-[var(--lb-danger)]"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <TrashIcon className="h-4 w-4" />
                         <span>{t('confirmDelete')}</span>
                       </button>
                     ) : (
@@ -469,9 +464,9 @@ export function LibraryView({
                         type="button"
                         onClick={() => setConfirmDelete(true)}
                         aria-label={t('deleteItem')}
-                        className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-dim hover:text-rose-400"
+                        className="lb-icon-btn hover:!text-[var(--lb-danger)]"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <TrashIcon className="h-4 w-4" />
                       </button>
                     )}
                   </div>
@@ -487,7 +482,7 @@ export function LibraryView({
         ref={createDialogRef}
         aria-labelledby={createTitleId}
         {...({ closedby: 'any' } as Record<string, string>)}
-        className="lb-dialog-sheet neu-panel m-auto w-[min(94vw,36rem)] flex-col overflow-hidden p-0 text-inherit backdrop:bg-black/65 backdrop:backdrop-blur-xs"
+        className="lb-dialog-sheet neu-panel m-auto w-[min(94vw,36rem)] flex-col overflow-hidden p-0 text-inherit backdrop:bg-black/65"
       >
         <div className="flex items-center justify-between border-b border-[var(--lb-border)] px-4 py-3.5">
           <h1 id={createTitleId} className="text-base font-semibold">
@@ -497,9 +492,9 @@ export function LibraryView({
             <button
               type="submit"
               aria-label={c('close')}
-              className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-muted"
+              className="lb-icon-btn"
             >
-              <X className="h-4 w-4" />
+              <CloseIcon className="h-4 w-4" />
             </button>
           </form>
         </div>
@@ -511,12 +506,12 @@ export function LibraryView({
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}
             placeholder={t('titlePlaceholder')}
-            className="neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm focus:outline-none"
+            className="neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm"
           />
           <select
             value={newKind}
             onChange={(e) => setNewKind(e.target.value as LibraryItem['kind'])}
-            className="neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm focus:outline-none"
+            className="neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm"
           >
             <option value="note">{t('kindNote')}</option>
             <option value="draft">{t('kindDraft')}</option>
@@ -530,7 +525,7 @@ export function LibraryView({
             value={newBody}
             onChange={(e) => setNewBody(e.target.value)}
             placeholder={t('bodyPlaceholder')}
-            className="neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm focus:outline-none"
+            className="neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm"
           />
           <div className="flex justify-end gap-2">
             <button

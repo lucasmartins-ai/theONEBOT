@@ -1,17 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowLeft,
-  ArrowUp,
-  FileCode2,
-  GitBranch,
-  Play,
-  Plus,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Wrench,
-  X,
-} from 'lucide-react';
+  ChatAddIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  FilterIcon,
+  RefreshIcon,
+  SearchIcon,
+  SendIcon,
+} from '../../components/icons/OnebotIcons';
 import {
   api,
   type ActiveExternalTurn,
@@ -32,17 +28,27 @@ import { Fellow } from '../../components/Fellow';
 import { MarkdownMessage } from '../../components/MarkdownMessage';
 import { MascotHub, MascotLine } from '../../components/MascotHub';
 import { MicButton } from '../../components/MicButton';
+import { QuietMenu, type QuietMenuGroup } from '../../components/QuietMenu';
 import { translate, useT } from '../../i18n';
 import { common } from '../../i18n/messages/common';
 import { projectsMsg } from '../../i18n/messages/projects';
 import { LiveReply } from '../../live/LiveReply';
 import { ToNewest } from '../../live/ToNewest';
 import { useLiveTurnForTask, type LiveTurn } from '../../live/liveTurns';
+import { useAllSwarms } from '../../live/swarmStore';
 import { useStickToBottom } from '../../live/useStickToBottom';
 import { archetypeForSource, type Mood } from '../../mascot/crew';
+import { friendlyTaskStatus } from '../../utils/humanize';
 import { sortSessionsActiveFirst } from '../../utils/projectRadar';
 import type { UiMode } from '../../utils/uiMode';
-import { fmtAgo, fmtIsoShort, getSourceMeta, SOURCE_META, STATUS_STYLE } from './projectHelpers';
+import {
+  fmtAgo,
+  fmtIsoShort,
+  getSourceMeta,
+  SOURCE_META,
+  stoppedReasonKey,
+  taskTone,
+} from './projectHelpers';
 
 interface QueuedSend {
   id: string;
@@ -93,14 +99,12 @@ const sameTarget = (
 
 const TranscriptMessageList = memo(function TranscriptMessageList({
   messages,
-  activeFellow,
   speakerName,
   isSimple,
   ranInternalStepsLabel,
   ranToolsLabel,
 }: {
   messages: ExternalMessage[];
-  activeFellow: ReturnType<typeof archetypeForSource>;
   speakerName: string;
   isSimple: boolean;
   ranInternalStepsLabel: string;
@@ -109,63 +113,43 @@ const TranscriptMessageList = memo(function TranscriptMessageList({
   return (
     <>
       {messages.map((m, idx) => {
-        const isUser = m.role === 'user';
-        return (
-          <article
-            key={`${idx}-${m.role}`}
-            className={`lb-msg-row flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
-          >
-            {!isUser && (
-              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
-                <Fellow archetype={activeFellow} size={32} />
+        if (m.role === 'user') {
+          return (
+            <article key={`${idx}-${m.role}`} className="lb-msg-row flex flex-col items-end gap-1">
+              <div className="lb-msg-bubble">
+                <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.content}</p>
               </div>
+              {m.timestamp && (
+                <time className="px-1 text-2xs lb-text-dim tabular-nums">{fmtIsoShort(m.timestamp)}</time>
+              )}
+            </article>
+          );
+        }
+        // The speaker is named once per run of replies; tool detail stays in the tooltip.
+        const continues = idx > 0 && messages[idx - 1].role !== 'user';
+        return (
+          <article key={`${idx}-${m.role}`} className="lb-msg-row min-w-0">
+            {!continues && (
+              <header
+                className="mb-1 flex min-w-0 items-baseline gap-2 text-xs"
+                title={!isSimple && m.tools.length > 0 ? ranToolsLabel(m.tools.join(', ')) : undefined}
+              >
+                <span className="font-medium lb-text">{speakerName}</span>
+                {!isSimple && m.model && <span className="min-w-0 truncate lb-text-dim">{m.model}</span>}
+                {m.timestamp && (
+                  <time className="shrink-0 text-2xs lb-text-dim tabular-nums">{fmtIsoShort(m.timestamp)}</time>
+                )}
+              </header>
             )}
-            <div
-              className={`min-w-0 ${
-                isUser
-                  ? 'neu-card lb-msg-bubble max-w-[88%] rounded-2xl rounded-tr-md px-4 py-3 sm:max-w-[78%]'
-                  : 'min-w-0 flex-1 overflow-hidden'
-              }`}
-            >
-              {!isUser && (
-                <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-2xs">
-                  <span className="font-semibold lb-text-accent">{speakerName}</span>
-                  {!isSimple && m.model && (
-                    <span className="inline-flex items-center gap-1 lb-text-muted">
-                      <Sparkles className="h-2.5 w-2.5 lb-text-accent" />
-                      {m.model}
-                    </span>
-                  )}
-                  {!isSimple && m.tools.length > 0 && (
-                    <span className="lb-text-dim">
-                      tools: {m.tools.slice(0, 4).join(', ')}
-                      {m.tools.length > 4 ? ` +${m.tools.length - 4}` : ''}
-                    </span>
-                  )}
-                  {m.timestamp && <span className="lb-text-dim tabular-nums">{fmtIsoShort(m.timestamp)}</span>}
-                </div>
-              )}
-              {isUser ? (
-                <>
-                  <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">{m.content}</p>
-                  {m.timestamp && (
-                    <div className="mt-1 text-right font-mono text-2xs lb-text-dim tabular-nums">
-                      {fmtIsoShort(m.timestamp)}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="lb-reply neu-well rounded-2xl px-4 py-3">
-                  {m.content ? (
-                    <MarkdownMessage content={m.content} />
-                  ) : (
-                    <p className="font-mono text-xs lb-text-muted">
-                      {isSimple ? ranInternalStepsLabel : ranToolsLabel(m.tools.join(', '))}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+            {m.content ? (
+              <div className="lb-reply neu-card min-w-0 px-4 py-3">
+                <MarkdownMessage content={m.content} />
+              </div>
+            ) : (
+              <p className="text-xs lb-text-dim">
+                {isSimple ? ranInternalStepsLabel : ranToolsLabel(m.tools.join(', '))}
+              </p>
+            )}
           </article>
         );
       })}
@@ -182,10 +166,26 @@ interface TrackedRun {
 }
 let runInProgress: TrackedRun | null = null;
 
+const LIST_PINNED_KEY = 'theonebot_project_list_v1';
+
 export interface PendingExternalDispatch {
   id: number;
   text: string;
   source: ExternalSource;
+}
+
+/** What the app bar shows while a conversation is on screen. */
+export interface ConversationHeader {
+  title: string;
+  /** Null when no saved conversation is open yet. */
+  onRefresh: (() => void) | null;
+  onBackToList: () => void;
+  /** On a phone the conversation takes the place of the list. */
+  coversList: boolean;
+  onNew: () => void;
+  /** Wide screens only: the list beside an open conversation is on demand. */
+  listOpen: boolean;
+  onToggleList: (() => void) | null;
 }
 
 interface ProjectSessionsPaneProps {
@@ -208,6 +208,7 @@ interface ProjectSessionsPaneProps {
   onSelectSession: (session: { source: string; sessionId: string } | null) => void;
   onChangeDraftSource: (source: ExternalSource) => void;
   onRefresh: () => void;
+  onHeader?: (header: ConversationHeader | null) => void;
 }
 
 export function ProjectSessionsPane({
@@ -230,8 +231,10 @@ export function ProjectSessionsPane({
   onSelectSession,
   onChangeDraftSource,
   onRefresh,
+  onHeader,
 }: ProjectSessionsPaneProps) {
   const t = useT(projectsMsg);
+  const allSwarms = useAllSwarms();
   const tc = useT(common);
   const isSimple = uiMode === 'simple';
   const activeProjectId = project.project_id;
@@ -280,6 +283,13 @@ export function ProjectSessionsPane({
   const [pendingUserMsg, setPendingUserMsg] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [mobileShowChat, setMobileShowChat] = useState(false);
+  const [listPinned, setListPinned] = useState(() => {
+    try {
+      return localStorage.getItem(LIST_PINNED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [activeTurns, setActiveTurns] = useState<ActiveExternalTurn[]>([]);
   const [recentTurns, setRecentTurns] = useState<CompletedExternalTurn[]>([]);
   const [trackedRun, setTrackedRun] = useState<TrackedRun | null>(runInProgress);
@@ -1193,7 +1203,7 @@ export function ProjectSessionsPane({
   const watchVisible = Boolean(watchRun || watchPending || watchFlash);
 
   const worker = (mood: Mood, source: string = activeSourceId): ReactNode => (
-    <MascotHub size={60} side="above" face={<Fellow archetype={archetypeForSource(source)} mood={mood} size={60} />} />
+    <MascotHub size={40} side="above" face={<Fellow archetype={archetypeForSource(source)} mood={mood} size={40} />} />
   );
   const renderWatch = (composer: ReactNode): ReactNode => (
     <div className={watchVisible ? 'lb-watch-panel' : undefined}>
@@ -1217,7 +1227,7 @@ export function ProjectSessionsPane({
           face={worker(writing || steps.length > 0 ? 'working' : 'thinking', watchRun.source)}
           headline={headlineFor(stage, steps.at(-1))}
           startedAtSec={watchRun.started_at}
-          subline={`${srcShort} · ${friendlyProjectName}`}
+          subline={t('workingIn', { source: srcShort, project: friendlyProjectName })}
           steps={steps}
           stepsDropped={watchRun.steps_dropped ?? 0}
           queuedCount={paneQueue.length}
@@ -1246,227 +1256,266 @@ export function ProjectSessionsPane({
         face={worker(f.ok ? 'done' : f.cancelled ? 'idle' : 'error', f.source)}
         headline={f.ok ? t('done') : f.cancelled ? t('stopped') : t('failed')}
         elapsedLabel={t('elapsedIn', { time: formatElapsed(f.seconds) })}
-        subline={`${getSourceMeta(f.source).short} · ${t('stepCount', { n: f.steps })}`}
+        subline={t('ranSteps', { source: getSourceMeta(f.source).short, steps: t('stepCount', { n: f.steps }) })}
         tail={!f.ok && !f.cancelled ? f.error : null}
       />
     );
   }
 
+  const conversationTitle = selectedSession
+    ? transcript?.title || activeSessionObj?.title || selectedSession.sessionId
+    : t('newConversation');
+  const startNewRef = useRef<() => void>(() => {});
+  const onHeaderRef = useRef(onHeader);
+  onHeaderRef.current = onHeader;
+  const selectedKey = selectedSession ? `${selectedSession.source}:${selectedSession.sessionId}` : null;
+  useEffect(() => {
+    onHeaderRef.current?.(
+      subTab !== 'conversations' || (!selectedKey && !mobileShowChat)
+        ? null
+        : {
+            title: conversationTitle,
+            coversList: mobileShowChat,
+            onBackToList: () => setMobileShowChat(false),
+            onNew: () => startNewRef.current(),
+            listOpen: listPinned,
+            onToggleList: selectedKey
+              ? () =>
+                  setListPinned((on) => {
+                    try {
+                      localStorage.setItem(LIST_PINNED_KEY, on ? '0' : '1');
+                    } catch {
+                      // Private window: the choice lasts until the page closes.
+                    }
+                    return !on;
+                  })
+              : null,
+            onRefresh: selectedKey
+              ? () => {
+                  const cur = selectedSessionRef.current;
+                  if (cur) void loadTranscript(cur.source, cur.sessionId);
+                }
+              : null,
+          },
+    );
+  }, [subTab, selectedKey, mobileShowChat, conversationTitle, loadTranscript, listPinned]);
+  useEffect(() => () => onHeaderRef.current?.(null), []);
+
+  const startNew = () => {
+    openNew();
+    setMobileShowChat(true);
+  };
+  startNewRef.current = startNew;
+  const profileLabel = (id: string) => id.toUpperCase();
+  const engineLabel: Record<string, string> = {
+    'claude-code': 'Claude',
+    antigravity: 'Antigravity',
+    'codex-cli': 'Codex',
+    'grok-build': 'Grok',
+  };
+  const filtersOn = sessionFilter !== 'all' || profileFilter !== 'all';
+  const listMenu: QuietMenuGroup[] = [
+    ...(isSimple
+      ? []
+      : [
+          {
+            label: t('filterByEngine'),
+            items: [
+              {
+                key: 'all',
+                label: t('filterAll'),
+                note: String(projectSessions.length),
+                checked: sessionFilter === 'all',
+                run: () => {
+                  setSessionFilter('all');
+                  setProfileFilter('all');
+                },
+              },
+              ...(['claude-code', 'antigravity', 'codex-cli', 'grok-build'] as const)
+                .map((key) => ({ key, n: projectSessions.filter((x) => x.source === key).length }))
+                .filter(({ key, n }) => n > 0 || sessionFilter === key)
+                .map(({ key, n }) => ({
+                  key,
+                  label: engineLabel[key],
+                  note: String(n),
+                  checked: sessionFilter === key,
+                  run: () => {
+                    setSessionFilter(key);
+                    if (key !== 'claude-code') setProfileFilter('all');
+                  },
+                })),
+            ],
+          },
+          ...(claudeProfiles.length > 1
+            ? [
+                {
+                  label: t('filterByAccount'),
+                  items: claudeProfiles.map((prof) => ({
+                    key: `profile-${prof.id}`,
+                    label: profileLabel(prof.id),
+                    note: String(
+                      projectSessions.filter((x) => x.source === 'claude-code' && x.profile === prof.id).length,
+                    ),
+                    checked: profileFilter === prof.id,
+                    run: () => {
+                      if (profileFilter === prof.id) {
+                        setProfileFilter('all');
+                        return;
+                      }
+                      setProfileFilter(prof.id);
+                      setSessionFilter('claude-code');
+                      setDraftProfile(prof.id);
+                    },
+                  })),
+                },
+              ]
+            : []),
+        ]),
+    {
+      items: [
+        {
+          key: 'reload',
+          label: t('reloadConversations'),
+          icon: RefreshIcon,
+          disabled: loadingSessions,
+          run: () => void loadProjectSessions(project.project_id),
+        },
+      ],
+    },
+  ];
+  const engineMenu: QuietMenuGroup[] = [
+    {
+      items: (['claude-code', 'antigravity', 'codex-cli', 'grok-build'] as const).map((src) => {
+        const meta = SOURCE_META[src];
+        return {
+          key: src,
+          label: meta.label,
+          note: typeof meta.subtitle === 'string' ? meta.subtitle : t(meta.subtitle.key),
+          checked: draftSource === src,
+          run: () => onChangeDraftSource(src),
+        };
+      }),
+    },
+  ];
+  const evidenceLabel = (ev: string): string => {
+    if (ev === 'done:48h') return t('evidenceDone48h');
+    if (ev === 'git:pending') return t('evidenceGitPending');
+    if (ev.startsWith('git:')) return t('evidenceBranch', { branch: ev.slice(4) });
+    if (ev.startsWith('changed:')) return t('evidenceChanged', { n: Number(ev.slice(8)) || 0 });
+    if (ev.startsWith('ahead:')) return t('evidenceAhead', { n: Number(ev.slice(6)) || 0 });
+    if (ev.startsWith('merge:')) return t('evidenceMerge', { key: ev.slice(6) });
+    if (ev.startsWith('swarm:')) return 'swarm';
+    if (ev.startsWith('node:')) return `@${ev.split(':')[1]}`;
+    if (ev.startsWith('file:')) return ev.slice(5);
+    if (ev.startsWith('signal:')) return ev.slice(7);
+    return ev;
+  };
+  const starters = isSimple
+    ? [t('promptSimple1'), t('promptSimple2')]
+    : [t('promptDev1'), t('promptDev2')];
+
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
-      {!isSimple && surfaceMode === 'code' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--lb-border)] px-3 py-1.5 sm:px-5">
-          <div className="neu-well inline-flex max-w-full gap-0.5 overflow-x-auto rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs [overscroll-behavior-x:contain]">
-            <button
-              type="button"
-              onClick={() => setSubTab('diffs')}
-              className={`shrink-0 rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
-                subTab === 'diffs' ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
-              }`}
-            >
-              {t('tabDiffs')}{projectWorktrees.length > 0 ? ` · ${projectWorktrees.length}` : ''}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('tasks')}
-              className={`shrink-0 rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
-                subTab === 'tasks' ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
-              }`}
-            >
-              {t('tabWorktrees')}
-            </button>
-          </div>
-        </div>
-      )}
-
       {subTab === 'conversations' && (
         <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden">
           <aside
-            className={`lb-sidebar-surface flex h-full w-full min-w-0 flex-col overflow-hidden border-r lg:w-80 lg:shrink-0 ${
-              mobileShowChat ? 'hidden lg:flex' : 'flex'
-            }`}
+            data-testid="project-session-list"
+            className={`flex h-full w-full min-w-0 flex-col overflow-hidden border-[var(--lb-border)] lg:w-[17rem] lg:shrink-0 lg:border-r ${
+              mobileShowChat ? 'hidden' : 'flex'
+            } ${selectedSession && !listPinned ? 'lg:hidden' : 'lg:flex'}`}
           >
-            {projectSessions.length > 0 && (
-              <div className="space-y-2 border-b border-[var(--lb-border)] p-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {!isSimple && (
-                    <select
-                      value={sessionFilter}
-                      onChange={(e) => setSessionFilter(e.target.value as typeof sessionFilter)}
-                      aria-label={t('filterByEngine')}
-                      className="neu-well min-w-0 flex-1 rounded-lg px-2 py-1.5 text-xs lb-text-muted focus:outline-none"
-                    >
-                      {(
-                        [
-                          ['all', t('all')],
-                          ['claude-code', 'Claude'],
-                          ['antigravity', 'Antigravity'],
-                          ['codex-cli', 'Codex'],
-                          ['grok-build', 'Grok'],
-                        ] as const
-                      )
-                        .map(([key, label]) => {
-                          const n =
-                            key === 'all'
-                              ? projectSessions.length
-                              : projectSessions.filter((x) => x.source === key).length;
-                          return [key, label, n] as const;
-                        })
-                        .filter(([key, , n]) => key === 'all' || n > 0 || sessionFilter === key)
-                        .map(([key, label, n]) => (
-                          <option key={key} value={key}>
-                            {label} · {n}
-                          </option>
-                        ))}
-                    </select>
-                  )}
-                  {!isSimple && claudeProfiles.length > 1 && (
-                    <select
-                      value={profileFilter}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        setProfileFilter(next);
-                        if (next !== 'all') {
-                          setSessionFilter('claude-code');
-                          setDraftProfile(next);
-                        }
-                      }}
-                      aria-label={t('filterByAccount')}
-                      className="neu-well min-w-0 flex-1 rounded-lg px-2 py-1.5 font-mono text-2xs lb-text-muted focus:outline-none"
-                    >
-                      <option value="all">{t('allAccounts')}</option>
-                      {claudeProfiles.map((prof) => {
-                        const cnt = projectSessions.filter(
-                          (x) => x.source === 'claude-code' && x.profile === prof.id,
-                        ).length;
-                        return (
-                          <option key={prof.id} value={prof.id}>
-                            {prof.id.toUpperCase()} · {cnt}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openNew();
-                      setMobileShowChat(true);
-                    }}
-                    title={t('newConversation')}
-                    aria-label={t('newConversation')}
-                    className={`neu-btn-gold inline-flex shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 text-xs font-semibold ${
-                      isSimple ? 'h-10' : 'h-8'
-                    }`}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{t('newShort')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void loadProjectSessions(project.project_id)}
-                    title={t('reloadSessions')}
-                    aria-label={t('reloadConversations')}
-                    className={`neu-btn flex shrink-0 items-center justify-center rounded-lg lb-text-muted ${
-                      isSimple ? 'h-10 w-10' : 'h-8 w-8'
-                    }`}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-                <div className="relative w-full">
-                  <Search
-                    className={`pointer-events-none absolute left-2.5 h-3.5 w-3.5 lb-text-dim ${
-                      isSimple ? 'top-3' : 'top-2'
-                    }`}
-                  />
+            <div className="flex items-center gap-1 px-4 pt-4 pb-2 lg:px-3 lg:pt-3">
+              {projectSessions.length > 0 ? (
+                <label className="lb-field flex-1">
+                  <SearchIcon size={16} className="shrink-0" />
                   <input
+                    type="search"
                     value={sessionSearch}
                     onChange={(e) => setSessionSearch(e.target.value)}
+                    aria-label={t('searchConversations')}
                     placeholder={t('searchConversations')}
-                    className={`neu-well w-full rounded-lg pr-2.5 pl-8 focus:border-[color:var(--lb-accent)]/40 focus:outline-none ${
-                      isSimple ? 'min-h-[40px] py-2 text-[16px] sm:text-xs' : 'py-1.5 text-xs'
-                    }`}
                   />
-                </div>
-              </div>
-            )}
+                </label>
+              ) : (
+                <span className="flex-1 px-1 text-xs lb-text-dim">{t('tabConversations')}</span>
+              )}
+              <QuietMenu
+                label={t('listOptions')}
+                groups={listMenu}
+                iconOnly
+                trigger={
+                  <span className="relative">
+                    <FilterIcon size={18} />
+                    {filtersOn && (
+                      <span aria-hidden="true" className="lb-dot absolute -top-0.5 -right-1 !h-1.5 !w-1.5" data-tone="ask" />
+                    )}
+                  </span>
+                }
+                triggerClassName="lb-icon-btn"
+                testId="project-session-filter"
+              />
+              <button
+                type="button"
+                onClick={startNew}
+                title={t('newConversation')}
+                aria-label={t('newConversation')}
+                data-testid="project-new-session"
+                className="lb-icon-btn"
+              >
+                <ChatAddIcon size={18} />
+              </button>
+            </div>
 
-            <div className="lb-scroll-y flex-1 space-y-1.5 p-2.5">
+            <div className="lb-scroll-y flex-1 px-2 pb-4">
               {loadingSessions && projectSessions.length === 0 ? (
-                <div className="space-y-2 p-2">
-                  <div className="neu-well h-14 animate-pulse rounded-xl" />
-                  <div className="neu-well h-14 animate-pulse rounded-xl" />
-                  <div className="neu-well h-14 animate-pulse rounded-xl" />
+                <div className="space-y-4 px-3 py-3" aria-hidden="true">
+                  {[72, 88, 60].map((w) => (
+                    <div key={w} className="h-4 animate-pulse rounded bg-[var(--lb-hover)]" style={{ width: `${w}%` }} />
+                  ))}
                 </div>
               ) : filteredProjectSessions.length === 0 ? (
-                <div className="neu-well rounded-xl p-5 text-center">
-                  <p className="text-xs lb-text-muted">
+                <div className="px-3 py-6">
+                  <p className="text-sm lb-text-muted">
                     {projectSessions.length === 0 ? t('noConversationsYet') : t('noConversationsFilter')}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openNew();
-                      setMobileShowChat(true);
-                    }}
-                    className="neu-btn-gold mt-3 inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1 rounded-[var(--lb-radius-btn)] px-3.5 py-1.5 text-xs font-semibold"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
+                  <button type="button" onClick={startNew} className="lb-quiet-btn -ml-2.5 mt-2 lb-text">
+                    <ChatAddIcon size={18} />
                     {t('startNewConversation')}
                   </button>
                 </div>
               ) : (
                 filteredProjectSessions.map((s) => {
                   const isSelected =
-                    selectedSession?.source === s.source &&
-                    selectedSession?.sessionId === s.session_id;
-                  const isRunning = activeTurns.some(
-                    (turn) =>
-                      turn.project_id === project.project_id &&
-                      turn.source === s.source &&
-                      (turn.session_id === s.session_id || turn.handed_off_from === s.session_id),
-                  );
+                    selectedSession?.source === s.source && selectedSession?.sessionId === s.session_id;
+                  const isRunning = busySessionKeys.has(`${s.source}:${s.session_id}`);
                   const meta = getSourceMeta(s.source);
                   return (
                     <button
                       key={`${s.source}:${s.session_id}`}
                       type="button"
+                      data-testid="project-session-row"
+                      aria-current={isSelected ? 'true' : undefined}
                       onClick={() => {
                         onSelectSession({ source: s.source, sessionId: s.session_id });
                         setMobileShowChat(true);
                       }}
-                      className={`relative block w-full rounded-lg text-left transition ${
-                        isSimple ? 'min-h-[56px] px-3 py-2.5' : 'px-2.5 py-2'
-                      } ${isSelected ? 'bg-[var(--lb-surface-hi)]' : 'hover:bg-[var(--lb-surface-hi)]'}`}
+                      className={`lb-row !block px-3 py-2.5 lg:py-2 ${isSelected ? '!bg-[var(--lb-press)]' : ''}`}
                     >
-                      {isSelected && (
-                        <span aria-hidden="true" className="absolute inset-y-2 left-0 w-[2px] bg-[color:var(--lb-accent)]" />
-                      )}
-                      <p
-                        className={`line-clamp-2 leading-snug ${isSelected ? 'lb-text' : 'lb-text-muted'} ${
-                          isSimple ? 'text-sm' : 'text-[13px]'
-                        }`}
+                      <span
+                        className={`block truncate text-sm leading-5 lg:text-xs ${isSelected ? 'lb-text' : 'lb-text-muted'}`}
+                        title={s.title}
                       >
                         {s.title}
-                      </p>
-                      <div className="mt-1 flex items-center gap-1.5 text-2xs lb-text-dim">
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${isRunning ? 'animate-pulse bg-[color:var(--lb-accent)]' : meta.dot}`}
-                        />
-                        <span>{isRunning ? t('working', { name: meta.short }) : meta.short}</span>
-                        {!isSimple &&
-                          claudeProfiles.length > 1 &&
-                          s.source === 'claude-code' &&
-                          s.profile && (
-                            <span className="rounded-[4px] border border-[var(--lb-border-strong)] px-1 font-mono text-[10px] uppercase lb-text-muted">
-                              {s.profile.toUpperCase()}
-                            </span>
-                          )}
-                        {!isSimple && s.source === 'antigravity' && s.resumable === false && <span>· Desktop</span>}
-                        <span className="ml-auto tabular-nums">{fmtAgo(s.updated_at)}</span>
-                      </div>
+                      </span>
+                      <span className="mt-0.5 flex items-center gap-2 text-2xs lb-text-dim">
+                        {isRunning && <span aria-hidden="true" className="lb-dot" data-tone="busy" />}
+                        <span className="truncate">{isRunning ? t('working', { name: meta.short }) : meta.short}</span>
+                        {!isSimple && claudeProfiles.length > 1 && s.source === 'claude-code' && s.profile && (
+                          <span>{profileLabel(s.profile)}</span>
+                        )}
+                        {!isSimple && s.source === 'antigravity' && s.resumable === false && <span>Desktop</span>}
+                        <span className="ml-auto shrink-0 tabular-nums">{fmtAgo(s.updated_at)}</span>
+                      </span>
                     </button>
                   );
                 })
@@ -1475,166 +1524,52 @@ export function ProjectSessionsPane({
           </aside>
 
           <section
-            className={`flex min-w-0 flex-1 flex-col overflow-hidden ${
-              mobileShowChat ? 'flex' : 'hidden lg:flex'
-            }`}
+            className={`relative flex min-w-0 flex-1 flex-col overflow-hidden ${mobileShowChat ? 'flex' : 'hidden lg:flex'}`}
           >
-            <div className="lb-header-surface flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMobileShowChat(false)}
-                  className={`neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 font-mono text-2xs lb-text-accent lg:hidden ${
-                    isSimple ? 'min-h-[38px] py-1.5' : 'py-1'
-                  }`}
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  {t('list')}
-                </button>
-                <span className={`lb-tag shrink-0 ${activeMeta.badge}`}>
-                  {isSimple ? activeMeta.short : activeMeta.label}
-                </span>
-                <p className="truncate text-xs font-medium sm:text-sm">
-                  {selectedSession
-                    ? transcript?.title || activeSessionObj?.title || selectedSession.sessionId
-                    : t('newConversationIn', { project: friendlyProjectName })}
-                </p>
-              </div>
-
-              {selectedSession && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {!isSimple && (
-                    <span className="hidden font-mono text-2xs lb-text-dim sm:inline">
-                      {selectedSession.sessionId.slice(0, 10)}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void loadTranscript(selectedSession.source, selectedSession.sessionId)
-                    }
-                    title={t('refreshHistory')}
-                    aria-label={t('refreshHistory')}
-                    className={`neu-btn flex items-center justify-center rounded-lg lb-text-muted ${
-                      isSimple ? 'h-9 w-9' : 'h-7 w-7'
-                    }`}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${loadingTranscript ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div ref={scrollRef} className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
-              <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col">
+            <div ref={scrollRef} className="lb-scroll-y lb-chat-scroll min-w-0 flex-1">
+              <div ref={contentRef} className="lb-chat-col flex min-h-full flex-col">
                 {!selectedSession && !sendingMsg && !transcript?.messages.length ? (
-                  <div data-welcome className="my-auto py-3 text-center">
-                    {isSimple && <Fellow archetype={archetypeForSource('claude-code')} size={80} className="mx-auto" />}
-                    <h2 className="text-lg font-bold">{friendlyProjectName}</h2>
-                    <p className="mt-1 text-xs lb-text-muted">
-                      {isSimple ? t('pickSimple') : t('pickDev')}
-                    </p>
+                  <div data-welcome className="my-auto py-4">
+                    <Fellow
+                      archetype={archetypeForSource(isSimple ? 'claude-code' : draftSource)}
+                      size={64}
+                      className="mx-auto"
+                    />
+                    <h2 className="mt-5 text-center text-xl font-semibold tracking-tight text-balance lb-text sm:text-2xl">
+                      {t('welcomeTitle', { project: friendlyProjectName })}
+                    </h2>
 
-                    {!isSimple && (
-                      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {(['claude-code', 'antigravity', 'codex-cli', 'grok-build'] as const).map(
-                          (src) => {
-                            const meta = SOURCE_META[src];
-                            const chosen = draftSource === src;
-                            return (
-                              <button
-                                key={src}
-                                type="button"
-                                onClick={() => onChangeDraftSource(src)}
-                                aria-pressed={chosen}
-                                className={`flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
-                                  chosen
-                                    ? 'neu-active border-[color:var(--lb-accent)]/50'
-                                    : 'neu-card hover:border-[var(--lb-border)]'
-                                }`}
-                              >
-                                <Fellow archetype={archetypeForSource(src)} size={30} className="shrink-0" />
-                                <span className="min-w-0">
-                                  <span className="block truncate text-xs font-semibold">{meta.label}</span>
-                                  <span className="block truncate text-2xs lb-text-muted">
-                                    {typeof meta.subtitle === 'string' ? meta.subtitle : t(meta.subtitle.key)}
-                                  </span>
-                                </span>
-                              </button>
-                            );
-                          },
-                        )}
-                      </div>
-                    )}
-
-                    {followUps.length > 0 && (
-                      <div className="mt-4 text-left">
-                        <p className="mb-2 font-mono text-2xs font-semibold uppercase tracking-[0.1em] lb-text-accent">
-                          {t('projectFollowUpsTitle')}
-                        </p>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {followUps.slice(0, 3).map((fu) => (
-                            <button
-                              key={fu.suggestion_id}
-                              type="button"
-                              onClick={() => {
-                                if (onRunFollowUp && fu.recommended_mode !== 'chat') {
-                                  onRunFollowUp(fu);
-                                } else {
-                                  setDraftMsg(fu.action_prompt);
-                                  composerRef.current?.focus();
-                                }
-                              }}
-                              className="neu-card flex flex-col justify-between gap-1.5 rounded-xl border border-[color:var(--lb-accent)]/25 p-3 text-left transition hover:border-[color:var(--lb-accent)]/55"
-                            >
-                              <span className="line-clamp-1 text-xs font-semibold lb-text">
-                                {fu.title.replace(/`/g, '')}
-                              </span>
-                              <span className="line-clamp-2 text-2xs lb-text-muted">
-                                {fu.reason.replace(/`/g, '')}
-                              </span>
-                              <span className="flex flex-wrap gap-1">
-                                {fu.evidence.slice(0, 2).map((ev) => {
-                                  let label = ev;
-                                  if (ev === 'done:48h') label = t('evidenceDone48h');
-                                  else if (ev === 'git:pending') label = t('evidenceGitPending');
-                                  else if (ev.startsWith('git:')) label = t('evidenceBranch', { branch: ev.slice(4) });
-                                  else if (ev.startsWith('changed:')) {
-                                    const n = Number(ev.slice(8)) || 0;
-                                    label = t('evidenceChanged', { n });
-                                  } else if (ev.startsWith('ahead:')) {
-                                    const n = Number(ev.slice(6)) || 0;
-                                    label = t('evidenceAhead', { n });
-                                  } else if (ev.startsWith('merge:')) label = t('evidenceMerge', { key: ev.slice(6) });
-                                  else if (ev.startsWith('swarm:')) label = 'swarm';
-                                  else if (ev.startsWith('file:')) label = ev.slice(5);
-                                  else if (ev.startsWith('signal:')) label = ev.slice(7);
-                                  return (
-                                    <span
-                                      key={ev}
-                                      className="rounded bg-[var(--lb-surface-hi)] px-1.5 py-0.5 font-mono text-[10px] lb-text-dim"
-                                    >
-                                      {label}
-                                    </span>
-                                  );
-                                })}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="mt-3 grid grid-cols-1 gap-2 pb-8 sm:grid-cols-2">
-                      {(isSimple
-                        ? [t('promptSimple1'), t('promptSimple2')]
-                        : [t('promptDev1'), t('promptDev2')]
-                      ).map((prompt) => (
+                    <div className="mx-auto mt-8 max-w-[36rem] divide-y divide-[var(--lb-border)]">
+                      {followUps.slice(0, 3).map((fu) => {
+                        const stopped = stoppedReasonKey(fu, allSwarms);
+                        return (
+                        <button
+                          key={fu.suggestion_id}
+                          type="button"
+                          onClick={() => {
+                            if (onRunFollowUp && fu.recommended_mode !== 'chat') {
+                              onRunFollowUp(fu);
+                            } else {
+                              setDraftMsg(fu.action_prompt);
+                              composerRef.current?.focus();
+                            }
+                          }}
+                          title={fu.evidence.slice(0, 2).map(evidenceLabel).join(', ') || undefined}
+                          className="lb-starter"
+                        >
+                          <span className="block lb-text">{fu.title.replace(/`/g, '')}</span>
+                          <span className="mt-0.5 line-clamp-1 text-xs lb-text-dim">
+                            {stopped ? t(stopped) : fu.reason.replace(/`/g, '')}
+                          </span>
+                        </button>
+                        );
+                      })}
+                      {starters.map((prompt) => (
                         <button
                           key={prompt}
                           type="button"
                           onClick={() => void handleSendSessionMessage(prompt)}
-                          className="neu-card min-h-[46px] rounded-xl p-3 text-left text-sm leading-snug transition hover:border-[color:var(--lb-accent)]/35 sm:text-xs"
+                          className="lb-starter"
                         >
                           {prompt}
                         </button>
@@ -1642,29 +1577,32 @@ export function ProjectSessionsPane({
                     </div>
                   </div>
                 ) : loadingTranscript && !transcript ? (
-                  <div className="space-y-4 py-8">
-                    <div className="neu-card ml-auto h-14 w-2/3 animate-pulse rounded-2xl" />
-                    <div className="neu-well h-28 w-5/6 animate-pulse rounded-2xl" />
+                  <div className="space-y-6 py-4" aria-hidden="true">
+                    <div className="ml-auto h-12 w-1/2 animate-pulse rounded-[14px] bg-[var(--lb-hover)]" />
+                    <div className="space-y-3">
+                      {[92, 84, 60].map((w) => (
+                        <div key={w} className="h-4 animate-pulse rounded bg-[var(--lb-hover)]" style={{ width: `${w}%` }} />
+                      ))}
+                    </div>
                   </div>
                 ) : transcriptError ? (
-                  <div className="neu-well rounded-2xl p-6 text-center">
-                    <p className="font-mono text-xs text-rose-400">{transcriptError}</p>
-                    <p className="mt-2 text-xs lb-text-muted">{t('transcriptHint')}</p>
+                  <div className="my-auto py-6 text-center">
+                    <p className="text-sm text-[var(--lb-danger)]">{transcriptError}</p>
+                    <p className="mt-2 text-sm lb-text-muted">{t('transcriptHint')}</p>
                   </div>
                 ) : (
-                  <div className="space-y-4 pb-4">
+                  <div className="space-y-7">
                     {transcript?.truncated && (
-                      <p className="neu-well rounded-xl px-3 py-2 text-center font-mono text-2xs lb-text-muted">
+                      <p className="text-center text-xs lb-text-dim">
                         {t('showingLast', { n: transcript.messages.length })}
                       </p>
                     )}
 
                     {(transcript?.messages ?? []).length === 0 && !sendingMsg ? (
-                      <p className="py-10 text-center text-xs lb-text-dim">{t('noTextMessages')}</p>
+                      <p className="py-10 text-center text-sm lb-text-dim">{t('noTextMessages')}</p>
                     ) : (
                       <TranscriptMessageList
                         messages={transcript?.messages ?? []}
-                        activeFellow={activeFellow}
                         speakerName={isSimple ? activeMeta.short : activeMeta.label}
                         isSimple={isSimple}
                         ranInternalStepsLabel={t('ranInternalSteps')}
@@ -1674,10 +1612,8 @@ export function ProjectSessionsPane({
 
                     {paneUserMsg && !promptLanded && (
                       <article className="lb-msg-row flex justify-end">
-                        <div className="neu-card lb-msg-bubble max-w-[86%] rounded-2xl rounded-tr-md px-4 py-3 opacity-90 sm:max-w-[76%]">
-                          <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[14px] leading-relaxed">
-                            {paneUserMsg}
-                          </p>
+                        <div className="lb-msg-bubble">
+                          <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{paneUserMsg}</p>
                         </div>
                       </article>
                     )}
@@ -1685,20 +1621,15 @@ export function ProjectSessionsPane({
                       <LiveReply
                         key={paneTurn.taskId}
                         turn={paneTurn}
-                        avatar={
-                          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center">
-                            <Fellow archetype={activeFellow} mood="working" size={32} />
-                          </div>
-                        }
                         header={
-                          <div className="mb-1 flex items-center gap-1.5 font-mono text-2xs">
-                            <span className="font-semibold lb-text-accent">
+                          <div className="mb-1 flex items-baseline gap-2 text-xs">
+                            <span className="font-medium lb-text">
                               {isSimple ? activeMeta.short : activeMeta.label}
                             </span>
                             <span className="lb-text-dim">{t('writing')}</span>
                           </div>
                         }
-                        bodyClassName="lb-reply neu-well rounded-2xl px-4 py-3"
+                        bodyClassName="lb-reply neu-card px-4 py-3"
                       />
                     )}
                   </div>
@@ -1708,19 +1639,19 @@ export function ProjectSessionsPane({
 
             <ToNewest show={away} onClick={() => toBottom('smooth')} />
 
-            <div className="lb-header-surface w-full shrink-0 border-t px-3 pt-2.5 pb-2.5 sm:px-6 sm:pb-3">
-              <div className="mx-auto w-full max-w-3xl">
+            <div className="lb-composer-dock w-full shrink-0 px-4 sm:px-6">
+              <div className="lb-chat-col">
                 {sendError && (
-                  <div className="lb-badge-err mb-2 rounded-xl border px-3 py-2 text-xs">
+                  <p role="alert" className="mb-2 px-1 text-sm text-[var(--lb-danger)]">
                     {sendError}
-                  </div>
+                  </p>
                 )}
                 {paneQueue.length > 0 && (
                   <ol aria-label={t('queuedMessages')} className="lb-queue mb-2 space-y-1.5">
                     {paneQueue.map((q, i) => (
                       <li key={q.id} className="lb-queue-item" data-paused={q.paused ? 'true' : undefined}>
                         <div className="min-w-0 flex-1">
-                          <p className="m-0 line-clamp-2 whitespace-pre-wrap break-words text-[13px] leading-snug lb-text">
+                          <p className="m-0 line-clamp-2 whitespace-pre-wrap break-words text-xs leading-snug lb-text">
                             {q.text}
                           </p>
                           <p className="m-0 mt-0.5 text-2xs leading-4 lb-text-dim">
@@ -1773,7 +1704,7 @@ export function ProjectSessionsPane({
                             title={t('removeFromQueue')}
                             className="lb-watch-chip lb-watch-stop !px-1.5"
                           >
-                            <X className="h-3.5 w-3.5" />
+                            <CloseIcon size={16} />
                           </button>
                         </div>
                       </li>
@@ -1786,84 +1717,80 @@ export function ProjectSessionsPane({
                       e.preventDefault();
                       void handleSendSessionMessage(draftMsg);
                     }}
-                    className={watchVisible ? 'px-2 pb-2 pt-2.5' : 'neu-composer rounded-2xl p-2'}
+                    data-testid="project-composer"
+                    className={watchVisible ? 'p-2' : 'neu-composer p-2'}
                   >
                     {!watchVisible && <MascotLine here={project.project_id} />}
-                    <div className="flex items-start gap-1">
-                      {!watchVisible && (
-                        <MascotHub size={44} side="above" face={<Fellow archetype={activeFellow} size={44} />} />
-                      )}
-                      <textarea
-                        ref={composerRef}
-                        rows={1}
-                        value={draftMsg}
-                        onChange={(e) => setDraftMsg(e.target.value)}
-                        onKeyDown={handleComposerKeyDown}
-                        placeholder={
-                          sendingMsg
-                            ? t('queuePlaceholder')
-                            : selectedSession
-                              ? activeSessionObj?.resumable === false
-                                ? t('continueIn', { project: friendlyProjectName })
-                                : t('replyHere', { project: friendlyProjectName })
-                              : t('writeWhat', { project: friendlyProjectName })
-                        }
-                        className="max-h-36 min-h-[40px] w-full resize-none bg-transparent px-2.5 py-1.5 text-[16px] leading-relaxed focus:outline-none sm:text-sm"
-                      />
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1.5 pt-1">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs lb-text-dim">
-                        <span className={`h-2 w-2 shrink-0 rounded-full ${activeMeta.dot}`} />
-                        {isSimple ? (
-                          <span className="truncate">
-                            {selectedSession
-                              ? t('continuesIn', { project: friendlyProjectName })
-                              : t('newConvDot', { project: friendlyProjectName })}
+                    <textarea
+                      ref={composerRef}
+                      rows={1}
+                      value={draftMsg}
+                      onChange={(e) => setDraftMsg(e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      aria-label={t('messageField')}
+                      placeholder={
+                        sendingMsg
+                          ? t('queuePlaceholder')
+                          : selectedSession
+                            ? activeSessionObj?.resumable === false
+                              ? t('continueIn', { project: friendlyProjectName })
+                              : t('replyHere')
+                            : t('writeWhat', { project: friendlyProjectName })
+                      }
+                      className="block max-h-40 min-h-[44px] w-full resize-none bg-transparent px-2 py-2 text-[16px] leading-relaxed lb-text focus:outline-none sm:text-[15px]"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1">
+                        {!watchVisible && (
+                          <MascotHub size={28} side="above" face={<Fellow archetype={activeFellow} size={28} />} />
+                        )}
+                        {selectedSession || isSimple ? (
+                          <span
+                            className="truncate px-1.5 text-xs lb-text-dim"
+                            title={activeSessionObj?.resumable === false ? t('desktopResume') : t('nativeResume')}
+                          >
+                            {activeSessionObj?.resumable === false
+                              ? t('desktopResume')
+                              : isSimple
+                                ? activeMeta.short
+                                : activeSessionObj?.profile && claudeProfiles.length > 1 && activeSessionObj.source === 'claude-code'
+                                  ? `${activeMeta.label}, ${profileLabel(activeSessionObj.profile)}`
+                                  : activeMeta.label}
                           </span>
                         ) : (
                           <>
-                            <span className="shrink-0 font-mono text-2xs">{activeMeta.label}</span>
-                            {!selectedSession &&
-                              activeSourceId === 'claude-code' &&
-                              claudeProfiles.length > 1 && (
-                                <select
-                                  value={draftProfile}
-                                  onChange={(e) => setDraftProfile(e.target.value)}
-                                  aria-label={t('newSessionAccount')}
-                                  className="neu-well shrink-0 rounded-[var(--lb-radius-btn)] px-1.5 py-0.5 font-mono text-2xs uppercase lb-text-accent focus:outline-none"
-                                >
-                                  {claudeProfiles.map((prof) => (
-                                    <option key={prof.id} value={prof.id}>
-                                      {prof.id.toUpperCase()}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                            {selectedSession &&
-                              claudeProfiles.length > 1 &&
-                              activeSessionObj?.source === 'claude-code' &&
-                              activeSessionObj.profile && (
-                                <span className="rounded-[4px] border border-[var(--lb-border-strong)] px-1.5 py-0.5 font-mono text-2xs uppercase lb-text-muted">
-                                  {activeSessionObj.profile.toUpperCase()}
-                                </span>
-                              )}
-                            {activeSessionObj?.resumable === false ? (
-                              <span className="truncate font-mono text-2xs lb-text-accent">
-                                {t('desktopResume')}
-                              </span>
-                            ) : (
-                              selectedSession && (
-                                <span className="hidden truncate font-mono text-2xs sm:inline">
-                                  · {t('nativeResume')}
-                                </span>
-                              )
+                            <QuietMenu
+                              label={t('pickAgent')}
+                              groups={engineMenu}
+                              trigger={
+                                <>
+                                  <span className="truncate">{activeMeta.label}</span>
+                                  <ChevronDownIcon size={16} className="shrink-0 lb-text-dim" />
+                                </>
+                              }
+                              triggerClassName="lb-quiet-btn min-w-0 !gap-1 !px-2"
+                              testId="project-engine-menu"
+                            />
+                            {activeSourceId === 'claude-code' && claudeProfiles.length > 1 && (
+                              <select
+                                value={draftProfile}
+                                onChange={(e) => setDraftProfile(e.target.value)}
+                                aria-label={t('newSessionAccount')}
+                                className="lb-select"
+                              >
+                                {claudeProfiles.map((prof) => (
+                                  <option key={prof.id} value={prof.id}>
+                                    {profileLabel(prof.id)}
+                                  </option>
+                                ))}
+                              </select>
                             )}
                           </>
                         )}
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1">
                         <MicButton
-                          key={selectedSession ? `${selectedSession.source}:${selectedSession.sessionId}` : 'new'}
+                          key={selectedKey ?? 'new'}
                           onError={setSendError}
                           onTranscript={(text) => {
                             setDraftMsg((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
@@ -1873,11 +1800,11 @@ export function ProjectSessionsPane({
                         <button
                           type="submit"
                           disabled={!draftMsg.trim()}
-                          aria-label={t('sendMessage')}
-                          className="neu-btn-gold inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold disabled:opacity-40"
+                          aria-label={sendingMsg ? t('queueIt') : t('sendMessage')}
+                          title={sendingMsg ? t('queueIt') : t('sendMessage')}
+                          className="lb-send"
                         >
-                          <ArrowUp className="h-4 w-4 stroke-[2.5]" />
-                          <span>{sendingMsg ? t('queueIt') : t('send')}</span>
+                          <SendIcon size={18} />
                         </button>
                       </div>
                     </div>
@@ -1889,229 +1816,195 @@ export function ProjectSessionsPane({
         </div>
       )}
 
-      {subTab === 'tasks' && (
-        <div className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
-          <div className="mx-auto w-full min-w-0 max-w-5xl space-y-4">
-            <section className="neu-panel rounded-2xl p-4">
-              {(project.test_cmd || project.lint_cmd) && (
-                <div className="mb-3 flex flex-wrap gap-2 font-mono text-2xs">
-                  {project.test_cmd && (
-                    <span className="inline-flex items-center gap-1.5 text-[var(--lb-text-muted)]">
-                      <Wrench className="h-3 w-3 text-[color:var(--lb-accent)]" />
-                      test: {project.test_cmd}
-                    </span>
-                  )}
-                  {project.lint_cmd && (
-                    <span className="inline-flex items-center gap-1.5 text-[var(--lb-text-muted)]">
-                      lint: {project.lint_cmd}
-                    </span>
-                  )}
-                </div>
-              )}
+      {surfaceMode === 'code' && !isSimple && (
+        <div className="lb-scroll-y min-w-0 flex-1 px-4 py-5 sm:px-10 sm:py-6">
+          <div className="mx-auto w-full min-w-0 max-w-[62rem]">
+            <div className="lb-tabs mb-6" role="group" aria-label={t('codeViews')}>
+              <button type="button" className="lb-tab" aria-pressed={subTab === 'diffs'} onClick={() => setSubTab('diffs')}>
+                {t('tabDiffs')}
+                {projectWorktrees.length > 0 && (
+                  <span className="lb-text-dim tabular-nums">{projectWorktrees.length}</span>
+                )}
+              </button>
+              <button type="button" className="lb-tab" aria-pressed={subTab === 'tasks'} onClick={() => setSubTab('tasks')}>
+                {t('tabRuns')}
+              </button>
+            </div>
 
-              <form onSubmit={handleLaunch}>
-                <label
-                  htmlFor="project-objective"
-                  className="mb-1.5 block font-mono text-2xs uppercase tracking-[0.12em] text-[var(--lb-text-dim)]"
-                >
-                  {t('delegateLabel')}
-                </label>
-                {project.is_git_repo === false ? (
-                  <p className="neu-well rounded-xl px-3.5 py-2.5 text-xs text-[var(--lb-text-dim)]">
-                    {t('notGitBefore')}
-                    <strong className="text-[color:var(--lb-gold-hi)]">{t('tabConversations')}</strong>
-                    {t('notGitMid')}
-                    <strong className="text-[color:var(--lb-gold-hi)]">{t('terminal')}</strong>
-                    {t('notGitAfter')}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <input
-                      id="project-objective"
-                      value={objective}
-                      onChange={(e) => setObjective(e.target.value)}
-                      placeholder={t('describePlaceholder', { project: project.project_id })}
-                      className="neu-well flex-1 rounded-xl px-3.5 py-2.5 text-[16px] text-[var(--lb-text)] placeholder-[#676660] focus:border-[color:var(--lb-accent)]/45 focus:outline-none sm:text-sm"
-                    />
-                    <div className="flex shrink-0 items-center justify-between gap-2.5 sm:justify-end">
-                      <label className="neu-well inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 font-mono text-2xs text-[var(--lb-text-muted)]">
+            {subTab === 'tasks' && (
+              <>
+                <form onSubmit={handleLaunch}>
+                  <label htmlFor="project-objective" className="block text-sm lb-text">
+                    {t('delegateLabel')}
+                  </label>
+                  {project.is_git_repo === false ? (
+                    <p className="mt-2 max-w-[60ch] text-sm leading-relaxed lb-text-muted">{t('notGit')}</p>
+                  ) : (
+                    <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <div className="lb-field min-h-[40px] flex-1">
                         <input
-                          type="checkbox"
-                          checked={mergeGate}
-                          onChange={(e) => setMergeGate(e.target.checked)}
-                          className="accent-[color:var(--lb-accent)]"
+                          id="project-objective"
+                          value={objective}
+                          onChange={(e) => setObjective(e.target.value)}
+                          placeholder={t('describePlaceholder', { project: friendlyProjectName })}
+                          className="!text-[16px] sm:!text-sm"
                         />
-                        <span>Gate Merge</span>
-                      </label>
-                      <button
-                        type="submit"
-                        disabled={launching || !objective.trim()}
-                        className="neu-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold disabled:opacity-45"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        {launching ? t('launching') : t('run')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {launchError && (
-                  <p className="mt-2 font-mono text-xs text-rose-300">{launchError}</p>
-                )}
-              </form>
-            </section>
-
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-              <section className="neu-card min-w-0 overflow-hidden rounded-2xl p-4 lg:col-span-5">
-                <h2 className="mb-3 font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text-dim)]">
-                  {t('executionHistory')}
-                </h2>
-                {projectTasks.length === 0 ? (
-                  <p className="neu-well rounded-xl py-8 text-center text-xs text-[var(--lb-text-dim)]">
-                    {t('noTasksFor', { project: project.project_id })}
-                  </p>
-                ) : (
-                  <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-1">
-                    {projectTasks.map((tk) => {
-                      const selected = tk.task_id === selectedTaskId;
-                      return (
+                      </div>
+                      <div className="flex shrink-0 items-center justify-between gap-4">
+                        <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 text-xs lb-text-muted">
+                          <input
+                            type="checkbox"
+                            checked={mergeGate}
+                            onChange={(e) => setMergeGate(e.target.checked)}
+                            className="accent-[color:var(--lb-accent)]"
+                          />
+                          {t('askBeforeMerge')}
+                        </label>
                         <button
-                          key={tk.task_id}
-                          type="button"
-                          onClick={() => setSelectedTaskId(tk.task_id)}
-                          className={`block w-full rounded-xl p-3 text-left transition ${
-                            selected ? 'neu-active' : 'neu-well hover:border-[var(--lb-border)]'
-                          }`}
+                          type="submit"
+                          disabled={launching || !objective.trim()}
+                          className="neu-btn-gold min-h-[36px] px-4 text-sm font-medium pointer-coarse:min-h-[44px]"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-2xs text-[var(--lb-text-dim)]">
-                              {tk.task_id}
-                            </span>
-                            <span
-                              className={`lb-tag shrink-0 font-mono !text-2xs ${
-                                STATUS_STYLE[tk.status] ?? 'lb-badge-neutral'
-                              }`}
-                            >
-                              {tk.status}
-                            </span>
-                          </div>
-                          <p className="mt-1.5 line-clamp-2 text-xs text-[var(--lb-text)]">{tk.objective}</p>
-                          <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-2xs text-[var(--lb-text-dim)]">
-                            <span>{tk.role}</span>
-                            {tk.assigned_slot && (
-                              <span className="text-[color:var(--lb-accent)]">{tk.assigned_slot}</span>
-                            )}
-                            {tk.branch_name && (
-                              <span className="inline-flex items-center gap-0.5 text-emerald-300/90">
-                                <GitBranch className="h-3 w-3" />
-                                {tk.branch_name}
-                              </span>
-                            )}
-                          </div>
+                          {launching ? t('launching') : t('run')}
                         </button>
+                      </div>
+                    </div>
+                  )}
+                  {launchError && (
+                    <p role="alert" className="mt-2 text-sm text-[var(--lb-danger)]">
+                      {launchError}
+                    </p>
+                  )}
+                  {(project.test_cmd || project.lint_cmd) && (
+                    <p className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs lb-text-dim">
+                      {project.test_cmd && (
+                        <span>
+                          {t('testCmd')} <code className="lb-code">{project.test_cmd}</code>
+                        </span>
+                      )}
+                      {project.lint_cmd && (
+                        <span>
+                          {t('lintCmd')} <code className="lb-code">{project.lint_cmd}</code>
+                        </span>
+                      )}
+                    </p>
+                  )}
+                </form>
+
+                <div className="mt-10 grid grid-cols-1 gap-x-10 gap-y-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+                  <section className="min-w-0">
+                    <h2 className="mb-2 text-sm font-medium lb-text">{t('executionHistory')}</h2>
+                    {projectTasks.length === 0 ? (
+                      <p className="text-sm lb-text-muted">{t('noTasksFor', { project: friendlyProjectName })}</p>
+                    ) : (
+                      <div className="-mx-3 max-h-[56vh] overflow-y-auto">
+                        {projectTasks.map((tk) => {
+                          const selected = tk.task_id === selectedTaskId;
+                          return (
+                            <button
+                              key={tk.task_id}
+                              type="button"
+                              aria-current={selected ? 'true' : undefined}
+                              onClick={() => setSelectedTaskId(tk.task_id)}
+                              className={`lb-row !block px-3 py-2.5 ${selected ? '!bg-[var(--lb-press)]' : ''}`}
+                            >
+                              <span className="line-clamp-2 text-xs leading-relaxed lb-text">{tk.objective}</span>
+                              <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-2xs lb-text-dim">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span aria-hidden="true" className="lb-dot" data-tone={taskTone(tk.status)} />
+                                  {friendlyTaskStatus(tk.status)}
+                                </span>
+                                {tk.assigned_slot && <span>{tk.assigned_slot}</span>}
+                                {tk.branch_name && <code className="lb-code truncate">{tk.branch_name}</code>}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="min-w-0">
+                    <div className="mb-2 flex min-h-[24px] items-center justify-between gap-2">
+                      <h2 className="text-sm font-medium lb-text">{t('timeline')}</h2>
+                      {selectedTask && !['DONE', 'FAILED', 'CANCELLED'].includes(selectedTask.status) && (
+                        <button
+                          type="button"
+                          disabled={busyId === selectedTask.task_id}
+                          onClick={() => void handleCancel(selectedTask.task_id)}
+                          className="lb-quiet-btn !text-[var(--lb-danger)]"
+                        >
+                          {tc('cancel')}
+                        </button>
+                      )}
+                    </div>
+                    {taskEvents.length === 0 ? (
+                      <p className="text-sm lb-text-muted">{t('selectTask')}</p>
+                    ) : (
+                      <ol className="max-h-[56vh] divide-y divide-[var(--lb-border)] overflow-y-auto">
+                        {taskEvents.map((ev) => (
+                          <li key={ev.seq_id} className="py-3 first:pt-0">
+                            <div className="flex items-baseline justify-between gap-3 text-xs">
+                              <span className="lb-text">{ev.event_type}</span>
+                              <span className="shrink-0 text-2xs lb-text-dim tabular-nums">
+                                {ev.tokens_in > 0 || ev.tokens_out > 0
+                                  ? t('tokensInOut', { in: ev.tokens_in, out: ev.tokens_out })
+                                  : `#${ev.seq_id}`}
+                              </span>
+                            </div>
+                            <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed lb-text-muted">
+                              {JSON.stringify(ev.payload, null, 2)}
+                            </pre>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </section>
+                </div>
+              </>
+            )}
+
+            {subTab === 'diffs' && (
+              <section className="min-w-0">
+                {projectWorktrees.length > 0 && (
+                  <select
+                    value={selectedDiffId ?? ''}
+                    onChange={(e) => setSelectedDiffId(e.target.value || null)}
+                    aria-label={t('worktreesOf', { project: friendlyProjectName })}
+                    data-boxed
+                    className="lb-select mb-4 font-mono"
+                  >
+                    {projectWorktrees.map((tk) => (
+                      <option key={tk.task_id} value={tk.task_id}>
+                        {tk.branch_name || tk.task_id} ({friendlyTaskStatus(tk.status)})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {loadingDiff ? (
+                  <div className="h-40 animate-pulse rounded-[10px] bg-[var(--lb-hover)]" />
+                ) : !diff || !diff.patch ? (
+                  <p className="text-sm lb-text-muted">{t('noDiff')}</p>
+                ) : (
+                  <div className="max-h-[70vh] overflow-auto rounded-[10px] border border-[var(--lb-border)] py-2 font-mono text-xs leading-5">
+                    {diff.patch.split('\n').map((line, i) => {
+                      let cls = 'lb-text-muted';
+                      if (line.startsWith('+++') || line.startsWith('---')) cls = 'font-medium lb-text';
+                      else if (line.startsWith('@@')) cls = 'lb-text-dim';
+                      else if (line.startsWith('+')) cls = 'lb-diff-add';
+                      else if (line.startsWith('-')) cls = 'lb-diff-del';
+                      return (
+                        <div key={i} className={`whitespace-pre px-4 ${cls}`}>
+                          {line || ' '}
+                        </div>
                       );
                     })}
                   </div>
                 )}
               </section>
-
-              <section className="neu-card min-w-0 overflow-hidden rounded-2xl p-4 lg:col-span-7">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <h2 className="truncate font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text-dim)]">
-                    Timeline {selectedTask ? `· ${selectedTask.task_id}` : ''}
-                  </h2>
-                  {selectedTask &&
-                    !['DONE', 'FAILED', 'CANCELLED'].includes(selectedTask.status) && (
-                      <button
-                        type="button"
-                        disabled={busyId === selectedTask.task_id}
-                        onClick={() => void handleCancel(selectedTask.task_id)}
-                        className="neu-btn rounded-lg border-rose-500/35 px-2.5 py-1 font-mono text-2xs text-rose-300"
-                      >
-                        {tc('cancel')}
-                      </button>
-                    )}
-                </div>
-
-                <div className="neu-well max-h-[52vh] space-y-2 overflow-y-auto rounded-xl p-3">
-                  {taskEvents.length === 0 ? (
-                    <p className="py-8 text-center text-xs text-[var(--lb-text-dim)]">
-                      {t('selectTask')}
-                    </p>
-                  ) : (
-                    taskEvents.map((ev) => (
-                      <div key={ev.seq_id} className="neu-well p-2.5">
-                        <div className="flex items-center justify-between gap-2 font-mono text-2xs">
-                          <span className="font-semibold text-[color:var(--lb-gold-hi)]">
-                            #{ev.seq_id} · {ev.event_type}
-                          </span>
-                          {(ev.tokens_in > 0 || ev.tokens_out > 0) && (
-                            <span className="text-[var(--lb-text-dim)] tabular-nums">
-                              {ev.tokens_in}→{ev.tokens_out}t
-                            </span>
-                          )}
-                        </div>
-                        <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-[var(--lb-text)]">
-                          {JSON.stringify(ev.payload, null, 2)}
-                        </pre>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {subTab === 'diffs' && (
-        <div className="lb-scroll-y min-w-0 flex-1 px-3 py-4 sm:px-6">
-          <section className="neu-card mx-auto w-full min-w-0 max-w-5xl overflow-hidden rounded-2xl p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <FileCode2 className="h-4 w-4 text-[color:var(--lb-accent)]" />
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
-                  {t('worktreesOf', { project: project.project_id })}
-                </h2>
-              </div>
-              {projectWorktrees.length > 0 && (
-                <select
-                  value={selectedDiffId ?? ''}
-                  onChange={(e) => setSelectedDiffId(e.target.value || null)}
-                  className="neu-well min-w-0 max-w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-[color:var(--lb-gold-hi)] focus:outline-none"
-                >
-                  {projectWorktrees.map((tk) => (
-                    <option key={tk.task_id} value={tk.task_id}>
-                      {tk.branch_name || tk.task_id} ({tk.status})
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {loadingDiff ? (
-              <div className="neu-well h-40 animate-pulse rounded-xl" />
-            ) : !diff || !diff.patch ? (
-              <p className="neu-well rounded-xl py-10 text-center text-xs text-[var(--lb-text-dim)]">
-                {t('noDiff')}
-              </p>
-            ) : (
-              <div className="neu-well max-h-[60vh] overflow-auto rounded-xl p-3 font-mono text-xs leading-5">
-                {diff.patch.split('\n').map((line, i) => {
-                  let cls = 'text-[var(--lb-text)]';
-                  if (line.startsWith('+++') || line.startsWith('---'))
-                    cls = 'font-semibold text-[color:var(--lb-gold-hi)]';
-                  else if (line.startsWith('@@')) cls = 'bg-[color:var(--lb-accent)]/10 text-[color:var(--lb-accent)]';
-                  else if (line.startsWith('+')) cls = 'bg-emerald-500/12 text-emerald-300';
-                  else if (line.startsWith('-')) cls = 'bg-rose-500/12 text-rose-300';
-                  return (
-                    <div key={i} className={`whitespace-pre ${cls}`}>
-                      {line || ' '}
-                    </div>
-                  );
-                })}
-              </div>
             )}
-          </section>
+          </div>
         </div>
       )}
     </div>

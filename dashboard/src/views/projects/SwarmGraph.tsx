@@ -1,16 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
-  Eye,
-  GitBranch,
-  Maximize2,
-  Pause,
-  Play,
-  Radio,
-  Wrench,
-  ZoomIn,
-} from 'lucide-react';
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  FitIcon,
+  PauseIcon,
+  PlayIcon,
+  ZoomIcon,
+} from '../../components/icons/OnebotIcons';
 import type { SwarmMemberState, SwarmNode, SwarmNodeStage, SwarmStatus } from '../../api/swarm';
 import { Fellow } from '../../components/Fellow';
 import { formatElapsed } from '../../components/AgentWatch';
@@ -27,6 +23,11 @@ import {
 } from '../../live/swarmStore';
 import type { Archetype, Mood } from '../../mascot/crew';
 import { computeSwarmLayout, type SwarmNodePosition } from './swarmLayout';
+import { memberTone, swarmStatusTone } from './swarmTone';
+
+/** How far the drawing may grow or shrink to fill its pane before the text stops reading well. */
+const MIN_FIT = 0.86;
+const MAX_FIT = 1.35;
 
 function stageLabelKey(stage: SwarmNodeStage) {
   switch (stage) {
@@ -119,66 +120,6 @@ function moodForNode(node: SwarmNode): Mood {
   }
 }
 
-function nodeDotColor(node: SwarmNode): string {
-  const mState = effectiveMemberState(node);
-  if (mState === 'paused_quota') return 'bg-amber-400';
-  if (mState === 'killed') return 'bg-[var(--lb-text-dim)]';
-  if (mState === 'done') return 'bg-emerald-400';
-  if (mState === 'waiting') {
-    if (node.stage === 'failed') return 'bg-rose-400';
-    if (node.stage === 'awaiting_merge') return 'bg-emerald-400';
-    return 'bg-sky-400';
-  }
-  switch (node.stage) {
-    case 'coding':
-      return 'bg-[color:var(--lb-accent)] animate-pulse';
-    case 'verifying':
-    case 'reviewing':
-      return 'bg-sky-400 animate-pulse';
-    case 'awaiting_merge':
-    case 'done':
-      return 'bg-emerald-400';
-    case 'blocked':
-      return 'bg-amber-400';
-    case 'failed':
-      return 'bg-rose-400';
-    default:
-      return 'bg-[color:var(--lb-accent)] animate-pulse';
-  }
-}
-
-const TRAIL_STEPS = ['coding', 'verifying', 'reviewing', 'merge'] as const;
-
-function trailState(
-  nodeStage: SwarmNodeStage,
-  step: (typeof TRAIL_STEPS)[number],
-): 'done' | 'active' | 'pending' | 'err' {
-  const rank: Record<SwarmNodeStage, number> = {
-    queued: 0,
-    coding: 1,
-    verifying: 2,
-    reviewing: 3,
-    awaiting_merge: 4,
-    done: 5,
-    blocked: -1,
-    failed: -2,
-  };
-  const stepRank: Record<(typeof TRAIL_STEPS)[number], number> = {
-    coding: 1,
-    verifying: 2,
-    reviewing: 3,
-    merge: 4,
-  };
-  const r = rank[nodeStage];
-  const sr = stepRank[step];
-  if (r < 0) {
-    return sr === 1 ? 'err' : 'pending';
-  }
-  if (r > sr) return 'done';
-  if (r === sr) return 'active';
-  return 'pending';
-}
-
 function SwarmNodeCard({
   swarmId,
   nodeKey,
@@ -213,15 +154,11 @@ function SwarmNodeCard({
   const isInherit = wsMode === 'inherit';
 
   const lastStep = live.steps.at(-1);
-  const toolLine = lastStep
-    ? `${lastStep.tool}${lastStep.target ? ` · ${lastStep.target}` : ''}`
+  const now = lastStep
+    ? `${lastStep.tool} ${lastStep.target ?? ''}`.trim()
     : live.turn?.text
       ? live.turn.text.trim().slice(-80)
-      : node.owned_paths.length > 0
-        ? node.owned_paths.join(', ')
-        : isInherit
-          ? node.objective
-          : `nexus/${node.task_id}`;
+      : '';
 
   const elapsedSec = Math.max(
     0,
@@ -229,13 +166,6 @@ function SwarmNodeCard({
       ? node.updated_at
       : nowSec) - node.created_at,
   );
-
-  const stageLabels: Record<(typeof TRAIL_STEPS)[number], string> = {
-    coding: t('stageCoding'),
-    verifying: t('stageVerifying'),
-    reviewing: t('stageReviewing'),
-    merge: t('stageAwaitingMerge'),
-  };
 
   const stateBadgeText =
     isInherit ||
@@ -246,160 +176,45 @@ function SwarmNodeCard({
       ? t(memberStateLabelKey(mState))
       : t(stageLabelKey(node.stage));
 
-  const cardRing = selected
-    ? 'neu-active z-10 bg-[var(--lb-surface-hi)] [background-image:none] border-[color:var(--lb-accent)]/75'
-    : highlighted
-      ? 'neu-card z-10 bg-[var(--lb-surface)] [background-image:none] border-[color:var(--lb-accent)]/60'
-      : 'neu-card z-10 bg-[var(--lb-surface)] [background-image:none] hover:border-[var(--lb-border-strong)]';
-
-  if (compact) {
-    return (
-      <button
-        type="button"
-        data-testid="swarm-graph-node"
-        data-node-key={node.node_key}
-        onClick={onSelect}
-        style={{
-          left: pos.x,
-          top: pos.y,
-          width: pos.width,
-          height: pos.height,
-        }}
-        className={`absolute flex flex-col justify-between rounded-[var(--lb-radius-card)] p-2 text-left transition ${cardRing} ${
-          mState === 'killed' ? 'opacity-65' : ''
-        }`}
-      >
-        <div className="flex items-start gap-1.5">
-          <Fellow
-            archetype={safeArchetype(node.fellow)}
-            mood={moodForNode(node)}
-            size={26}
-            className="shrink-0"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-1">
-              <span className="truncate text-[11px] font-semibold leading-tight lb-text">
-                {node.title}
-              </span>
-              {isInherit ? (
-                <Eye
-                  className="h-2.5 w-2.5 shrink-0 lb-text-accent"
-                  aria-label={t('membersWorkspaceInherit')}
-                />
-              ) : (
-                <GitBranch
-                  className="h-2.5 w-2.5 shrink-0 lb-text-accent"
-                  aria-label={t('membersWorkspaceWorktree')}
-                />
-              )}
-            </div>
-            <p className="mt-0.5 truncate font-mono text-[10px] lb-text-muted">
-              @{node.node_key} · {node.preferred_source}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-1 border-t border-[var(--lb-border)] pt-1 font-mono text-[10px]">
-          <span className="inline-flex min-w-0 items-center gap-1 lb-text-muted">
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${nodeDotColor(node)}`} />
-            <span className="truncate">{stateBadgeText}</span>
-          </span>
-          <span className="shrink-0 lb-text-dim tabular-nums">{formatElapsed(elapsedSec)}</span>
-        </div>
-      </button>
-    );
-  }
-
   return (
     <button
       type="button"
       data-testid="swarm-graph-node"
       data-node-key={node.node_key}
+      aria-current={selected ? 'true' : undefined}
       onClick={onSelect}
-      style={{
-        left: pos.x,
-        top: pos.y,
-        width: pos.width,
-        height: pos.height,
-      }}
-      className={`absolute flex flex-col justify-between rounded-[var(--lb-radius-card)] p-2 text-left transition ${cardRing} ${
-        mState === 'killed' ? 'opacity-65' : ''
-      }`}
+      style={{ left: pos.x, top: pos.y, width: pos.width, height: pos.height }}
+      className={`absolute z-10 flex flex-col justify-between rounded-[10px] border bg-[var(--lb-surface)] p-2.5 text-left transition-colors ${
+        selected
+          ? 'border-[var(--lb-accent)]'
+          : highlighted
+            ? 'border-[var(--lb-text-muted)]'
+            : 'border-[var(--lb-border)] hover:border-[var(--lb-border-strong)]'
+      } ${mState === 'killed' ? 'opacity-65' : ''}`}
     >
-      <div className="flex items-start gap-1.5">
+      <span className="flex min-w-0 items-start gap-2">
         <Fellow
           archetype={safeArchetype(node.fellow)}
           mood={moodForNode(node)}
-          size={28}
+          size={26}
           className="shrink-0"
         />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-1">
-            <span className="truncate text-[11px] font-semibold leading-tight lb-text">
-              {node.title}
-            </span>
-            <span className="shrink-0 font-mono text-[10px] lb-text-dim tabular-nums">
-              {formatElapsed(elapsedSec)}
-            </span>
-          </div>
-          <div className="mt-0.5 flex items-center gap-1 font-mono text-[10px] lb-text-muted">
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${nodeDotColor(node)}`} />
-            {isInherit ? (
-              <Eye className="h-2.5 w-2.5 shrink-0 lb-text-accent" />
-            ) : (
-              <GitBranch className="h-2.5 w-2.5 shrink-0 lb-text-accent" />
-            )}
-            <span className="truncate">
-              @{node.node_key} · {node.preferred_source}
-            </span>
-          </div>
-        </div>
-      </div>
+        <span className="line-clamp-2 min-w-0 flex-1 text-[12px] leading-[1.3] font-medium lb-text">
+          {node.title}
+        </span>
+      </span>
 
-      <p className="truncate font-mono text-[10px] lb-text-dim" title={toolLine}>
-        <Wrench className="mr-1 inline h-2.5 w-2.5 align-[-1px]" />
-        {toolLine}
-      </p>
+      {!compact && now && (
+        <span className="truncate text-[11px] lb-text-dim" title={now}>
+          {now}
+        </span>
+      )}
 
-      <div className="flex items-center justify-between gap-1 overflow-hidden border-t border-[var(--lb-border)] pt-1 font-mono text-[9px]">
-        {isInherit ? (
-          <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5">
-            <span className="truncate lb-text-muted">{t('membersWorkspaceInherit')}</span>
-            <span className="shrink-0 font-semibold lb-text-accent">{stateBadgeText}</span>
-          </div>
-        ) : (
-          <div className="flex min-w-0 items-center gap-1">
-            {TRAIL_STEPS.map((step) => {
-              const st = trailState(node.stage, step);
-              const dotCls =
-                st === 'done'
-                  ? 'bg-emerald-400'
-                  : st === 'active'
-                    ? 'bg-[color:var(--lb-accent)]'
-                    : st === 'err'
-                      ? 'bg-rose-400'
-                      : 'bg-[var(--lb-border-strong)]';
-              const textCls =
-                st === 'done'
-                  ? 'text-emerald-300'
-                  : st === 'active'
-                    ? 'lb-text-accent font-semibold'
-                    : st === 'err'
-                      ? 'text-rose-300'
-                      : 'lb-text-dim';
-              return (
-                <span key={step} className={`inline-flex shrink-0 items-center gap-0.5 ${textCls}`}>
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`}
-                    aria-hidden="true"
-                  />
-                  <span>{stageLabels[step]}</span>
-                </span>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <span className="flex items-center gap-1.5 text-[11px] lb-text-muted">
+        <span aria-hidden="true" className="lb-dot !h-1.5 !w-1.5" data-tone={memberTone(mState, node.stage)} />
+        <span className="min-w-0 flex-1 truncate">{stateBadgeText}</span>
+        <span className="shrink-0 tabular-nums lb-text-dim">{formatElapsed(elapsedSec)}</span>
+      </span>
     </button>
   );
 }
@@ -518,13 +333,13 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
 
   const isLive = replaySeq === null;
   const currentStep = replaySeq ?? layout.maxMessageSeq;
-  const usableWidth = Math.max(0, canvasSize.width - 16);
-  const usableHeight = Math.max(0, canvasSize.height - 16);
+  const usableWidth = Math.max(0, canvasSize.width - 32);
+  const usableHeight = Math.max(0, canvasSize.height - 32);
   const widthRatio = usableWidth > 0 && layout.width > 0 ? usableWidth / layout.width : 1;
   const heightRatio = usableHeight > 0 && layout.height > 0 ? usableHeight / layout.height : 1;
-  const rawFitScale = Math.min(1, widthRatio, heightRatio);
-  const needsFit = rawFitScale < 0.995;
-  const graphScale = fitToPane && needsFit ? Math.max(0.74, rawFitScale) : 1;
+  const fitScale = Math.min(MAX_FIT, widthRatio, Math.max(MIN_FIT, heightRatio));
+  const canFit = Math.abs(fitScale - 1) > 0.02;
+  const graphScale = fitToPane && canFit ? fitScale : 1;
   const scaledWidth = Math.ceil(layout.width * graphScale);
   const scaledHeight = Math.ceil(layout.height * graphScale);
 
@@ -564,115 +379,18 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
     setReplaySeq(null);
   };
 
+  const actorName = (raw: string) => {
+    const low = raw.toLowerCase();
+    if (low === 'coordinator' || low === 'regent') return t('swarmCoordinator');
+    if (low === 'monitor') return t('membersKindMonitor');
+    if (low === 'user') return t('boardSenderYou');
+    return nodes.find((n) => n.node_key.toLowerCase() === low)?.title ?? raw;
+  };
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--lb-well)]">
-      {/* Compact Replay Bar */}
-      {maxSeq > 0 ? (
-        <div className="shrink-0 border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-mono text-2xs font-semibold uppercase tracking-[0.06em] lb-text-dim">
-              {t('graphReplayLabel')}
-            </span>
-
-            <div className="inline-flex items-center gap-1">
-              <button
-                type="button"
-                data-testid="swarm-replay-prev"
-                aria-label={t('graphReplayPrev')}
-                title={t('graphReplayPrev')}
-                onClick={stepPrev}
-                disabled={!isLive && currentStep <= 1}
-                className="neu-btn inline-flex h-7 w-7 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                type="button"
-                data-testid="swarm-replay-play"
-                aria-label={playing ? t('graphReplayPause') : t('graphReplayPlay')}
-                title={playing ? t('graphReplayPause') : t('graphReplayPlay')}
-                onClick={togglePlay}
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-[var(--lb-radius-btn)] ${
-                  playing ? 'neu-active lb-text-accent' : 'neu-btn lb-text'
-                }`}
-              >
-                {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              </button>
-
-              <button
-                type="button"
-                data-testid="swarm-replay-next"
-                aria-label={t('graphReplayNext')}
-                title={t('graphReplayNext')}
-                onClick={stepNext}
-                disabled={isLive}
-                className="neu-btn inline-flex h-7 w-7 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text disabled:opacity-40"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <input
-              type="range"
-              aria-label={t('graphReplayLabel')}
-              min={1}
-              max={Math.max(1, maxSeq)}
-              value={Math.max(1, currentStep)}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setPlaying(false);
-                setReplaySeq(v >= maxSeq ? null : v);
-              }}
-              className="h-1.5 min-w-[76px] flex-1 cursor-pointer accent-[color:var(--lb-accent)]"
-            />
-
-            <span className="shrink-0 font-mono text-2xs lb-text-muted tabular-nums">
-              {t('graphReplayStep', { current: currentStep, total: maxSeq })}
-            </span>
-
-            <button
-              type="button"
-              data-testid="swarm-replay-live"
-              aria-pressed={isLive}
-              onClick={goLive}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs transition ${
-                isLive ? 'neu-active lb-text-accent font-semibold' : 'neu-btn lb-text-muted'
-              }`}
-            >
-              <Radio className="h-3 w-3" />
-              <span>{t('graphReplayLive')}</span>
-            </button>
-          </div>
-
-          {activePost && (
-            <p className="mt-1.5 truncate rounded-[var(--lb-radius-btn)] border border-[color:var(--lb-accent)]/30 bg-[var(--lb-well)] px-2 py-1 font-mono text-2xs lb-text">
-              <span className="lb-text-accent font-semibold">#{activePost.seq}</span>{' '}
-              <span className="font-semibold">
-                {activePost.msg.from_node.toLowerCase() === 'coordinator' ||
-                activePost.msg.from_node.toLowerCase() === 'regent'
-                  ? t('swarmCoordinator')
-                  : activePost.msg.from_node.toLowerCase() === 'monitor'
-                    ? t('membersKindMonitor')
-                    : activePost.msg.from_node.toLowerCase() === 'user'
-                      ? t('boardSenderYou')
-                      : activePost.msg.from_node}
-              </span>
-              <span className="lb-text-dim"> → </span>
-              <span className="lb-text-accent">@{activePost.msg.to_node}</span>
-              <span className="lb-text-dim">: </span>
-              <span className="lb-text-muted">{activePost.msg.body}</span>
-            </p>
-          )}
-        </div>
-      ) : (
-        <div className="shrink-0 border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-1.5 font-mono text-2xs lb-text-dim">
-          {t('graphEmptyReplay')}
-        </div>
-      )}
-
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Scrollable / Fit-to-Pane Graph Canvas */}
-      <div ref={canvasRef} className="lb-swarm-canvas min-h-0 flex-1 overflow-auto p-2">
+      <div ref={canvasRef} className="lb-swarm-canvas min-h-0 flex-1 overflow-auto p-4">
         <div
           className="relative mx-auto"
           style={{
@@ -685,7 +403,7 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
             style={{
               width: layout.width,
               height: layout.height,
-              transform: graphScale < 1 ? `scale(${graphScale})` : undefined,
+              transform: graphScale !== 1 ? `scale(${graphScale})` : undefined,
               transformOrigin: 'top left',
             }}
           >
@@ -706,20 +424,26 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
               ))}
 
               {/* @mention Interaction Edges */}
-              {layout.interactionEdges.map((edge) => {
-                const strokeW = Math.min(3.75, 1.4 + edge.count * 0.5);
-                return (
-                  <g key={`ix-${edge.id}`}>
-                    <path
-                      data-testid="swarm-graph-interaction-edge"
-                      d={edge.d}
-                      strokeWidth={strokeW}
-                      className={
-                        edge.active
-                          ? 'lb-swarm-interaction-edge-active'
-                          : 'lb-swarm-interaction-edge'
-                      }
-                    />
+              {layout.interactionEdges.map((edge) => (
+                <path
+                  key={`ix-${edge.id}`}
+                  data-testid="swarm-graph-interaction-edge"
+                  d={edge.d}
+                  strokeWidth={Math.min(2.5, 1 + edge.count * 0.25)}
+                  className={edge.active ? 'lb-swarm-interaction-edge-active' : 'lb-swarm-interaction-edge'}
+                />
+              ))}
+
+              {/* Thickness already says "more"; the number is for the lines of whoever is selected.
+                  It comes after every line, so none is drawn over it. */}
+              {layout.interactionEdges
+                .filter(
+                  (edge) =>
+                    edge.count > 1 &&
+                    (edge.active || edge.from === selectedNodeKey || edge.to === selectedNodeKey),
+                )
+                .map((edge) => (
+                  <g key={`count-${edge.id}`}>
                     <rect
                       x={edge.labelX - 9}
                       y={edge.labelY - 8}
@@ -729,7 +453,7 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
                       className={
                         edge.active
                           ? 'fill-[var(--lb-accent)] stroke-[var(--lb-accent)]'
-                          : 'fill-[var(--lb-surface-hi)] stroke-[var(--lb-border-strong)]'
+                          : 'fill-[var(--lb-raised)] stroke-[var(--lb-border-strong)]'
                       }
                       strokeWidth={1}
                     />
@@ -739,15 +463,14 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
                       textAnchor="middle"
                       className={
                         edge.active
-                          ? 'fill-[var(--lb-accent-ink)] font-mono text-[9px] font-bold'
-                          : 'fill-[var(--lb-text)] font-mono text-[9px] font-semibold'
+                          ? 'fill-[var(--lb-accent-ink)] text-[10px] font-semibold'
+                          : 'fill-[var(--lb-text-muted)] text-[10px] font-medium'
                       }
                     >
                       {edge.count}
                     </text>
                   </g>
-                );
-              })}
+                ))}
             </svg>
 
             {/* Coordinator Box */}
@@ -758,18 +481,25 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
                 width: layout.coordinator.width,
                 height: layout.coordinator.height,
               }}
-              className={`neu-panel absolute z-10 flex items-center gap-2 rounded-[var(--lb-radius-card)] bg-[var(--lb-surface)] [background-image:none] p-2 ${
+              className={`absolute z-10 flex items-center gap-2.5 rounded-[10px] border bg-[var(--lb-surface)] p-2.5 ${
                 highlightedKeys.has('__coordinator__')
-                  ? 'border-[color:var(--lb-accent)]/65'
-                  : ''
+                  ? 'border-[var(--lb-text-muted)]'
+                  : 'border-[var(--lb-border)]'
               }`}
             >
               <Fellow archetype="pip" mood={coordMood} size={28} className="shrink-0" />
               <div className="min-w-0">
-                <p className="truncate text-xs font-semibold lb-text">{t('swarmCoordinator')}</p>
-                <p className="truncate font-mono text-2xs lb-text-dim">
-                  {swarm ? t(statusLabelKey(swarm.status)) : ''}
-                </p>
+                <p className="truncate text-[12px] font-medium lb-text">{t('swarmCoordinator')}</p>
+                {swarm && (
+                  <p className="mt-0.5 flex items-center gap-1.5 text-[11px] lb-text-muted">
+                    <span
+                      aria-hidden="true"
+                      className="lb-dot !h-1.5 !w-1.5"
+                      data-tone={swarmStatusTone(swarm.status)}
+                    />
+                    {t(statusLabelKey(swarm.status))}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -796,45 +526,107 @@ export function SwarmGraph({ swarmId, selectedNodeKey, onSelectNode }: SwarmGrap
         </div>
       </div>
 
-      {/* Legend & Fit/100% Zoom Toggle Footer */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-1 font-mono text-[10px] lb-text-dim">
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3.5 bg-[color:var(--lb-accent)]" aria-hidden="true" />
-            <span>{t('graphLegendMentions')}</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3.5 bg-[var(--lb-border-strong)]" aria-hidden="true" />
-            <span>{t('graphLegendDeps')}</span>
-          </span>
-        </div>
-
-        {needsFit && (
-          <div className="inline-flex items-center gap-1">
+      <div className="shrink-0 border-t border-[var(--lb-border)] px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] sm:px-6">
+        {activePost && (
+          <p className="truncate pb-1 text-[13px] lb-text-muted">
+            <span className="font-medium lb-text">{actorName(activePost.msg.from_node)}</span>{' '}
+            {activePost.msg.body}
+          </p>
+        )}
+        {maxSeq > 0 ? (
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              aria-pressed={fitToPane}
-              onClick={() => setFitToPane(true)}
-              className={`inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-0.5 transition ${
-                fitToPane ? 'neu-active lb-text-accent font-semibold' : 'neu-btn lb-text-muted'
-              }`}
+              data-testid="swarm-replay-prev"
+              aria-label={t('graphReplayPrev')}
+              title={t('graphReplayPrev')}
+              onClick={stepPrev}
+              disabled={!isLive && currentStep <= 1}
+              className="lb-icon-btn -ml-2"
             >
-              <Maximize2 className="h-2.5 w-2.5" />
-              <span>{t('graphFit')}</span>
+              <ChevronLeftIcon size={18} />
             </button>
             <button
               type="button"
-              aria-pressed={!fitToPane}
-              onClick={() => setFitToPane(false)}
-              className={`inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-0.5 transition ${
-                !fitToPane ? 'neu-active lb-text-accent font-semibold' : 'neu-btn lb-text-muted'
-              }`}
+              data-testid="swarm-replay-play"
+              aria-label={playing ? t('graphReplayPause') : t('graphReplayPlay')}
+              title={playing ? t('graphReplayPause') : t('graphReplayPlay')}
+              onClick={togglePlay}
+              className="lb-icon-btn"
             >
-              <ZoomIn className="h-2.5 w-2.5" />
-              <span>{t('graphZoom100')}</span>
+              {playing ? <PauseIcon size={18} /> : <PlayIcon size={18} />}
+            </button>
+            <button
+              type="button"
+              data-testid="swarm-replay-next"
+              aria-label={t('graphReplayNext')}
+              title={t('graphReplayNext')}
+              onClick={stepNext}
+              disabled={isLive}
+              className="lb-icon-btn"
+            >
+              <ChevronRightIcon size={18} />
+            </button>
+            <input
+              type="range"
+              aria-label={t('graphReplayLabel')}
+              min={1}
+              max={Math.max(1, maxSeq)}
+              value={Math.max(1, currentStep)}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setPlaying(false);
+                setReplaySeq(v >= maxSeq ? null : v);
+              }}
+              className="lb-range mx-2 min-w-[60px] flex-1"
+              style={{
+                ['--lb-range-fill' as string]: `${
+                  maxSeq > 1 ? ((Math.max(1, currentStep) - 1) / (maxSeq - 1)) * 100 : 100
+                }%`,
+              }}
+            />
+            <span className="shrink-0 text-xs tabular-nums lb-text-muted">
+              {t('graphReplayStep', { current: currentStep, total: maxSeq })}
+            </span>
+            <button
+              type="button"
+              data-testid="swarm-replay-live"
+              aria-pressed={isLive}
+              onClick={goLive}
+              className="lb-quiet-btn ml-1"
+            >
+              {t('graphReplayLive')}
             </button>
           </div>
+        ) : (
+          <p className="py-1 text-[13px] lb-text-dim">{t('graphEmptyReplay')}</p>
         )}
+        <div className="flex items-center gap-5 pt-0.5 text-xs lb-text-dim">
+          <span className="inline-flex items-center gap-2">
+            <svg width="18" height="4" aria-hidden="true">
+              <path d="M1 2h16" className="lb-swarm-interaction-edge" strokeWidth="2" />
+            </svg>
+            {t('graphLegendMentions')}
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <svg width="18" height="4" aria-hidden="true">
+              <path d="M1 2h16" className="lb-swarm-edge" />
+            </svg>
+            {t('graphLegendDeps')}
+          </span>
+            {canFit && (
+              <button
+                type="button"
+                aria-pressed={fitToPane}
+                aria-label={fitToPane ? t('graphZoom100') : t('graphFit')}
+                title={fitToPane ? t('graphZoom100') : t('graphFit')}
+                onClick={() => setFitToPane((v) => !v)}
+                className="lb-icon-btn ml-auto"
+              >
+                {fitToPane ? <ZoomIcon size={18} /> : <FitIcon size={18} />}
+              </button>
+            )}
+        </div>
       </div>
     </div>
   );

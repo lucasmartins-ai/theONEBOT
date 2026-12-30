@@ -1,8 +1,8 @@
 import { translate } from '../i18n';
 import { themeMsg } from '../i18n/messages/theme';
 
-export type SurfaceEngine = 'liquid-glass' | 'glassmorphism' | 'neumorphism' | 'retro';
-export type OverlayEngine = 'none' | SurfaceEngine;
+export type SurfaceEngine = 'studio' | 'liquid-glass' | 'glassmorphism' | 'neumorphism' | 'retro';
+export type OverlayEngine = 'none' | Exclude<SurfaceEngine, 'studio'>;
 export type ColorMode = 'dark' | 'light' | 'auto';
 export type RadiusScale = 'sharp' | 'balanced' | 'rounded' | 'pill';
 export type DensityMode = 'compact' | 'balanced' | 'comfortable';
@@ -72,22 +72,22 @@ export const BUILT_IN_PRESETS: BuiltInPreset[] = [
     get tagline() {
       return translate(themeMsg, 'tagSignet');
     },
-    badge: 'Liquid Glass',
+    badge: 'Studio',
     config: {
-      surface: 'liquid-glass',
+      surface: 'studio',
       overlay: 'none',
       colorMode: 'dark',
       accentHex: '#e6a83e',
-      blurPx: 24,
-      translucency: 0.72,
-      neuDepth: 54,
+      blurPx: 0,
+      translucency: 0.95,
+      neuDepth: 40,
       retroScanlines: 0,
-      retroGrain: 14,
-      radiusScale: 'rounded',
+      retroGrain: 0,
+      radiusScale: 'balanced',
       density: 'balanced',
       fontFamily: 'system',
       fontScale: 1.0,
-      motionProfile: 'cinematic',
+      motionProfile: 'snappy',
     },
   },
   {
@@ -272,6 +272,7 @@ export const DEFAULT_PREFERENCES: UiPreferencesPayload = {
 };
 
 const VALID_SURFACES = new Set<SurfaceEngine>([
+  'studio',
   'liquid-glass',
   'glassmorphism',
   'neumorphism',
@@ -297,7 +298,7 @@ function clampNum(v: unknown, fallback: number, min: number, max: number): numbe
   return Math.min(max, Math.max(min, v));
 }
 
-export function sanitizeHex(raw: unknown, fallback = '#eab34d'): string {
+export function sanitizeHex(raw: unknown, fallback = '#e6a83e'): string {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim().toLowerCase();
   return HEX_RE.test(trimmed) ? trimmed : fallback;
@@ -335,6 +336,60 @@ export function sanitizeThemeConfig(raw: unknown): ThemeConfig {
     motionProfile: VALID_MOTIONS.has(obj.motionProfile as MotionProfile)
       ? (obj.motionProfile as MotionProfile)
       : d.motionProfile,
+  };
+}
+
+type DefaultLook = Omit<
+  ThemeConfig,
+  'colorMode' | 'accentHex' | 'density' | 'fontFamily' | 'fontScale'
+>;
+
+const GLASS_LOOK = {
+  surface: 'liquid-glass',
+  overlay: 'none',
+  retroScanlines: 0,
+  radiusScale: 'rounded',
+  motionProfile: 'cinematic',
+} as const;
+
+/** Every look that shipped as the default while it was brown smoked glass with grain. */
+const OLD_DEFAULT_LOOKS: DefaultLook[] = [
+  { ...GLASS_LOOK, blurPx: 24, translucency: 0.72, neuDepth: 54, retroGrain: 14 },
+  { ...GLASS_LOOK, blurPx: 22, translucency: 0.62, neuDepth: 58, retroGrain: 18 },
+  { ...GLASS_LOOK, blurPx: 20, translucency: 0.62, neuDepth: 58, retroGrain: 24 },
+];
+const OLD_DEFAULT_ACCENTS = new Set(['#e6a83e', '#eab34d']);
+
+/**
+ * Preferences saved while the default was glass follow it to the matte one, keeping what
+ * the owner chose (light or dark, accent, density, font). Older versions left the preset
+ * id in place when someone tuned the look by hand, so only a look that shipped as the
+ * default moves; any other stays as it is and stops being called the default.
+ */
+export function followDefaultPreset(
+  presetId: string | null,
+  config: ThemeConfig,
+): { activePresetId: string | null; activeConfig: ThemeConfig } {
+  const preset = BUILT_IN_PRESETS[0];
+  if (presetId !== preset.id || config.surface === preset.config.surface) {
+    return { activePresetId: presetId, activeConfig: config };
+  }
+  const shipped = OLD_DEFAULT_LOOKS.some((look) =>
+    (Object.keys(look) as (keyof DefaultLook)[]).every((key) => config[key] === look[key]),
+  );
+  if (!shipped) return { activePresetId: null, activeConfig: config };
+  return {
+    activePresetId: presetId,
+    activeConfig: {
+      ...preset.config,
+      colorMode: config.colorMode,
+      accentHex: OLD_DEFAULT_ACCENTS.has(config.accentHex)
+        ? preset.config.accentHex
+        : config.accentHex,
+      density: config.density,
+      fontFamily: config.fontFamily,
+      fontScale: config.fontScale,
+    },
   };
 }
 

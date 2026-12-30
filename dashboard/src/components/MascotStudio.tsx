@@ -1,5 +1,4 @@
-import { useState, type ReactNode } from 'react';
-import { Eye } from 'lucide-react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { RingEye } from './RingEye';
 import { asciiText, exportAnsi, exportPng, exportSheet } from '../mascot/forge/exportMascot';
 import { EYES, FORGE_STATES, METALS, stateLabel, type ForgeState } from '../mascot/forge/model';
@@ -38,13 +37,10 @@ export function MascotStudio() {
 
   return (
     <section className="neu-card space-y-4 p-4 sm:p-5">
-      <div className="flex items-center gap-2">
-        <Eye className="h-4 w-4 lb-text-accent" />
-        <h3 className="font-mono text-xs font-semibold uppercase tracking-[0.14em]">{t('studioTitle')}</h3>
-      </div>
+      <h2 className="lb-section-title">{t('studioTitle')}</h2>
       <div className="grid grid-cols-1 gap-5 md:grid-cols-[minmax(0,240px)_1fr]">
         <div className="flex flex-col items-center gap-2">
-          <div className="neu-well flex w-full items-center justify-center rounded-2xl py-3">
+          <div className="flex w-full items-center justify-center py-3">
             <RingEye state={state} size={200} label={t('previewLabel', { state: stateLabel(state) })} />
           </div>
           <div className="flex items-end gap-3">
@@ -104,7 +100,7 @@ export function MascotStudio() {
             </>
           )}
           <div className="space-y-1.5">
-            <span className="lb-text-muted block font-mono text-2xs">{t('exportLabel')}</span>
+            <span className="lb-text-muted block text-2xs">{t('exportLabel')}</span>
             <div className="flex flex-wrap gap-2">
               <ActionButton onClick={() => void exportPng(state, style)}>PNG 512</ActionButton>
               <ActionButton onClick={() => void exportSheet(style)}>{t('exportSheet')}</ActionButton>
@@ -113,7 +109,7 @@ export function MascotStudio() {
               <ActionButton onClick={() => mascotPrefs.reset()}>{t('resetDefault')}</ActionButton>
             </div>
             <p className="lb-text-dim text-2xs">
-              {t('ansNoteBefore')} <code className="font-mono">cat</code> {t('ansNoteAfter')}
+              {t('ansNoteBefore')} <code className="lb-inline-code">cat</code> {t('ansNoteAfter')}
             </p>
           </div>
         </div>
@@ -137,7 +133,7 @@ function Chips<T extends string>({
 }) {
   return (
     <div className="min-w-0 space-y-1.5">
-      <span className="lb-text-muted block font-mono text-2xs">{label}</span>
+      <span className="lb-text-muted block text-2xs">{label}</span>
       <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={label}>
         {options.map(([v, l]) => (
           <button
@@ -146,7 +142,7 @@ function Chips<T extends string>({
             role="radio"
             aria-checked={value === v}
             onClick={() => onChange(v)}
-            className={`inline-flex min-h-[32px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-2xs transition ${
+            className={`inline-flex min-h-[32px] pointer-coarse:min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-2xs transition ${
               value === v ? 'neu-active font-semibold' : 'neu-well lb-text-muted'
             }`}
           >
@@ -174,9 +170,9 @@ function Range({
 }) {
   return (
     <label className="block space-y-1">
-      <div className="flex items-center justify-between font-mono text-2xs">
+      <div className="flex items-center justify-between text-2xs">
         <span className="lb-text-muted">{label}</span>
-        <span className="lb-text-accent tabular-nums">{shown}</span>
+        <span className="lb-text-dim tabular-nums">{shown}</span>
       </div>
       <input
         type="range"
@@ -185,7 +181,8 @@ function Range({
         step={0.05}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full cursor-pointer"
+        className="lb-range w-full"
+        style={{ '--lb-range-fill': `${value * 100}%` } as CSSProperties}
       />
     </label>
   );
@@ -196,7 +193,7 @@ function ActionButton({ onClick, children }: { onClick: () => void; children: Re
     <button
       type="button"
       onClick={onClick}
-      className="neu-well min-h-[34px] pointer-coarse:min-h-[44px] rounded-lg px-3 py-1.5 font-mono text-2xs transition hover:brightness-110"
+      className="neu-btn min-h-[34px] pointer-coarse:min-h-[44px] rounded-lg px-3 py-1.5 text-2xs"
     >
       {children}
     </button>

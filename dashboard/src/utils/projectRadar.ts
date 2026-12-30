@@ -6,6 +6,7 @@ import type {
 } from '../api/client';
 import type { SwarmListItem } from '../api/swarm';
 import type { RingState } from '../components/RingEmblem';
+import { swarmNeedsYou } from '../views/projects/projectHelpers';
 
 export interface ProjectSortContext {
   archivedIds: ReadonlySet<string>;
@@ -100,15 +101,6 @@ export function sortSessionsActiveFirst(
   });
 }
 
-function isSwarmAttention(s: SwarmListItem): boolean {
-  if (s.status === 'DONE' || s.status === 'CANCELLED') return false;
-  return (
-    s.status === 'AWAITING_PLAN' ||
-    s.node_counts.awaiting_merge > 0 ||
-    s.node_counts.blocked > 0 ||
-    s.node_counts.failed > 0
-  );
-}
 
 function isSwarmRunningOrPending(s: SwarmListItem): boolean {
   return (
@@ -121,8 +113,8 @@ function isSwarmRunningOrPending(s: SwarmListItem): boolean {
 
 export function sortSwarmsActiveFirst(swarms: readonly SwarmListItem[]): SwarmListItem[] {
   return [...swarms].sort((a, b) => {
-    const ta = isSwarmAttention(a) ? 0 : isSwarmRunningOrPending(a) ? 1 : 2;
-    const tb = isSwarmAttention(b) ? 0 : isSwarmRunningOrPending(b) ? 1 : 2;
+    const ta = swarmNeedsYou(a) ? 0 : isSwarmRunningOrPending(a) ? 1 : 2;
+    const tb = swarmNeedsYou(b) ? 0 : isSwarmRunningOrPending(b) ? 1 : 2;
     if (ta !== tb) return ta - tb;
     const tsDiff = b.updated_at - a.updated_at;
     if (tsDiff !== 0) return tsDiff;

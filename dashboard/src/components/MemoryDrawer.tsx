@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Database, Search, X } from 'lucide-react';
+import { ArrowUpRightIcon, CloseIcon, SearchIcon } from './icons/OnebotIcons';
 import { api, type MemoryHit } from '../api/client';
 import { useT } from '../i18n';
 import { memoryMsg } from '../i18n/messages/memory';
@@ -76,33 +76,28 @@ export function MemoryDrawer({ open, onClose, onInsertSnippet }: MemoryDrawerPro
         tabIndex={-1}
         aria-label={t('closeSearch')}
         onClick={onClose}
-        className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-black/65"
       />
       <aside
         ref={panelRef}
-        className="neu-panel relative z-10 flex h-full w-full max-w-md flex-col overflow-x-hidden border-l border-[var(--lb-border)] p-4 sm:p-5"
+        className="lb-sidebar-surface relative z-10 flex h-full w-full max-w-md flex-col overflow-x-hidden border-l border-[var(--lb-border)] p-4 sm:p-5"
         style={{
           paddingTop: 'max(1rem, env(safe-area-inset-top))',
           paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
         }}
       >
         <div className="mb-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="neu-well flex h-9 w-9 items-center justify-center rounded-xl text-[color:var(--lb-accent)]">
-              <Database className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--lb-text)]">{t('title')}</h2>
+          <div>
+              <h2 className="lb-section-title">{t('title')}</h2>
               <p className="text-2xs text-[var(--lb-text-dim)]">{t('subtitle')}</p>
             </div>
-          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label={t('close')}
-            className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl text-[var(--lb-text-dim)]"
+            className="lb-icon-btn"
           >
-            <X className="h-4 w-4" />
+            <CloseIcon className="h-4 w-4" />
           </button>
         </div>
 
@@ -112,19 +107,19 @@ export function MemoryDrawer({ open, onClose, onInsertSnippet }: MemoryDrawerPro
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('placeholder')}
             autoFocus
-            className="neu-well flex-1 rounded-xl px-3.5 py-2.5 text-[16px] text-[var(--lb-text)] placeholder-[#676660] focus:border-[color:var(--lb-accent)]/45 focus:outline-none sm:text-sm"
+            className="neu-well flex-1 rounded-xl px-3.5 py-2.5 text-[16px] text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)] sm:text-sm"
           />
           <button
             type="submit"
             disabled={searching || !query.trim()}
             className="neu-btn-gold inline-flex items-center justify-center rounded-xl px-4 py-2.5 text-xs font-semibold disabled:opacity-50"
           >
-            <Search className="h-4 w-4" />
+            <SearchIcon className="h-4 w-4" />
           </button>
         </form>
 
         {error && (
-          <p className="mb-3 rounded-xl border border-rose-500/35 bg-rose-950/40 px-3 py-2 font-mono text-xs text-rose-300">
+          <p className="mb-3 text-sm text-[var(--lb-danger)]">
             {error}
           </p>
         )}
@@ -140,9 +135,9 @@ export function MemoryDrawer({ open, onClose, onInsertSnippet }: MemoryDrawerPro
 
           {!searching &&
             hits.map((h) => (
-              <article key={h.doc_id} className="neu-card rounded-xl p-3.5">
-                <div className="flex items-center justify-between gap-2 font-mono text-2xs">
-                  <span className="text-[color:var(--lb-gold-hi)]">
+              <article key={h.doc_id} className="border-b border-[var(--lb-border)] pb-4 pt-2">
+                <div className="flex items-center justify-between gap-2 text-2xs">
+                  <span className="text-[var(--lb-text)]">
                     {h.scope}
                   </span>
                   <span className="truncate text-[var(--lb-text-dim)]">{h.doc_id}</span>
@@ -156,9 +151,9 @@ export function MemoryDrawer({ open, onClose, onInsertSnippet }: MemoryDrawerPro
                       onInsertSnippet(`[${t('contextPrefix')}: ${h.title}]\n${h.snippet}\n\n`);
                       onClose();
                     }}
-                    className="neu-btn mt-2.5 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-2xs text-[color:var(--lb-accent)]"
+                    className="lb-quiet-btn -ml-2.5 mt-1"
                   >
-                    <ArrowUpRight className="h-3 w-3" />
+                    <ArrowUpRightIcon className="h-4 w-4" />
                     {t('insert')}
                   </button>
                 )}
@@ -166,7 +161,7 @@ export function MemoryDrawer({ open, onClose, onInsertSnippet }: MemoryDrawerPro
             ))}
 
           {!searching && hits.length === 0 && (
-            <div className="neu-well rounded-2xl p-6 text-center">
+            <div className="p-6 text-center">
               <p className="text-sm font-medium text-[var(--lb-text)]">
                 {searchedOnce ? t('noResults') : t('searchLocal')}
               </p>

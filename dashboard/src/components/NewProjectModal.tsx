@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { FolderGit2, FolderPlus, Sparkles, X } from 'lucide-react';
+import { CloseIcon } from './icons/OnebotIcons';
 import { api, type ProjectInfo } from '../api/client';
 import { useT } from '../i18n';
 import { projectsMsg } from '../i18n/messages/projects';
@@ -82,98 +82,79 @@ export function NewProjectModal({ open, onClose, onCreated }: NewProjectModalPro
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="neu-panel w-full max-w-md rounded-t-[var(--lb-radius-panel)] border border-[var(--lb-border-strong)] p-5 sm:rounded-[var(--lb-radius-panel)]">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id={titleId} className="flex items-center gap-2 text-base font-bold lb-text">
-              <FolderPlus className="h-4 w-4 lb-text-accent" />
-              <span>{t('createProjectTitle')}</span>
-            </h2>
-            <p className="mt-0.5 text-xs lb-text-muted">{t('createProjectSubtitle')}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('createClose')}
-            className="neu-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted"
-          >
-            <X className="h-4 w-4" />
+      <div
+        className="w-full max-w-[27rem] rounded-t-[16px] border border-[var(--lb-border-strong)] bg-[var(--lb-surface)] p-6 sm:rounded-[14px]"
+        style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <h2 id={titleId} className="text-lg font-semibold tracking-tight lb-text">
+            {t('createProjectTitle')}
+          </h2>
+          <button type="button" onClick={onClose} aria-label={t('createClose')} className="lb-icon-btn -mr-2">
+            <CloseIcon size={18} />
           </button>
         </div>
 
-        <div className="neu-well mt-4 grid grid-cols-2 gap-1 rounded-[var(--lb-radius-btn)] p-1 font-mono text-2xs">
-          <button
-            type="button"
-            aria-pressed={mode === 'folderless'}
-            onClick={() => {
-              setMode('folderless');
-              setError(null);
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-2 transition ${
-              mode === 'folderless' ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5 shrink-0" />
-            <span>{t('createModeFolderless')}</span>
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'folder'}
-            onClick={() => {
-              setMode('folder');
-              setError(null);
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-2 transition ${
-              mode === 'folder' ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
-            }`}
-          >
-            <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
-            <span>{t('createModeFolder')}</span>
-          </button>
-        </div>
-
-        <form onSubmit={(e) => void submit(e)} className="mt-4 space-y-3.5">
-          <div>
-            <label
-              htmlFor="new-project-name"
-              className="mb-1.5 block font-mono text-2xs uppercase tracking-[0.08em] lb-text-dim"
+        <div className="lb-tabs mt-3" role="group" aria-label={t('createProjectTitle')}>
+          {(
+            [
+              ['folderless', t('createModeFolderless')],
+              ['folder', t('createModeFolder')],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={mode === key}
+              onClick={() => {
+                setMode(key);
+                setError(null);
+              }}
+              className="lb-tab"
             >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={(e) => void submit(e)} className="mt-5 space-y-5">
+          <div>
+            <label htmlFor="new-project-name" className="mb-1.5 block text-sm lb-text">
               {t('createNameLabel')}
             </label>
-            <input
-              id="new-project-name"
-              ref={nameInputRef}
-              data-testid="new-project-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={80}
-              placeholder={t('createNamePlaceholder')}
-              className="neu-well min-h-[42px] w-full rounded-[var(--lb-radius-btn)] px-3 py-2 text-[16px] lb-text focus:border-[color:var(--lb-accent)]/55 focus:outline-none sm:text-sm"
-            />
+            <div className="lb-field min-h-[42px]">
+              <input
+                id="new-project-name"
+                ref={nameInputRef}
+                data-testid="new-project-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={80}
+                placeholder={t('createNamePlaceholder')}
+                className="!text-[16px] sm:!text-sm"
+              />
+            </div>
           </div>
 
           {mode === 'folderless' ? (
-            <p className="neu-well rounded-[var(--lb-radius-btn)] px-3 py-2.5 text-xs leading-relaxed lb-text-muted">
-              {t('createFolderlessHint')}
-            </p>
+            <p className="text-sm leading-relaxed text-pretty lb-text-muted">{t('createFolderlessHint')}</p>
           ) : (
             <>
               <div>
-                <label
-                  htmlFor="new-project-path"
-                  className="mb-1.5 block font-mono text-2xs uppercase tracking-[0.08em] lb-text-dim"
-                >
+                <label htmlFor="new-project-path" className="mb-1.5 block text-sm lb-text">
                   {t('createPathLabel')}
                 </label>
-                <input
-                  id="new-project-path"
-                  value={repoPath}
-                  onChange={(e) => setRepoPath(e.target.value)}
-                  placeholder="~/meu-projeto"
-                  className="neu-well min-h-[42px] w-full rounded-[var(--lb-radius-btn)] px-3 py-2 font-mono text-xs lb-text focus:border-[color:var(--lb-accent)]/55 focus:outline-none"
-                />
+                <div className="lb-field min-h-[42px]">
+                  <input
+                    id="new-project-path"
+                    value={repoPath}
+                    onChange={(e) => setRepoPath(e.target.value)}
+                    placeholder="~/projects/site"
+                    className="font-mono !text-[16px] sm:!text-xs"
+                  />
+                </div>
               </div>
-              <label className="flex cursor-pointer items-center gap-2 text-xs lb-text-muted">
+              <label className="flex min-h-[36px] cursor-pointer items-center gap-2.5 text-sm lb-text-muted">
                 <input
                   type="checkbox"
                   checked={initGit}
@@ -186,24 +167,20 @@ export function NewProjectModal({ open, onClose, onCreated }: NewProjectModalPro
           )}
 
           {error && (
-            <p className="lb-badge-err rounded-[var(--lb-radius-btn)] border px-3 py-2 font-mono text-xs">
+            <p role="alert" className="text-sm text-[var(--lb-danger)]">
               {error}
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="neu-btn min-h-[40px] rounded-[var(--lb-radius-btn)] px-3.5 text-xs lb-text-muted"
-            >
+          <div className="flex items-center justify-end gap-1.5">
+            <button type="button" onClick={onClose} className="lb-quiet-btn min-h-[40px] !text-sm">
               {t('createCancel')}
             </button>
             <button
               type="submit"
               data-testid="new-project-submit"
               disabled={!name.trim() || submitting}
-              className="neu-btn-gold min-h-[40px] rounded-[var(--lb-radius-btn)] px-4 text-xs font-semibold disabled:opacity-45"
+              className="neu-btn-gold min-h-[40px] px-4 text-sm font-medium pointer-coarse:min-h-[44px]"
             >
               {submitting ? t('createSubmitting') : t('createSubmit')}
             </button>

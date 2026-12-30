@@ -1,26 +1,22 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  ArrowUpLeft,
-  CheckSquare,
-  Database,
-  FolderGit2,
-  Gauge,
-  GitFork,
-  HeartPulse,
-  KeyRound,
-  LayoutGrid,
-  Lightbulb,
-  Menu,
-  MessageSquare,
-  Newspaper,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-} from 'lucide-react';
+  ApprovalsIcon,
+  ArrowUpLeftIcon,
+  BackIcon,
+  ChatIcon,
+  FeedIcon,
+  GoalsIcon,
+  KeyIcon,
+  MenuIcon,
+  OperationsIcon,
+  ProjectsIcon,
+  RefreshIcon,
+  SearchIcon,
+  SidebarIcon,
+  SwarmsIcon,
+  ToolsIcon,
+  type OnebotIcon,
+} from './components/icons/OnebotIcons';
 import {
   ApiError,
   api,
@@ -63,7 +59,7 @@ import {
 import { ApprovalsTray } from './components/ApprovalsTray';
 import { CommandPalette } from './components/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { MascotHub, MascotHubProvider } from './components/MascotHub';
+import { MascotHubProvider } from './components/MascotHub';
 import { OperationsIsle } from './components/OperationsIsle';
 import { approvalLine, friendlyToolLabel } from './utils/humanize';
 import { liveTurns } from './live/liveTurns';
@@ -71,14 +67,17 @@ import { swarmStore, useAllSwarms, useGlobalSwarmAttention } from './live/swarmS
 import { mascotStore } from './mascot/mascotStore';
 import { LearningsSheet } from './components/LearningsSheet';
 import { MemoryDrawer } from './components/MemoryDrawer';
-import { LEVEL_LABEL, ModelLimitsPanel, worstLevel } from './components/ModelLimitsPanel';
-import { RingEmblem, type RingState } from './components/RingEmblem';
+import { ModelLimitsPanel } from './components/ModelLimitsPanel';
+import { RingEmblem } from './components/RingEmblem';
 import { Sidebar, type WorkspaceView } from './components/Sidebar';
+import { ToolsMenu } from './components/ToolsMenu';
+import { TopBarProvider, type TopBarSlots } from './components/TopBar';
 import { isMacNative, postNativeNotification, postStatusUpdate } from './native/bridge';
 import { translate, useT } from './i18n';
 import { pulseProblemOf, type PulseProblem } from './i18n/messages/pulse';
 import { appMsg } from './i18n/messages/app';
 import { common } from './i18n/messages/common';
+import { toolsMsg } from './i18n/messages/tools';
 import { ThemeProvider, useTheme } from './theme/ThemeProvider';
 import {
   bootstrapUiMode,
@@ -211,20 +210,16 @@ function isCronScriptPayload(payload: unknown): boolean {
   return typeof p.cron_id === 'string' && p.kind === 'script';
 }
 
-const OPS_ISLE_STORAGE_KEY = 'theonebot_ops_isle_v1';
+// v2: the panel starts closed. An "open" saved by v1 was the old default, not a choice.
+const OPS_ISLE_STORAGE_KEY = 'theonebot_ops_isle_v2';
 
-function loadInitialOpsIsleOpen(mode: UiMode): boolean {
-  if (typeof window === 'undefined' || window.innerWidth < 1280) {
+function loadInitialOpsIsleOpen(): boolean {
+  if (typeof window === 'undefined' || window.innerWidth < 1280) return false;
+  try {
+    return localStorage.getItem(OPS_ISLE_STORAGE_KEY) === '1';
+  } catch {
     return false;
   }
-  try {
-    const raw = localStorage.getItem(OPS_ISLE_STORAGE_KEY);
-    if (raw === '1') return true;
-    if (raw === '0') return false;
-  } catch {
-    // Ignore storage errors.
-  }
-  return mode === 'advanced';
 }
 
 type DomainKey =
@@ -243,6 +238,9 @@ type DomainKey =
   | 'ideas'
   | 'library'
   | 'learnings';
+
+/** The product itself; every other view is a tool page and drops its section boxes. */
+const MAIN_VIEWS: ReadonlySet<string> = new Set(['swarms', 'projects', 'chat']);
 
 export function App() {
   const [manualLogout, setManualLogout] = useState<boolean>(() => getManualLogout());
@@ -275,6 +273,7 @@ function AppShell({
 }) {
   const t = useT(appMsg);
   const tc = useT(common);
+  const tm = useT(toolsMsg);
   const initialSwr = useRef<SwrSnapshot>(readSwrSnapshot());
 
   const [tokenInput, setTokenInput] = useState('');
@@ -295,10 +294,11 @@ function AppShell({
   const [view, setView] = useState<WorkspaceView>(() =>
     bootstrapUiMode() === 'simple' ? 'chat' : 'swarms',
   );
-  const [opsIsleOpen, setOpsIsleOpen] = useState<boolean>(() =>
-    loadInitialOpsIsleOpen(bootstrapUiMode()),
-  );
-  const { config: themeConfig, setDeviceColorMode } = useTheme();
+  const [opsIsleOpen, setOpsIsleOpen] = useState<boolean>(loadInitialOpsIsleOpen);
+  const { config: themeConfig, resolvedMode, setDeviceColorMode } = useTheme();
+  // `sheet` on a phone, a rectangle (the trigger's place) on the computer.
+  const [toolsAnchor, setToolsAnchor] = useState<DOMRect | 'sheet' | null>(null);
+  const closeTools = useCallback(() => setToolsAnchor(null), []);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [desktopCollapsed, setDesktopCollapsed] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -313,6 +313,28 @@ function AppShell({
   const [hubPrefillGoal, setHubPrefillGoal] = useState<string | null>(null);
   const [projectFocusTarget, setProjectFocusTarget] = useState<ProjectFocusTarget | null>(null);
   const [projectRadar, setProjectRadar] = useState<ProjectRadarResponse | null>(null);
+
+  // The one bar on top: a deep view writes its own title and actions into it.
+  const [barTitleEl, setBarTitleEl] = useState<HTMLElement | null>(null);
+  const [barActionsEl, setBarActionsEl] = useState<HTMLElement | null>(null);
+  const [barClaim, setBarClaim] = useState<{
+    onBack: (() => void) | null;
+    backLabel: string | null;
+  } | null>(null);
+  const claimBar = useCallback<TopBarSlots['claim']>((onBack, backLabel) => {
+    const mine = { onBack, backLabel };
+    setBarClaim(mine);
+    return () => setBarClaim((cur) => (cur === mine ? null : cur));
+  }, []);
+  const barSlots = useMemo<TopBarSlots>(
+    () => ({
+      title: barTitleEl,
+      actions: barActionsEl,
+      claim: claimBar,
+      openOperations: () => setOpsIsleOpen(true),
+    }),
+    [barTitleEl, barActionsEl, claimBar],
+  );
 
   const allSwarms = useAllSwarms();
   const globalSwarmAttention = useGlobalSwarmAttention();
@@ -1203,6 +1225,12 @@ function AppShell({
 
   const handleSelectView = (nextView: WorkspaceView) => {
     navSeqRef.current += 1;
+    // The menu leads to the list, also from inside one of its swarms.
+    if (nextView === 'swarms' && viewRef.current === 'swarms') {
+      setHubSwarmId(null);
+      setHubNodeKey(null);
+      setHubInspectorTab('live');
+    }
     setView(nextView);
   };
 
@@ -1385,17 +1413,13 @@ function AppShell({
   const openIdeasCount = ideas.filter(
     (i) => i.status === 'OPEN' || i.status === 'PREPARING' || i.status === 'READY',
   ).length;
+  const activeGoalsCount = goals.filter((g) => g.status === 'ACTIVE').length;
   // Ideas only come from signals: without a script the area would stay empty for good.
   const showIdeas = signalsConfigured || ideas.length > 0 || view === 'ideas';
-  const readyIdeasCount = ideas.filter((i) => i.status === 'READY').length;
-  const activeGoalsCount = goals.filter((g) => g.status === 'ACTIVE').length;
   const healthIssuesCount =
     healthDetails?.issues.length ??
     crons.filter((c) => c.enabled && (c.last_status === 'FAILED' || c.last_status === 'INTERRUPTED'))
       .length;
-  const overallHealth: 'healthy' | 'degraded' | 'critical' = !sseConnected
-    ? 'critical'
-    : healthDetails?.overall ?? (healthIssuesCount > 0 ? 'degraded' : 'healthy');
 
   const activeThreadObj = threads.find((t) => t.thread_id === activeThreadId) ?? null;
   const viewTitle = (v: WorkspaceView): string => {
@@ -1444,7 +1468,7 @@ function AppShell({
           : t('newChat')
         : t('conversation');
     }
-    return `${lastConversation.projectId} · ${lastConversation.title || t('agentSession')}`;
+    return `${lastConversation.projectId}: ${lastConversation.title || t('agentSession')}`;
   })();
 
   const returnToConversation = () => {
@@ -1492,13 +1516,7 @@ function AppShell({
     });
   }, [sseConnected, approvals.length, runningAgentTasks, doneAgentTasks, failedAgentTasks]);
 
-  const ringState: RingState = !sseConnected
-    ? 'offline'
-    : approvals.length > 0
-      ? 'approval'
-      : tasks.some((t) => t.status === 'RUNNING')
-        ? 'thinking'
-        : 'idle';
+  const healthySlots = slots.filter((s) => s.circuit_state === 'CLOSED').length;
 
   // =========================================================
   // AUTH GATE (Humanized Mobile-First + Automatic Tailscale)
@@ -1520,9 +1538,9 @@ function AppShell({
             {t(local ? 'accessCodeHintLocal' : 'accessCodeHint')}
           </p>
           <div className="relative">
-            <KeyRound
+            <KeyIcon
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 lb-text-accent"
+              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 lb-text-dim"
             />
             <input
               id="daemon-token-input"
@@ -1546,15 +1564,13 @@ function AppShell({
     );
     return (
       <div className="lb-canvas lb-grain lb-scroll-y fixed inset-0 flex h-full w-full justify-center p-4">
-        <div className="neu-panel lb-animate-in my-auto w-full max-w-md p-6 sm:p-8">
+        <div className="lb-animate-in my-auto w-full max-w-sm p-2 sm:p-4">
           <div className="flex flex-col items-center text-center">
-            <div className="neu-well flex h-20 w-20 items-center justify-center rounded-3xl">
-              <RingEmblem className="h-14 w-14" state="idle" />
-            </div>
-            <h1 translate="no" className="lb-gold-glow mt-4 text-2xl font-bold tracking-tight">
-              {isSimple ? 'theONEBOT' : 'theONEBOT'}
+            <RingEmblem className="h-14 w-14" state="idle" />
+            <h1 translate="no" className="mt-5 text-2xl font-semibold tracking-tight">
+              theONEBOT
             </h1>
-            <p className="mt-1 text-xs font-medium lb-text-accent">
+            <p className="mt-1.5 text-sm lb-text-muted">
               {isSimple ? t('tagline') : tc('brandTagline')}
             </p>
           </div>
@@ -1568,7 +1584,7 @@ function AppShell({
               {authError && (
                 <p
                   role="alert"
-                  className="lb-badge-err rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed"
+                  className="lb-badge-err rounded-[var(--lb-radius-btn)] border px-3.5 py-2.5 text-sm leading-relaxed"
                 >
                   {t(authError)}
                 </p>
@@ -1579,7 +1595,7 @@ function AppShell({
                   <p className="text-center text-sm leading-relaxed lb-text-muted">
                     {t('signInLocal')}
                   </p>
-                  <div className="neu-well p-3.5">{codeForm}</div>
+                  {codeForm}
                 </>
               ) : (
                 <>
@@ -1596,7 +1612,7 @@ function AppShell({
                   </p>
 
                   <details
-                    className="lb-details neu-well p-3.5"
+                    className="lb-details"
                     open={Boolean(authError) || !isSimple}
                   >
                     <summary className="text-xs font-medium lb-text-muted">
@@ -1616,26 +1632,91 @@ function AppShell({
   // =========================================================
   // MAIN WORKSPACE (Simple mode + Dev mode)
   // =========================================================
-  const devMobileDockItems: {
-    id: WorkspaceView;
+  const inSwarm = view === 'swarms' && hubSwarmId !== null;
+  const inProject = view === 'projects' && activeProjectId !== null;
+  const inConversation =
+    view === 'chat' &&
+    activeThreadId !== null &&
+    !(isSimple && (!activeThreadObj || activeThreadObj.thread_kind === 'main'));
+  // Deep inside something the whole height belongs to it: no bottom bar, no reminders.
+  const immersed = inSwarm || inProject || inConversation;
+
+  const dockItems: {
+    key: string;
     label: string;
-    icon: typeof MessageSquare;
-    badge?: number;
+    icon: OnebotIcon;
+    active: boolean;
+    dot?: 'ask' | 'busy';
+    run: () => void;
   }[] = [
+    ...(isSimple
+      ? [
+          {
+            key: 'chat',
+            label: tc('navChat'),
+            icon: ChatIcon,
+            active: view === 'chat',
+            run: () => (mainThreadId ? handleSelectThread(mainThreadId) : handleSelectView('chat')),
+          },
+          {
+            key: 'feed',
+            label: tc('navFeed'),
+            icon: FeedIcon,
+            active: view === 'feed',
+            dot: unreadFeedCount > 0 ? ('ask' as const) : undefined,
+            run: () => handleSelectView('feed'),
+          },
+          {
+            key: 'goals',
+            label: tc('navGoals'),
+            icon: GoalsIcon,
+            active: view === 'goals',
+            run: () => handleSelectView('goals'),
+          },
+        ]
+      : [
+          {
+            key: 'swarms',
+            label: t('dockSwarms'),
+            icon: SwarmsIcon,
+            active: view === 'swarms',
+            dot:
+              globalSwarmAttention.length > 0
+                ? ('ask' as const)
+                : activeSwarmCount > 0
+                  ? ('busy' as const)
+                  : undefined,
+            run: () => handleSelectView('swarms'),
+          },
+          {
+            key: 'projects',
+            label: t('dockProjects'),
+            icon: ProjectsIcon,
+            active: view === 'projects',
+            run: handleOpenProjects,
+          },
+          {
+            key: 'chat',
+            label: tc('navChat'),
+            icon: ChatIcon,
+            active: view === 'chat',
+            run: () => handleSelectView('chat'),
+          },
+        ]),
     {
-      id: 'swarms',
-      label: t('dockSwarms'),
-      icon: GitFork,
-      badge: activeSwarmCount + globalSwarmAttention.length || undefined,
+      key: 'more',
+      label: tm('more'),
+      icon: ToolsIcon,
+      active:
+        toolsAnchor !== null ||
+        !(isSimple ? ['chat', 'feed', 'goals'] : ['swarms', 'projects', 'chat']).includes(view),
+      dot: healthIssuesCount > 0 ? 'ask' : undefined,
+      run: () => setToolsAnchor('sheet'),
     },
-    { id: 'projects', label: t('dockProjects'), icon: FolderGit2 },
-    { id: 'chat', label: 'Chat', icon: MessageSquare },
-    { id: 'activity', label: t('dockActivity'), icon: Activity, badge: approvals.length || undefined },
-    { id: 'health', label: t('dockHealth'), icon: HeartPulse, badge: healthIssuesCount || undefined },
   ];
 
   const lazyFallback = (
-    <div className="flex h-full items-center justify-center p-6 font-mono text-xs lb-text-muted">
+    <div className="flex h-full items-center justify-center p-6 text-xs lb-text-muted">
       {t('loadingModule')}
     </div>
   );
@@ -1657,6 +1738,7 @@ function AppShell({
         openLook: () => handleSelectView('studio'),
       }}
     >
+    <TopBarProvider value={barSlots}>
     <div
       className="lb-canvas lb-grain fixed inset-0 flex h-full w-full max-w-full overflow-hidden"
       style={
@@ -1665,16 +1747,15 @@ function AppShell({
           : undefined
       }
     >
-      {/* Unified Left Sidebar (Desktop collapsible + Mobile slide-over drawer) */}
       <Sidebar
         view={view}
         uiMode={uiMode}
-        colorMode={themeConfig.colorMode}
-        overallHealth={overallHealth}
-        healthIssuesCount={healthIssuesCount}
+        resolvedMode={resolvedMode}
+        toolsOpen={toolsAnchor !== null}
+        toolsAttention={healthIssuesCount > 0 || unreadFeedCount > 0}
+        showIdeas={showIdeas}
         unreadFeedCount={unreadFeedCount}
         openIdeasCount={openIdeasCount}
-        showIdeas={showIdeas}
         activeGoalsCount={activeGoalsCount}
         mainThreadId={mainThreadId}
         threads={threads}
@@ -1685,18 +1766,17 @@ function AppShell({
         claudeProfiles={claudeProfiles}
         activeExternalSession={activeExternalSession}
         tasks={tasks}
-        slots={slots}
-        approvalsCount={approvals.length}
         swarms={allSwarms}
         swarmAttentionCount={globalSwarmAttention.length}
         projectRadar={projectRadar}
-        sseConnected={sseConnected}
-        ringState={ringState}
         mobileOpen={mobileMenuOpen}
         desktopCollapsed={desktopCollapsed}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onCollapseDesktop={() => setDesktopCollapsed(true)}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        onToggleTools={(rect) =>
+          setToolsAnchor((cur) => (cur !== null ? null : window.innerWidth < 768 ? 'sheet' : rect))
+        }
         onSelectThread={handleSelectThread}
         onNewThread={handleNewBlankChat}
         onQuickNewSwarm={handleQuickNewSwarm}
@@ -1705,235 +1785,161 @@ function AppShell({
         onStartNewExternalSession={handleStartNewExternalSession}
         onSelectView={handleSelectView}
         onOpenProjects={handleOpenProjects}
-        onOpenLearnings={() => setLearningsOpen(true)}
-        onToggleUiMode={handleToggleUiMode}
         onChangeColorMode={setDeviceColorMode}
-        onOpenMemory={() => setMemoryOpen(true)}
-        onRefresh={() => void loadAll()}
         onToggleProjectArchive={handleToggleProjectArchive}
         onDismissArchiveSuggestion={handleDismissArchiveSuggestion}
-        onLogout={handleLogout}
       />
 
-      {/* Main Content Frame — strict 100% width locked column */}
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Adaptive Translucent App Bar — single compact row, safe-area aware */}
-        <header
-          className="lb-header-surface lb-macos-header-drag flex min-h-[3.35rem] w-full shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-5"
-          style={{
-            paddingTop: 'max(0.55rem, env(safe-area-inset-top))',
-            paddingBottom: '0.55rem',
-          }}
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label={isSimple ? t('openCompanionMenu') : t('openChatsProjects')}
-              className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 shrink-0 items-center justify-center md:hidden"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
+      {toolsAnchor !== null && (
+        <ToolsMenu
+          anchor={toolsAnchor === 'sheet' ? null : toolsAnchor}
+          view={view}
+          uiMode={uiMode}
+          colorMode={themeConfig.colorMode}
+          showIdeas={showIdeas}
+          approvalsCount={approvals.length}
+          healthIssuesCount={healthIssuesCount}
+          unreadFeedCount={unreadFeedCount}
+          healthySlots={healthySlots}
+          totalSlots={slots.length}
+          onClose={closeTools}
+          onSelectView={handleSelectView}
+          onOpenOperations={() => setOpsIsleOpen(true)}
+          onOpenLimits={() => setLimitsOpen(true)}
+          onOpenMemory={() => setMemoryOpen(true)}
+          onOpenLearnings={() => setLearningsOpen(true)}
+          onToggleUiMode={handleToggleUiMode}
+          onChangeColorMode={setDeviceColorMode}
+          onRefresh={() => void loadAll()}
+          onLogout={handleLogout}
+        />
+      )}
 
+      {/* Main content: one bar, then the view */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <header
+          className="lb-header-surface lb-macos-header-drag w-full shrink-0"
+          style={{ paddingTop: 'env(safe-area-inset-top)' }}
+        >
+          <div className="lb-topbar" data-rail={desktopCollapsed ? 'closed' : 'open'}>
+            {barClaim?.onBack ? (
+              <button
+                type="button"
+                onClick={barClaim.onBack}
+                aria-label={barClaim.backLabel ?? tc('back')}
+                title={barClaim.backLabel ?? tc('back')}
+                data-testid="topbar-back"
+                className="lb-icon-btn -ml-1.5"
+              >
+                <BackIcon size={18} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label={isSimple ? t('openCompanionMenu') : t('openChatsProjects')}
+                data-testid="topbar-menu"
+                className="lb-icon-btn -ml-1.5 md:!hidden"
+              >
+                <MenuIcon size={20} />
+              </button>
+            )}
             {desktopCollapsed && (
               <button
                 type="button"
                 onClick={() => setDesktopCollapsed(false)}
                 title={t('expandSidebar')}
                 aria-label={t('expandSidebar')}
-                className="neu-btn hidden h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 shrink-0 items-center justify-center md:flex"
+                className={`lb-icon-btn max-md:!hidden ${barClaim?.onBack ? '' : '-ml-1.5'}`}
               >
-                <PanelLeftOpen className="h-4 w-4" />
+                <SidebarIcon size={18} />
               </button>
             )}
 
-            {isSimple ? (
+            <div ref={setBarTitleEl} className={barClaim ? 'flex min-w-0 flex-1 items-center' : 'contents'} />
+            {!barClaim && (
+              <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold">{headerTitle}</h1>
+            )}
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              <div ref={setBarActionsEl} className="contents" />
+              {!sseConnected && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectView('health')}
+                  title={t('openHealthPanel')}
+                  className="lb-quiet-btn"
+                >
+                  <span aria-hidden="true" className="lb-dot" data-tone="bad" />
+                  {t('offline')}
+                </button>
+              )}
+              {approvals.length > 0 && (
+                <button
+                  type="button"
+                  data-approvals-trigger
+                  onClick={() => setApprovalsOpen((v) => !v)}
+                  aria-label={t('pendingApprovals', { n: approvals.length })}
+                  aria-expanded={approvalsOpen}
+                  title={t('approveHere')}
+                  className="lb-quiet-btn !text-[var(--lb-accent-text)]"
+                >
+                  <ApprovalsIcon size={18} />
+                  <span className="tabular-nums">{approvals.length}</span>
+                </button>
+              )}
+              {isSimple && (
+                <button
+                  type="button"
+                  disabled={pulsing}
+                  onClick={() => void handlePulseNow()}
+                  aria-label={t('refreshCompanion')}
+                  title={t('refreshSignals')}
+                  className="lb-icon-btn"
+                >
+                  <RefreshIcon size={18} className={pulsing ? 'animate-spin' : ''} />
+                </button>
+              )}
+              {/* The bar keeps to three controls: where a page or simple mode adds its own, ⌘K stays in the sidebar. */}
+              {!barClaim && !isSimple && (
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(true)}
+                  aria-label={t('openPalette')}
+                  title={t('openPalette')}
+                  className="lb-icon-btn max-md:!hidden"
+                >
+                  <SearchIcon size={18} />
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  if (mainThreadId) handleSelectThread(mainThreadId);
-                  else handleSelectView('chat');
-                }}
-                className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-1 md:hidden"
+                onClick={toggleOpsIsle}
+                aria-label={
+                  opsAttentionCount > 0
+                    ? t('opsAttention', { n: opsAttentionCount })
+                    : opsActiveCount > 0
+                      ? t('opsRunning', { n: opsActiveCount })
+                      : t('opsToggle')
+                }
+                aria-expanded={opsIsleOpen}
+                aria-controls="ops-isle"
+                title={t('opsToggle')}
+                data-testid="ops-toggle"
+                className={`lb-icon-btn ${immersed ? 'max-md:!hidden' : ''}`}
               >
-                {/* Elsewhere the ring at the other end of this bar is the one. */}
-                {(view === 'chat' || view === 'projects') && <RingEmblem className="h-7 w-7" state={ringState} />}
-                <span translate="no" className="truncate text-sm font-semibold">
-                  theONEBOT
+                <span className="relative">
+                  <OperationsIcon size={18} />
+                  {opsAttentionCount > 0 && approvals.length === 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="lb-dot absolute -top-0.5 -right-1 !h-1.5 !w-1.5"
+                      data-tone="ask"
+                    />
+                  )}
                 </span>
               </button>
-            ) : null}
-
-            <div className={`min-w-0 ${isSimple ? 'hidden md:block' : ''}`}>
-              <div className="flex items-center gap-2">
-                <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] sm:text-base">
-                  <span className="sm:hidden">
-                    {view === 'swarms'
-                      ? t('dockSwarms')
-                      : headerTitle}
-                  </span>
-                  <span className="hidden sm:inline">{headerTitle}</span>
-                </h1>
-              </div>
-              {!isSimple && (
-                <p className="hidden truncate font-mono text-2xs lb-text-dim sm:block">
-                  <span translate="no">theONEBOT</span>
-                </p>
-              )}
             </div>
-          </div>
-
-          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* The conversation & swarm views carry live agent presence inline. */}
-            {view !== 'chat' && view !== 'projects' && view !== 'swarms' && (
-              <MascotHub size={38} side="below" caption />
-            )}
-            {/* Connection and health. On a phone the ring says it, and this shows up only when something is wrong. */}
-            <button
-              type="button"
-              onClick={() => handleSelectView('health')}
-              aria-label={t('openHealthPanel')}
-              title={sseConnected && overallHealth === 'healthy' ? t('allGood') : undefined}
-              className={`${isSimple || (sseConnected && overallHealth === 'healthy') ? 'hidden md:inline-flex' : 'inline-flex'} min-h-[38px] items-center gap-1.5 rounded-lg text-xs font-medium transition ${
-                sseConnected && overallHealth === 'healthy'
-                  ? 'min-w-[38px] justify-center hover:bg-[var(--lb-surface-hi)]'
-                  : 'lb-plain px-2 hover:underline underline-offset-4'
-              } ${
-                sseConnected && overallHealth === 'healthy'
-                  ? ''
-                  : overallHealth === 'healthy'
-                  ? 'lb-badge-ok'
-                  : overallHealth === 'degraded'
-                    ? 'lb-badge-warn'
-                    : 'lb-badge-err'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`h-2 w-2 rounded-full ${
-                  overallHealth === 'healthy'
-                    ? 'bg-emerald-400'
-                    : overallHealth === 'degraded'
-                      ? 'bg-amber-400'
-                      : 'bg-rose-400'
-                }`}
-              />
-              <span className={`tabular-nums ${sseConnected && overallHealth === 'healthy' ? 'sr-only' : ''}`}>
-                {!sseConnected
-                  ? t('offline')
-                  : overallHealth === 'healthy'
-                    ? t('allGood')
-                    : healthIssuesCount > 0
-                      ? t('alerts', { n: healthIssuesCount })
-                      : t('attention')}
-              </span>
-            </button>
-
-            {approvals.length > 0 && (
-              <button
-                type="button"
-                data-approvals-trigger
-                onClick={() => setApprovalsOpen((v) => !v)}
-                aria-label={t('pendingApprovals', { n: approvals.length })}
-                aria-expanded={approvalsOpen}
-                title={t('approveHere')}
-                className="neu-btn inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1.5 !rounded-lg !border-amber-400/50 px-2.5 text-2xs font-semibold text-amber-400"
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                <span className="font-mono tabular-nums">{approvals.length}</span>
-                <span className="hidden lg:inline">
-                  {t('approvalWord', { n: approvals.length })}
-                </span>
-              </button>
-            )}
-
-            {isSimple && (
-              <button
-                type="button"
-                disabled={pulsing}
-                onClick={() => void handlePulseNow()}
-                aria-label={t('refreshCompanion')}
-                title={t('refreshSignals')}
-                className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center disabled:opacity-60"
-              >
-                <RefreshCw className={`h-4 w-4 lb-text-accent ${pulsing ? 'animate-spin' : ''}`} />
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-model-limits-trigger
-              onClick={() => setLimitsOpen((v) => !v)}
-              aria-label={
-                slots.length > 0
-                  ? t('modelLimitsLevel', { level: LEVEL_LABEL[worstLevel(slots)] })
-                  : t('modelLimits')
-              }
-              aria-expanded={limitsOpen}
-              title={t('modelLimits')}
-              className="relative hidden h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted transition hover:bg-[var(--lb-surface-hi)] sm:inline-flex"
-            >
-              <Gauge className="h-4 w-4" />
-              {slots.length > 0 && (
-                <span
-                  aria-hidden="true"
-                  className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ${
-                    { ok: 'bg-emerald-400', warn: 'bg-amber-400', err: 'bg-rose-400' }[worstLevel(slots)]
-                  }`}
-                />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              aria-label={t('openPalette')}
-              className="hidden h-9 pointer-coarse:h-11 pointer-coarse:min-w-11 items-center justify-center gap-1.5 rounded-lg border border-[var(--lb-border)] px-2.5 font-mono text-2xs lb-text-muted transition hover:bg-[var(--lb-surface-hi)] sm:inline-flex"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">⌘K</span>
-            </button>
-
-            {!isSimple && (
-              <button
-                type="button"
-                onClick={() => setMemoryOpen(true)}
-                aria-label={t('memory')}
-                title={t('memory')}
-                className="hidden h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted transition hover:bg-[var(--lb-surface-hi)] md:inline-flex"
-              >
-                <Database className="h-4 w-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleOpsIsle}
-              aria-label={t('opsToggle')}
-              aria-expanded={opsIsleOpen}
-              aria-controls="ops-isle"
-              title={t('opsToggle')}
-              className={`relative inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--lb-radius-btn)] border px-2.5 font-mono text-2xs transition ${
-                opsIsleOpen
-                  ? 'border-[color:var(--lb-accent)]/45 bg-[color:var(--lb-accent)]/12 lb-text-accent'
-                  : 'border-[var(--lb-border)] lb-text-muted hover:bg-[var(--lb-surface-hi)]'
-              }`}
-            >
-              {opsIsleOpen ? (
-                <PanelRightClose className="h-4 w-4 shrink-0" />
-              ) : (
-                <PanelRightOpen className="h-4 w-4 shrink-0" />
-              )}
-              {opsActiveCount > 0 && (
-                <span className="font-semibold tabular-nums">{opsActiveCount}</span>
-              )}
-              {opsAttentionCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="h-2 w-2 animate-pulse rounded-full bg-amber-400"
-                />
-              )}
-            </button>
           </div>
         </header>
 
@@ -1956,7 +1962,11 @@ function AppShell({
         />
 
         {/* Active View Canvas */}
-        <main className="min-h-0 min-w-0 w-full flex-1 overflow-hidden">
+        <main
+          className={`min-h-0 min-w-0 w-full flex-1 overflow-hidden ${
+            MAIN_VIEWS.has(view) ? '' : 'lb-flat'
+          }`}
+        >
           <ErrorBoundary
             resetKey={`${view}:${activeProjectId ?? ''}:${hubSwarmId ?? ''}`}
             onReset={() => {
@@ -1984,7 +1994,6 @@ function AppShell({
               onOpenProject={(pid) => handleSelectProject(pid)}
               onOpenMemory={() => setMemoryOpen(true)}
               onOpenHealth={() => handleSelectView('health')}
-              onOpenApprovals={() => handleSelectView(isSimple ? 'approvals' : 'activity')}
               onOpenProjects={handleOpenProjects}
               onOpenSetup={() => handleSelectView('setup')}
             />
@@ -2190,141 +2199,58 @@ function AppShell({
           </ErrorBoundary>
         </main>
 
-        {/* Minimized conversation: one tap back to where the user was talking. */}
-        {minimizedLabel !== null && viewportBox === null && (
-          <div className="shrink-0 px-2.5 pt-1.5 pb-1.5 sm:px-4">
+        {/* The conversation left behind: one tap back to it. */}
+        {minimizedLabel !== null && viewportBox === null && !immersed && (
+          <div className="flex shrink-0 justify-center px-4 py-1 md:pb-3">
             <button
               type="button"
               onClick={returnToConversation}
-              className="neu-card lb-animate-in mx-auto flex min-h-[46px] w-full max-w-3xl items-center gap-2.5 px-3 py-2 text-left"
+              title={minimizedLabel}
+              className="lb-quiet-btn lb-animate-in min-w-0 !flex-initial max-w-full"
             >
-              <span className="neu-well flex h-8 w-8 shrink-0 items-center justify-center !rounded-full">
-                <MessageSquare aria-hidden="true" className="h-4 w-4 lb-text-accent" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-2xs font-medium uppercase tracking-[0.08em] lb-text-dim">
-                  {t('minimizedChat')}
-                </span>
-                <span className="block truncate text-[13px] font-medium">{minimizedLabel}</span>
-              </span>
-              <span className="neu-btn-gold inline-flex h-8 shrink-0 items-center gap-1 px-3 text-xs font-semibold">
-                <ArrowUpLeft aria-hidden="true" className="h-3.5 w-3.5" />
-                <span>{tc('back')}</span>
-              </span>
+              <ArrowUpLeftIcon size={16} />
+              <span className="truncate">{t('backToChat', { title: minimizedLabel })}</span>
             </button>
           </div>
         )}
 
-        {/* Pinned Native-Style Mobile Bottom Tab Bar */}
-        {viewportBox === null && (
+        {/* Phone: four quiet tabs, only at the top level. */}
+        {viewportBox === null && !immersed && (
           <nav
             aria-label={t('mobileNav')}
-            className="lb-floating-dock w-full shrink-0 px-2 pt-1.5 md:hidden"
-            style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+            data-testid="mobile-dock"
+            className="lb-floating-dock w-full shrink-0 md:hidden"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
           >
-            {isSimple ? (
-              <div className={`mx-auto grid max-w-md gap-1 px-1 ${showIdeas ? 'grid-cols-5' : 'grid-cols-4'}`}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (mainThreadId) handleSelectThread(mainThreadId);
-                    else handleSelectView('chat');
-                  }}
-                  aria-label="Chat"
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
-                    view === 'chat' ? 'neu-active lb-text-accent' : 'lb-text-muted'
-                  }`}
-                >
-                  <MessageSquare className="h-5 w-5 shrink-0" />
-                  <span className="truncate">Chat</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('feed')}
-                  aria-label={tc('navFeed')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
-                    view === 'feed' ? 'neu-active lb-text-accent' : 'lb-text-muted'
-                  }`}
-                >
-                  <Newspaper className="h-5 w-5 shrink-0" />
-                  <span className="truncate">{tc('navFeed')}</span>
-                  {unreadFeedCount > 0 && (
-                    <span className="absolute top-1.5 right-4 h-2 w-2 rounded-full bg-amber-400" />
-                  )}
-                </button>
-
-                {showIdeas && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('ideas')}
-                  aria-label={tc('navIdeas')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
-                    view === 'ideas' ? 'neu-active lb-text-accent' : 'lb-text-muted'
-                  }`}
-                >
-                  <Lightbulb className="h-5 w-5 shrink-0" />
-                  <span className="truncate">{tc('navIdeas')}</span>
-                  {readyIdeasCount > 0 ? (
-                    <span className="absolute top-1 right-2.5 flex h-4 min-w-4 items-center justify-center rounded-[5px] bg-emerald-500 px-1 font-mono text-2xs font-bold text-black tabular-nums">
-                      {readyIdeasCount}
-                    </span>
-                  ) : openIdeasCount > 0 ? (
-                    <span className="absolute top-1.5 right-4 h-2 w-2 rounded-full bg-amber-400" />
-                  ) : null}
-                </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('goals')}
-                  aria-label={tc('navGoals')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
-                    view === 'goals' ? 'neu-active lb-text-accent' : 'lb-text-muted'
-                  }`}
-                >
-                  <CheckSquare className="h-5 w-5 shrink-0" />
-                  <span className="truncate">{tc('navGoals')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSelectView('library')}
-                  aria-label={tc('navLibrary')}
-                  className={`relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
-                    view === 'library' ? 'neu-active lb-text-accent' : 'lb-text-muted'
-                  }`}
-                >
-                  <LayoutGrid className="h-5 w-5 shrink-0" />
-                  <span className="truncate">{tc('navLibrary')}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
-                {devMobileDockItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = view === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleSelectView(item.id)}
-                      className={`relative flex min-h-[48px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-2xs font-medium transition ${
-                        active ? 'neu-active lb-text-accent' : 'lb-text-muted'
-                      }`}
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                      {item.badge !== undefined && (
-                        <span className="absolute top-0.5 right-2 flex h-4 min-w-4 items-center justify-center rounded-[5px] bg-amber-500 px-1 font-mono text-2xs font-bold text-black tabular-nums">
-                          {item.badge}
-                        </span>
+            <div className="mx-auto grid max-w-md grid-cols-4">
+              {dockItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-dock={item.key}
+                    onClick={item.run}
+                    aria-current={item.active ? 'page' : undefined}
+                    className={`flex min-h-[54px] min-w-0 flex-col items-center justify-center gap-1 text-2xs font-medium transition-colors ${
+                      item.active ? 'lb-text' : 'lb-text-dim'
+                    }`}
+                  >
+                    <span className="relative">
+                      <Icon size={20} />
+                      {item.dot && (
+                        <span
+                          aria-hidden="true"
+                          className="lb-dot absolute -top-0.5 -right-1.5 !h-1.5 !w-1.5"
+                          data-tone={item.dot}
+                        />
                       )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </nav>
         )}
       </div>
@@ -2406,6 +2332,7 @@ function AppShell({
         onRefresh={() => void loadAll()}
       />
     </div>
+    </TopBarProvider>
     </MascotHubProvider>
   );
 }

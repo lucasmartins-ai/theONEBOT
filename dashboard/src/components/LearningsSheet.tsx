@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Brain, Plus, Trash2, X } from 'lucide-react';
+import { CloseIcon, PlusIcon, TrashIcon } from './icons/OnebotIcons';
 import { api, type CompanionLearning } from '../api/client';
 import { useModalDialog } from '../utils/useModalDialog';
 import { useT } from '../i18n';
@@ -67,11 +67,10 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
       ref={dialogRef}
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
-      className="lb-dialog-sheet neu-panel m-auto max-h-[86dvh] w-[min(94vw,40rem)] flex-col overflow-hidden p-0 text-inherit backdrop:bg-black/65 backdrop:backdrop-blur-xs"
+      className="lb-dialog-sheet neu-panel m-auto max-h-[86dvh] w-[min(94vw,40rem)] flex-col overflow-hidden p-0 text-inherit backdrop:bg-black/65"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--lb-border)] px-4 py-3.5 sm:px-5">
         <div className="flex items-center gap-2">
-          <Brain className="h-4 w-4 lb-text-accent" />
           <h1 id={titleId} className="text-base font-semibold">
             {t('title')}
           </h1>
@@ -80,9 +79,9 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
           <button
             type="submit"
             aria-label={t('close')}
-            className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-muted"
+            className="lb-icon-btn"
           >
-            <X className="h-4 w-4" />
+            <CloseIcon className="h-4 w-4" />
           </button>
         </form>
       </div>
@@ -92,12 +91,13 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
           {t('intro')}
         </p>
 
-        <form onSubmit={(e) => void handleAdd(e)} className="space-y-2 rounded-xl border border-[var(--lb-border)] p-3">
+        <form onSubmit={(e) => void handleAdd(e)} className="space-y-2">
           <div className="flex flex-wrap gap-2">
             <select
               value={newKind}
               onChange={(e) => setNewKind(e.target.value as CompanionLearning['kind'])}
-              className="neu-well rounded-xl px-3 py-2 text-base sm:text-xs focus:outline-none"
+              className="lb-select"
+              data-boxed
             >
               <option value="preference">{t(KIND_KEY.preference)}</option>
               <option value="voice_rule">{t(KIND_KEY.voice_rule)}</option>
@@ -110,14 +110,14 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
               value={newStatement}
               onChange={(e) => setNewStatement(e.target.value)}
               placeholder={t('placeholder')}
-              className="neu-well min-w-[180px] flex-1 rounded-xl px-3 py-2 text-base sm:text-xs focus:outline-none"
+              className="neu-well min-w-[180px] flex-1 rounded-xl px-3 py-2 text-base sm:text-xs"
             />
             <button
               type="submit"
               disabled={!newStatement.trim() || busyId === 'new'}
               className="neu-btn-gold inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1 px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <PlusIcon className="h-4 w-4" />
               <span>{t('add')}</span>
             </button>
           </div>
@@ -128,18 +128,16 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
             {t('empty')}
           </p>
         ) : (
-          <ul role="list" className="space-y-2.5">
+          <ul role="list" className="divide-y divide-[var(--lb-border)]">
             {learnings.map((l) => (
               <li
                 key={l.learning_id}
-                className={`rounded-xl border border-[var(--lb-border)] p-3.5 transition ${
-                  l.active ? 'bg-[var(--lb-surface-hi)]' : 'opacity-55'
-                }`}
+                className={`py-3 ${l.active ? '' : 'opacity-55'}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1">
-                    <span className="lb-tag lb-badge-neutral">
-                      {t(KIND_KEY[l.kind])} · {l.category}
+                    <span className="text-xs lb-text-muted">
+                      {t(KIND_KEY[l.kind])}, {l.category}
                     </span>
                     <p className="text-sm leading-relaxed">{l.statement}</p>
                   </div>
@@ -148,7 +146,7 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
                       type="button"
                       disabled={busyId === l.learning_id}
                       onClick={() => void toggleActive(l)}
-                      className="neu-btn min-h-[34px] pointer-coarse:min-h-[44px] px-2.5 text-xs font-medium"
+                      className="lb-quiet-btn"
                     >
                       {l.active ? t('active') : t('paused')}
                     </button>
@@ -157,9 +155,9 @@ export function LearningsSheet({ open, learnings, onClose, onRefresh }: Learning
                       disabled={busyId === l.learning_id}
                       onClick={() => void remove(l.learning_id)}
                       aria-label={t('deleteLearning')}
-                      className="neu-btn flex h-8 pointer-coarse:h-11 w-8 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-dim hover:text-rose-400"
+                      className="lb-icon-btn hover:!text-[var(--lb-danger)]"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <TrashIcon className="h-4 w-4" />
                     </button>
                   </div>
                 </div>

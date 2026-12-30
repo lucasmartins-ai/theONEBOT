@@ -1,24 +1,21 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ComponentType } from 'react';
+import { Briefcase, Film, Heart } from 'lucide-react';
 import {
-  Activity,
-  Brain,
-  Briefcase,
-  CheckCircle2,
-  Clock,
-  FileText,
-  Film,
-  Heart,
-  Loader2,
-  MessageSquare,
-  RefreshCw,
-  Sparkles,
-  X,
-} from 'lucide-react';
+  ActivityIcon,
+  ChatIcon,
+  CheckRingIcon,
+  ClockIcon,
+  CloseIcon,
+  FileTextIcon,
+  IdeasIcon,
+  LearningIcon,
+  LoaderIcon,
+  RefreshIcon,
+} from '../components/icons/OnebotIcons';
 import { api, type CompanionIdea } from '../api/client';
 import { MascotBody } from '../components/CompanionMascot';
 import { useT } from '../i18n';
 import { pulseMsg, type PulseProblem } from '../i18n/messages/pulse';
-import { common } from '../i18n/messages/common';
 import { ideasMsg, type IdeasKey } from '../i18n/messages/ideas';
 
 interface IdeasViewProps {
@@ -34,37 +31,31 @@ interface IdeasViewProps {
 
 const CATEGORY_META: Record<
   string,
-  { label: IdeasKey; icon: typeof Briefcase; badgeBg: string }
+  { label: IdeasKey; icon: ComponentType<{ className?: string }> }
 > = {
   sales: {
     label: 'catSales',
     icon: Briefcase,
-    badgeBg: 'bg-amber-500/15 text-amber-400 border-amber-400/25',
   },
   content: {
     label: 'catContent',
     icon: Film,
-    badgeBg: 'bg-sky-500/15 text-sky-400 border-sky-400/25',
   },
   product: {
     label: 'catProduct',
-    icon: Sparkles,
-    badgeBg: 'bg-violet-500/15 text-violet-400 border-violet-400/25',
+    icon: IdeasIcon,
   },
   personal: {
     label: 'catPersonal',
     icon: Heart,
-    badgeBg: 'bg-rose-500/15 text-rose-400 border-rose-400/25',
   },
   learning: {
     label: 'catLearning',
-    icon: Brain,
-    badgeBg: 'bg-emerald-500/15 text-emerald-400 border-emerald-400/25',
+    icon: LearningIcon,
   },
   ops: {
     label: 'catOps',
-    icon: Activity,
-    badgeBg: 'bg-emerald-500/15 text-emerald-400 border-emerald-400/25',
+    icon: ActivityIcon,
   },
 };
 
@@ -79,7 +70,6 @@ export function IdeasView({
   onOpenLibrary,
 }: IdeasViewProps) {
   const t = useT(ideasMsg);
-  const c = useT(common);
   const p = useT(pulseMsg);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [dismissTarget, setDismissTarget] = useState<string | null>(null);
@@ -134,19 +124,16 @@ export function IdeasView({
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-5">
         <div className="flex items-start justify-between gap-3 px-0.5">
-          <div>
-            <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navIdeas')}</h2>
-            <p className="mt-0.5 text-xs lb-text-muted">
+          <p className="self-center text-sm lb-text-muted">
               {t('subtitle')}
             </p>
-          </div>
           <button
             type="button"
             disabled={pulsing}
             onClick={() => void onPulseNow()}
             className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-60"
           >
-            <RefreshCw className={`h-3.5 w-3.5 lb-text-accent ${pulsing ? 'animate-spin' : ''}`} />
+            <RefreshIcon className={`h-4 w-4 lb-text-dim ${pulsing ? 'animate-spin' : ''}`} />
             <span>{pulsing ? t('analyzing') : t('refresh')}</span>
           </button>
         </div>
@@ -181,7 +168,7 @@ export function IdeasView({
               onClick={() => void onPulseNow()}
               className="neu-btn-gold mt-5 inline-flex min-h-[46px] items-center gap-2 px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
             >
-              <Sparkles className="h-4 w-4" />
+              <IdeasIcon className="h-4 w-4" />
               <span>{pulsing ? t('searchingSignals') : t('findIdeas')}</span>
             </button>
             )}
@@ -193,7 +180,7 @@ export function IdeasView({
               const CatIcon = meta.icon;
               return (
                 <section key={category} className="space-y-2.5">
-                  <h3 className="px-1 text-xs font-semibold tracking-wide lb-text-dim">
+                  <h3 className="text-xs font-medium lb-text-muted">
                     {t(meta.label)}
                   </h3>
                   <ul role="list" className="divide-y divide-[var(--lb-border)] neu-panel overflow-hidden">
@@ -204,14 +191,9 @@ export function IdeasView({
                       const showingDismiss = dismissTarget === idea.idea_id;
 
                       return (
-                        <li key={idea.idea_id} className="p-4 transition hover:bg-[var(--lb-surface-hi)]">
+                        <li key={idea.idea_id} className="py-4">
                           <div className="flex items-start gap-3.5">
-                            <div
-                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border ${meta.badgeBg}`}
-                              aria-hidden="true"
-                            >
-                              <CatIcon className="h-5 w-5" />
-                            </div>
+                            <CatIcon aria-hidden="true" className="mt-0.5 h-[18px] w-[18px] shrink-0 lb-text-dim" />
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <h4 className="text-[15px] font-semibold leading-snug">
@@ -219,13 +201,13 @@ export function IdeasView({
                                 </h4>
                                 {isPreparing && (
                                   <span className="lb-tag lb-badge-warn">
-                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    <LoaderIcon className="h-4 w-4 animate-spin" />
                                     <span>{t('preparing')}</span>
                                   </span>
                                 )}
                                 {isReady && (
                                   <span className="lb-tag lb-badge-ok">
-                                    <CheckCircle2 className="h-3 w-3" />
+                                    <CheckRingIcon className="h-4 w-4" />
                                     <span>{t('readyInLibrary')}</span>
                                   </span>
                                 )}
@@ -244,9 +226,9 @@ export function IdeasView({
                                   <button
                                     type="button"
                                     onClick={() => onOpenLibrary(idea.library_item_id!)}
-                                    className="neu-btn-gold inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold"
+                                    className="neu-btn inline-flex min-h-[36px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 text-xs font-medium"
                                   >
-                                    <FileText className="h-3.5 w-3.5" />
+                                    <FileTextIcon className="h-4 w-4" />
                                     <span>{t('viewInLibrary')}</span>
                                   </button>
                                 ) : (
@@ -254,12 +236,12 @@ export function IdeasView({
                                     type="button"
                                     disabled={busy || isPreparing}
                                     onClick={() => void act(idea, 'prepare')}
-                                    className="neu-btn-gold inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold disabled:opacity-55"
+                                    className="neu-btn inline-flex min-h-[36px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 text-xs font-medium disabled:opacity-55"
                                   >
                                     {isPreparing ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      <LoaderIcon className="h-4 w-4 animate-spin" />
                                     ) : (
-                                      <Sparkles className="h-3.5 w-3.5" />
+                                      <IdeasIcon className="h-4 w-4" />
                                     )}
                                     <span>{isPreparing ? t('preparing') : t('prepare')}</span>
                                   </button>
@@ -269,9 +251,9 @@ export function IdeasView({
                                   type="button"
                                   disabled={busy}
                                   onClick={() => void act(idea, 'open_chat')}
-                                  className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+                                  className="lb-quiet-btn"
                                 >
-                                  <MessageSquare className="h-3.5 w-3.5 lb-text-accent" />
+                                  <ChatIcon className="h-4 w-4" />
                                   <span>{t('sideChat')}</span>
                                 </button>
 
@@ -280,9 +262,9 @@ export function IdeasView({
                                   disabled={busy}
                                   onClick={() => void act(idea, 'snooze')}
                                   title={t('snooze24')}
-                                  className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1 px-2.5 py-1.5 text-xs lb-text-muted"
+                                  className="lb-quiet-btn"
                                 >
-                                  <Clock className="h-3.5 w-3.5" />
+                                  <ClockIcon className="h-4 w-4" />
                                   <span>24h</span>
                                 </button>
 
@@ -293,21 +275,21 @@ export function IdeasView({
                                     setDismissTarget(showingDismiss ? null : idea.idea_id)
                                   }
                                   aria-label={t('dismissIdea')}
-                                  className="neu-btn ml-auto inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1 px-2.5 py-1.5 text-xs lb-text-dim hover:text-rose-400"
+                                  className="lb-quiet-btn ml-auto hover:!text-[var(--lb-danger)]"
                                 >
-                                  <X className="h-3.5 w-3.5" />
+                                  <CloseIcon className="h-4 w-4" />
                                   <span>{t('dismiss')}</span>
                                 </button>
                               </div>
 
                               {showingDismiss && (
-                                <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--lb-border)] p-2.5">
+                                <div className="mt-2.5 flex flex-wrap items-center gap-2">
                                   <input
                                     type="text"
                                     value={dismissNote}
                                     onChange={(e) => setDismissNote(e.target.value)}
                                     placeholder={t('reasonPlaceholder')}
-                                    className="neu-well min-h-[38px] flex-1 rounded-lg px-3 py-1.5 text-base sm:text-xs focus:outline-none"
+                                    className="neu-well min-h-[38px] flex-1 rounded-lg px-3 py-1.5 text-base sm:text-xs"
                                   />
                                   <button
                                     type="button"
@@ -315,7 +297,7 @@ export function IdeasView({
                                     onClick={() =>
                                       void act(idea, 'dismiss', dismissNote.trim() || undefined)
                                     }
-                                    className="neu-btn min-h-[38px] pointer-coarse:min-h-[44px] px-3 py-1.5 text-xs font-semibold text-rose-400"
+                                    className="neu-btn min-h-[38px] pointer-coarse:min-h-[44px] px-3 py-1.5 text-xs font-semibold text-[var(--lb-danger)]"
                                   >
                                     {t('confirm')}
                                   </button>

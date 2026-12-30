@@ -1,13 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowLeft,
-  CheckCircle2,
-  GitBranch,
-  HardDrive,
-  Rocket,
-  ShieldAlert,
-  XCircle,
-} from 'lucide-react';
+  BackIcon,
+  CheckRingIcon,
+  CloseRingIcon,
+  ShieldAlertIcon,
+} from '../components/icons/OnebotIcons';
 import {
   api,
   type ApprovalItem,
@@ -18,6 +15,8 @@ import {
   type TaskItem,
 } from '../api/client';
 import { useT } from '../i18n';
+import { approvalLine, approvalReason, friendlyTaskStatus } from '../utils/humanize';
+import { getSourceMeta } from './projects/projectHelpers';
 import { common } from '../i18n/messages/common';
 import { xrayMsg } from '../i18n/messages/xray';
 
@@ -33,7 +32,7 @@ interface Props {
 
 const STATUS_STYLE: Record<string, string> = {
   DONE: 'lb-badge-ok',
-  RUNNING: 'lb-badge-accent',
+  RUNNING: 'lb-badge-ok',
   WAITING_APPROVAL: 'lb-badge-warn',
   SUSPENDED_QUOTA: 'lb-badge-warn',
   FAILED: 'lb-badge-err',
@@ -156,7 +155,7 @@ export function XRayView({
     <div className="lb-scroll-y h-full w-full min-w-0 px-3 py-4 sm:px-6 sm:py-5">
       <div className="mx-auto w-full min-w-0 max-w-6xl space-y-4">
         {approvalFeedback && (
-          <div className="neu-panel flex items-center justify-between gap-2 rounded-2xl border-emerald-500/35 px-4 py-2.5 font-mono text-xs text-emerald-200">
+          <div className="neu-panel flex items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-xs text-[var(--lb-text-muted)]">
             <span className="break-words">{approvalFeedback}</span>
             <button
               type="button"
@@ -170,9 +169,9 @@ export function XRayView({
 
         {/* Tier 2 Approvals Banner */}
         {approvals.length > 0 && (
-          <section className="neu-panel rounded-2xl border-amber-400/35 p-4">
-            <div className="mb-3 flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-[0.12em] text-amber-300">
-              <ShieldAlert className="h-4 w-4" />
+          <section className="neu-panel rounded-2xl p-4">
+            <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-[var(--lb-accent-text)]">
+              <ShieldAlertIcon className="h-4 w-4" />
               <span>{tx('pendingApprovals', { n: approvals.length })}</span>
             </div>
             <div className="space-y-2.5">
@@ -182,13 +181,12 @@ export function XRayView({
                   className="neu-well flex flex-col justify-between gap-3 rounded-xl p-3.5 sm:flex-row sm:items-center"
                 >
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[color:var(--lb-gold-hi)]">
-                      <span>{a.tool_name}</span>
-                      <span className="text-[var(--lb-text-dim)]">·</span>
-                      <span className="text-[var(--lb-text-dim)]">{a.approval_id}</span>
-                    </div>
-                    <p className="mt-1 text-sm text-[var(--lb-text)]">{a.action_summary}</p>
-                    <p className="mt-0.5 font-mono text-2xs text-[var(--lb-text-dim)]">{a.risk_reason}</p>
+                    <p className="text-sm text-[var(--lb-text)]">{approvalLine(a.action_summary)}</p>
+                    {approvalReason(a.risk_reason) && (
+                      <p className="mt-0.5 text-xs text-[var(--lb-text-muted)]">
+                        {approvalReason(a.risk_reason)}
+                      </p>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <button
@@ -197,16 +195,16 @@ export function XRayView({
                       onClick={() => void decide(a.approval_id, 'APPROVED')}
                       className="neu-btn-gold inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <CheckRingIcon className="h-4 w-4" />
                       {c('approve')}
                     </button>
                     <button
                       type="button"
                       disabled={busyId === a.approval_id}
                       onClick={() => void decide(a.approval_id, 'REJECTED')}
-                      className="neu-btn inline-flex items-center gap-1.5 rounded-xl border-rose-500/40 px-3.5 py-2 text-xs font-medium text-rose-300 disabled:opacity-50"
+                      className="neu-btn inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-[var(--lb-danger)] disabled:opacity-50"
                     >
-                      <XCircle className="h-3.5 w-3.5" />
+                      <CloseRingIcon className="h-4 w-4" />
                       {tx('reject')}
                     </button>
                   </div>
@@ -221,12 +219,12 @@ export function XRayView({
           <section className="neu-card min-w-0 overflow-hidden rounded-2xl p-4">
             <form onSubmit={handleLaunch} className="flex min-w-0 flex-col gap-2.5 lg:flex-row lg:items-center">
               <div className="flex min-w-0 items-center gap-2 lg:max-w-[260px]">
-                <Rocket className="h-4 w-4 shrink-0 text-[color:var(--lb-accent)]" />
                 <select
                   value={projectId}
                   onChange={(e) => setProjectId(e.target.value)}
                   aria-label={tx('project')}
-                  className="neu-well min-w-0 max-w-full flex-1 truncate rounded-xl px-3 py-2 font-mono text-xs text-[color:var(--lb-gold-hi)] focus:outline-none"
+                  className="lb-select flex-1"
+                  data-boxed
                 >
                   {projects.map((p) => (
                     <option key={p.project_id} value={p.project_id}>
@@ -239,10 +237,10 @@ export function XRayView({
                 value={objective}
                 onChange={(e) => setObjective(e.target.value)}
                 placeholder={tx('delegatePlaceholder')}
-                className="neu-well min-w-0 w-full flex-1 rounded-xl px-3.5 py-2 text-[16px] text-[var(--lb-text)] placeholder-[#676660] focus:border-[color:var(--lb-accent)]/45 focus:outline-none sm:text-sm"
+                className="neu-well min-w-0 w-full flex-1 rounded-xl px-3.5 py-2 pointer-coarse:min-h-[44px] text-[16px] text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)] sm:text-sm"
               />
               <div className="flex items-center justify-between gap-3 sm:justify-end">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-2xs text-[var(--lb-text-muted)]">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs text-[var(--lb-text-muted)]">
                   <input
                     type="checkbox"
                     checked={mergeGate}
@@ -260,85 +258,65 @@ export function XRayView({
                 </button>
               </div>
             </form>
-            {launchError && <p className="mt-2 font-mono text-xs text-rose-300">{launchError}</p>}
+            {launchError && <p className="mt-2 text-xs text-[var(--lb-danger)]">{launchError}</p>}
           </section>
         )}
 
         {/* Mode Switcher + Slot Filter */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div className="neu-well inline-flex max-w-full flex-wrap rounded-xl p-1 font-mono text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode('dag')}
-              className={`rounded-lg px-3 py-1.5 transition ${
-                viewMode === 'dag' ? 'neu-active text-[color:var(--lb-gold-hi)]' : 'text-[var(--lb-text-dim)]'
-              }`}
-            >
-              {tx('theonebotSessions', { n: tasks.length })}
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('external')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
-                viewMode === 'external' ? 'neu-active text-[color:var(--lb-gold-hi)]' : 'text-[var(--lb-text-dim)]'
-              }`}
-            >
-              <HardDrive className="h-3.5 w-3.5" />
-              {tx('onThisMac', { n: externalSessions.length })}
-            </button>
+          <div className="lb-tabs lb-tabs-tight">
+            {(
+              [
+                ['dag', tx('theonebotSessions', { n: tasks.length })],
+                ['external', tx('onThisMac', { n: externalSessions.length })],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={viewMode === mode}
+                onClick={() => setViewMode(mode)}
+                className="lb-tab tabular-nums"
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
           {viewMode === 'dag' && (
-            <div className="lb-tabs lb-tabs-tight min-w-0 max-w-full !flex-nowrap overflow-x-auto overflow-y-hidden [overscroll-behavior-x:contain]">
+            <select
+              value={slotFilter}
+              onChange={(e) => setSlotFilter(e.target.value)}
+              aria-label={tx('accountFilter')}
+              className="lb-select"
+            >
               {['ALL', ...slots.map((s) => s.slot_id)].map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={slotFilter === id}
-                  onClick={() => setSlotFilter(id)}
-                  className="lb-tab shrink-0"
-                >
+                <option key={id} value={id}>
                   {id === 'ALL' ? tx('all') : id}
-                </button>
+                </option>
               ))}
-            </div>
+            </select>
           )}
         </div>
 
         {viewMode === 'external' ? (
           <section className="neu-card min-w-0 overflow-hidden rounded-2xl p-4">
-            <h2 className="mb-3 font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text-dim)]">
+            <h2 className="mb-3 lb-section-title">
               {tx('discoveredTitle')}
             </h2>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
               {externalSessions.map((s) => (
                 <div key={`${s.source}:${s.session_id}`} className="neu-well rounded-xl p-3.5">
-                  <div className="flex items-center justify-between font-mono text-2xs">
-                    <span
-                      className={`uppercase ${
-                        s.source === 'claude-code'
-                          ? 'text-[color:var(--lb-gold-hi)]'
-                          : s.source === 'codex-cli'
-                            ? 'text-sky-300'
-                            : s.source === 'grok-build'
-                              ? 'text-violet-300'
-                              : 'text-emerald-300'
-                      }`}
-                    >
-                      {s.source}
-                    </span>
+                  <div className="flex items-center justify-between text-2xs">
+                    <span className="text-[var(--lb-text-muted)]">{getSourceMeta(s.source).label}</span>
                     <span className="text-[var(--lb-text-dim)] tabular-nums">{tx('ago', { ago: fmtAgo(s.updated_at) })}</span>
                   </div>
                   <p className="mt-1.5 truncate text-xs font-medium text-[var(--lb-text)]">
                     {s.title || s.project}
                   </p>
-                  <p className="mt-0.5 truncate font-mono text-2xs text-[var(--lb-text-dim)]">
-                    {s.project} · {s.session_id.slice(0, 12)}
-                    {s.message_count
-                      ? tx('steps', { n: s.message_count })
-                      : s.size_bytes > 0
-                        ? ` · ${Math.round(s.size_bytes / 1024)} KB`
-                        : ''}
+                  <p className="mt-0.5 truncate text-2xs text-[var(--lb-text-dim)]">
+                    {s.project}
+                    {s.message_count ? `, ${tx('steps', { n: s.message_count })}` : ''}
                   </p>
                 </div>
               ))}
@@ -353,10 +331,10 @@ export function XRayView({
               }`}
             >
               <div className="mb-3 flex items-center justify-between">
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text-dim)]">
+                <h2 className="lb-section-title">
                   {tx('treeTitle')}
                 </h2>
-                <span className="font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">
+                <span className="text-2xs text-[var(--lb-text-dim)] tabular-nums">
                   {tx('records', { n: filteredTasks.length })}
                 </span>
               </div>
@@ -382,31 +360,26 @@ export function XRayView({
                           }`}
                         >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-2xs text-[var(--lb-text-dim)]">
-                            {t.task_id}
+                          <span className="truncate text-2xs text-[var(--lb-text-dim)]">
+                            {t.project_id || t.role}
                           </span>
                           <span
-                            className={`lb-tag shrink-0 font-mono !text-2xs ${
+                            className={`lb-tag shrink-0 !text-2xs ${
                               STATUS_STYLE[t.status] ?? 'lb-badge-neutral'
                             }`}
                           >
-                            {t.status}
+                            {friendlyTaskStatus(t.status)}
                           </span>
                         </div>
                         <p className="mt-1 line-clamp-2 text-xs text-[var(--lb-text)]">{t.objective}</p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-2xs text-[var(--lb-text-dim)]">
-                          <span>{t.role}</span>
-                          {t.assigned_slot && (
-                            <span className="text-[color:var(--lb-accent)]">{t.assigned_slot}</span>
+                        {(t.assigned_slot || t.branch_name) && (
+                            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 text-2xs text-[var(--lb-text-dim)]">
+                              {t.assigned_slot && <span>{t.assigned_slot}</span>}
+                              {t.branch_name && (
+                                <span className="lb-code min-w-0 truncate">{t.branch_name}</span>
+                              )}
+                            </div>
                           )}
-                          {t.project_id && <span className="text-[var(--lb-text)]">{t.project_id}</span>}
-                          {t.branch_name && (
-                            <span className="inline-flex items-center gap-0.5 text-emerald-300/90">
-                              <GitBranch className="h-3 w-3" />
-                              {t.branch_name}
-                            </span>
-                            )}
-                          </div>
                         </button>
                       </div>
                     );
@@ -426,14 +399,12 @@ export function XRayView({
                   <button
                     type="button"
                     onClick={() => setMobileDetailOpen(false)}
-                    className="mb-1.5 inline-flex items-center gap-1 font-mono text-2xs text-[color:var(--lb-accent)] lg:hidden"
+                    className="mb-1.5 inline-flex items-center gap-1 text-2xs text-[var(--lb-text-dim)] lg:hidden"
                   >
-                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <BackIcon className="h-4 w-4" />
                     {tx('backToTasks')}
                   </button>
-                  <h2 className="truncate font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text-dim)]">
-                    Timeline {selectedTask ? `· ${selectedTask.task_id}` : ''}
-                  </h2>
+                  <h2 className="lb-section-title">{tx('timeline')}</h2>
                   {selectedTask && (
                     <p className="mt-0.5 line-clamp-1 text-xs text-[var(--lb-text-muted)]">
                       {selectedTask.objective}
@@ -446,14 +417,14 @@ export function XRayView({
                       type="button"
                       disabled={busyId === selectedTask.task_id}
                       onClick={() => void cancel(selectedTask.task_id)}
-                      className="neu-btn shrink-0 rounded-xl border-rose-500/35 px-3 py-1.5 font-mono text-xs text-rose-300"
+                      className="neu-btn shrink-0 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-danger)]"
                     >
                       {c('cancel')}
                     </button>
                   )}
               </div>
 
-              <div className="neu-well lb-scroll-y max-h-[58vh] space-y-2 rounded-xl p-3">
+              <div className="lb-scroll-y max-h-[62vh] divide-y divide-[var(--lb-border)]">
                 {selectedEvents.length === 0 ? (
                   <p className="py-8 text-center text-xs text-[var(--lb-text-dim)]">
                     {tx('selectTask')}
@@ -462,16 +433,16 @@ export function XRayView({
                   selectedEvents.map((ev) => (
                     <div
                       key={ev.seq_id}
-                      className="neu-well p-2.5"
+                      className="py-3"
                     >
-                      <div className="flex items-center justify-between gap-2 font-mono text-2xs">
+                      <div className="flex items-center justify-between gap-2 text-2xs">
                         <div className="flex items-center gap-2">
                           <span className="text-[var(--lb-text-dim)] tabular-nums">#{ev.seq_id}</span>
-                          <span className="font-semibold text-[color:var(--lb-gold-hi)]">{ev.event_type}</span>
+                          <span className="font-semibold text-[var(--lb-text)]">{ev.event_type.toLowerCase().replace(/_/g, ' ')}</span>
                         </div>
                         {(ev.tokens_in > 0 || ev.tokens_out > 0) && (
                           <span className="text-[var(--lb-text-dim)] tabular-nums">
-                            {ev.tokens_in}→{ev.tokens_out}t
+                            {tx('tokens', { n: ev.tokens_in + ev.tokens_out })}
                           </span>
                         )}
                       </div>

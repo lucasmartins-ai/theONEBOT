@@ -1,15 +1,14 @@
 import { useState } from 'react';
 import {
-  AlertTriangle,
-  BookPlus,
-  Check,
-  Eye,
-  FileCode2,
-  GitMerge,
-  MessageSquare,
-  MessageSquareWarning,
-  RefreshCw,
-} from 'lucide-react';
+  CheckIcon,
+  EyeIcon,
+  MergeIcon,
+  NoteWarningIcon,
+  RefreshIcon,
+  RuleAddIcon,
+  WarningIcon,
+} from '../../components/icons/OnebotIcons';
+import { QuietMenu } from '../../components/QuietMenu';
 import { swarmApi, type SwarmNode } from '../../api/swarm';
 import { useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
@@ -96,31 +95,22 @@ export function WorkerDiffTab({
 
   if (effectiveWorkspaceMode(node) === 'inherit') {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center p-5">
-        <div className="neu-card max-w-md space-y-3 rounded-[var(--lb-radius-card)] p-5 text-center">
-          <Eye className="mx-auto h-7 w-7 lb-text-accent opacity-85" />
-          <div className="space-y-1">
-            <h3 className="text-sm font-semibold lb-text">{t('diffInheritTitle')}</h3>
-            <p className="text-xs leading-relaxed lb-text-muted">{t('diffInheritBody')}</p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+        <div className="max-w-sm text-center">
+          <EyeIcon size={24} className="mx-auto lb-text-dim" />
+          <h3 className="mt-3 text-sm font-semibold lb-text">{t('diffInheritTitle')}</h3>
+          <p className="mt-1.5 text-sm leading-relaxed text-pretty lb-text-muted">
+            {t('diffInheritBody')}
+          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-1">
             {onOpenLive && (
-              <button
-                type="button"
-                onClick={onOpenLive}
-                className="neu-btn-gold inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1.5 text-xs font-semibold"
-              >
-                <span>{t('diffInheritJumpLive')}</span>
+              <button type="button" onClick={onOpenLive} className="lb-quiet-btn">
+                {t('diffInheritJumpLive')}
               </button>
             )}
             {onOpenBoard && (
-              <button
-                type="button"
-                onClick={onOpenBoard}
-                className="neu-btn inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1.5 text-xs lb-text"
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>{t('diffInheritJumpBoard')}</span>
+              <button type="button" onClick={onOpenBoard} className="lb-quiet-btn">
+                {t('diffInheritJumpBoard')}
               </button>
             )}
           </div>
@@ -193,180 +183,165 @@ export function WorkerDiffTab({
   };
 
   return (
-    <div className="lb-ops-scroll flex min-h-0 flex-1 flex-col p-3 pb-20 sm:p-4 md:pb-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2 font-mono text-2xs lb-text-muted">
-          <FileCode2 className="h-4 w-4 shrink-0 lb-text-accent" />
-          <span className="truncate">{diff?.branch_name || `nexus/${node.task_id}`}</span>
-          {diff && (
-            <span className="shrink-0">
-              · {t('diffFilesCount', { n: diff.files_changed.length })}
-            </span>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void swarmStore.prefetchNodeDiff(node.task_id, true)}
-            title={t('diffRefresh')}
-            aria-label={t('diffRefresh')}
-            className="neu-btn inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onRequestChange(
-                selectedFile
-                  ? t('diffRequestPrefillFile', { file: selectedFile })
-                  : t('diffRequestPrefill'),
-              )
-            }
-            className="neu-btn inline-flex min-h-[32px] items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-xs lb-text"
-          >
-            <MessageSquareWarning className="h-3.5 w-3.5" />
-            <span>{t('diffRequestChange')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleMakeRule()}
-            className="neu-btn hidden min-h-[32px] items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-xs lb-text-muted sm:inline-flex"
-          >
-            <BookPlus className="h-3.5 w-3.5" />
-            <span>{t('inspectorMakeRule')}</span>
-          </button>
-          {node.stage === 'awaiting_merge' && !activeBlockText && (
-            <button
-              type="button"
-              disabled={merging}
-              onClick={() => void handleMerge()}
-              className="neu-btn-gold inline-flex min-h-[32px] items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1 text-xs font-semibold disabled:opacity-45"
-            >
-              <GitMerge className="h-3.5 w-3.5" />
-              <span>{merging ? t('diffMerging') : t('diffApproveMerge')}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {ruleSaved && (
-        <div className="lb-badge-ok mb-2 flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] border px-3 py-1.5 font-mono text-2xs">
-          <Check className="h-3.5 w-3.5 shrink-0" />
-          <span>{t('inspectorRuleSaved', { file: ruleSaved })}</span>
-        </div>
-      )}
-
-      {actionNotice && (
-        <div className="lb-badge-ok mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--lb-radius-btn)] border px-3 py-2 text-xs">
-          <span className="inline-flex items-center gap-1.5">
-            <Check className="h-3.5 w-3.5 shrink-0" />
-            <span>{actionNotice}</span>
-          </span>
-          {onOpenLive && (
-            <button
-              type="button"
-              onClick={onOpenLive}
-              className="neu-btn rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold lb-text"
-            >
-              {t('diffOpenLive')} →
-            </button>
-          )}
-        </div>
-      )}
-
+    <div className="lb-ops-scroll flex min-h-0 flex-1 flex-col px-4 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:px-5">
       {activeBlockText && (
-        <div className="lb-badge-warn mb-3 space-y-2 rounded-[var(--lb-radius-card)] border px-3.5 py-3 text-xs">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="font-semibold lb-text">
+        <div role="alert" className="mb-5">
+          <div className="flex items-start gap-3">
+            <WarningIcon size={20} className="mt-px shrink-0 lb-text-accent" />
+            <div className="min-w-0 flex-1 text-sm leading-[1.55]">
+              <p className="font-semibold text-pretty lb-text">
                 {isDirtyTargetRepo
                   ? t('diffDirtyRepoTitle')
                   : isBranchConflict
                     ? t('diffBranchConflictTitle')
                     : t('diffMergeErrorTitle')}
               </p>
-              <p className="break-words leading-relaxed opacity-90">
+              <p className="mt-1 break-words text-pretty lb-text-muted">
                 {isDirtyTargetRepo
                   ? t('diffDirtyRepoHint')
                   : isBranchConflict
                     ? t('diffBranchConflictHint')
                     : t('diffMergeErrorHint')}
               </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {isBranchConflict ? (
+                  <button
+                    type="button"
+                    disabled={rebasing}
+                    onClick={() => void handleRebaseResolve()}
+                    className="neu-btn-gold inline-flex min-h-[36px] items-center rounded-[8px] px-3.5 text-[13px] font-semibold disabled:opacity-45 pointer-coarse:min-h-[44px]"
+                  >
+                    {t('diffRebaseResolve')}
+                  </button>
+                ) : (
+                  <>
+                    {node.stage === 'awaiting_merge' && (
+                      <button
+                        type="button"
+                        disabled={merging}
+                        onClick={() => void handleMerge()}
+                        className="neu-btn-gold inline-flex min-h-[36px] items-center gap-2 rounded-[8px] px-3.5 text-[13px] font-semibold disabled:opacity-45 pointer-coarse:min-h-[44px]"
+                      >
+                        <MergeIcon size={16} />
+                        <span>{merging ? t('diffMerging') : t('diffRetryMerge')}</span>
+                      </button>
+                    )}
+                    {onOpenLive && (
+                      <button type="button" onClick={onOpenLive} className="lb-quiet-btn">
+                        {t('diffOpenLive')}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
               {retryFeedback && (
-                <p role="status" className="font-mono text-2xs font-medium lb-text-accent">
+                <p role="status" className="mt-2 text-[13px] lb-text">
                   {retryFeedback}
                 </p>
               )}
-              <details className="pt-0.5">
-                <summary className="cursor-pointer select-none font-mono text-2xs opacity-75 hover:opacity-100">
+              <details className="mt-2 text-[13px] lb-text-muted">
+                <summary className="cursor-pointer py-1 select-none hover:text-[var(--lb-text)]">
                   {t('diffTechDetails')}
                 </summary>
-                <p className="mt-1 break-all font-mono text-2xs opacity-75">{activeBlockText}</p>
+                <p className="lb-code mt-1 break-words lb-text-muted">{activeBlockText}</p>
               </details>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            {isBranchConflict ? (
-              <button
-                type="button"
-                disabled={rebasing}
-                onClick={() => void handleRebaseResolve()}
-                className="neu-btn-gold inline-flex min-h-[34px] items-center rounded-[var(--lb-radius-btn)] px-3 py-1 text-xs font-semibold disabled:opacity-45"
-              >
-                {t('diffRebaseResolve')}
-              </button>
-            ) : (
-              <>
-                {node.stage === 'awaiting_merge' && (
-                  <button
-                    type="button"
-                    disabled={merging}
-                    onClick={() => void handleMerge()}
-                    className="neu-btn-gold inline-flex min-h-[34px] items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1 text-xs font-semibold disabled:opacity-45"
-                  >
-                    <GitMerge className="h-3.5 w-3.5" />
-                    <span>{merging ? t('diffMerging') : t('diffRetryMerge')}</span>
-                  </button>
-                )}
-                {onOpenLive && (
-                  <button
-                    type="button"
-                    onClick={onOpenLive}
-                    className="neu-btn inline-flex min-h-[34px] items-center rounded-[var(--lb-radius-btn)] px-3 py-1 text-xs lb-text"
-                  >
-                    {t('diffOpenLive')}
-                  </button>
-                )}
-              </>
-            )}
           </div>
         </div>
       )}
 
-      {loading && !diff ? (
-        <div className="neu-well h-48 animate-pulse rounded-[var(--lb-radius-card)]" />
-      ) : !diff || !diff.patch ? (
-        <p className="neu-well rounded-[var(--lb-radius-card)] py-10 text-center text-xs lb-text-dim">
-          {t('diffEmpty')}
+      {ruleSaved && (
+        <p role="status" className="mb-3 flex items-center gap-2 text-sm lb-text-muted">
+          <CheckIcon size={16} className="shrink-0 lb-status-icon-ok" />
+          <span>{t('inspectorRuleSaved', { file: ruleSaved })}</span>
         </p>
+      )}
+
+      {actionNotice && (
+        <p role="status" className="mb-3 flex flex-wrap items-center gap-2 text-sm lb-text-muted">
+          <CheckIcon size={16} className="shrink-0 lb-status-icon-ok" />
+          <span>{actionNotice}</span>
+          {onOpenLive && (
+            <button type="button" onClick={onOpenLive} className="lb-quiet-btn">
+              {t('diffOpenLive')}
+            </button>
+          )}
+        </p>
+      )}
+
+      <div className="mb-3 flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <p className="lb-code truncate text-xs lb-text-muted">
+            {diff?.branch_name || `nexus/${node.task_id}`}
+          </p>
+        </div>
+        {node.stage === 'awaiting_merge' && !activeBlockText && (
+          <button
+            type="button"
+            disabled={merging}
+            onClick={() => void handleMerge()}
+            className="neu-btn-gold inline-flex min-h-[32px] shrink-0 items-center gap-2 rounded-[8px] px-3 text-[13px] font-semibold disabled:opacity-45 pointer-coarse:min-h-[44px]"
+          >
+            <MergeIcon size={16} />
+            <span>{merging ? t('diffMerging') : t('diffApproveMerge')}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => void swarmStore.prefetchNodeDiff(node.task_id, true)}
+          title={t('diffRefresh')}
+          aria-label={t('diffRefresh')}
+          className="lb-icon-btn"
+        >
+          <RefreshIcon size={18} className={loading ? 'animate-spin' : ''} />
+        </button>
+        <QuietMenu
+          label={t('diffMore')}
+          groups={[
+            {
+              items: [
+                {
+                  key: 'change',
+                  label: t('diffRequestChange'),
+                  icon: NoteWarningIcon,
+                  run: () =>
+                    onRequestChange(
+                      selectedFile
+                        ? t('diffRequestPrefillFile', { file: selectedFile })
+                        : t('diffRequestPrefill'),
+                    ),
+                },
+                {
+                  key: 'rule',
+                  label: t('inspectorMakeRule'),
+                  icon: RuleAddIcon,
+                  run: () => void handleMakeRule(),
+                },
+              ],
+            },
+          ]}
+        />
+      </div>
+
+      {loading && !diff ? (
+        <div className="h-48 animate-pulse rounded-[10px] bg-[var(--lb-hover)]" />
+      ) : !diff || !diff.patch ? (
+        <p className="py-14 text-center text-sm lb-text-muted">{t('diffEmpty')}</p>
       ) : (
-        <div className="flex flex-col gap-3 2xl:grid 2xl:min-h-0 2xl:flex-1 2xl:grid-cols-12">
-          <aside className="neu-well shrink-0 max-h-40 overflow-y-auto rounded-[var(--lb-radius-card)] p-2 2xl:col-span-4 2xl:max-h-none">
-            <h3 className="mb-1.5 px-2 font-mono text-2xs uppercase tracking-[0.08em] lb-text-dim">
-              {t('diffFilesTitle')} ({diff.files_changed.length})
+        <div className="flex min-h-0 flex-col gap-4">
+          <div>
+            <h3 className="text-xs font-medium lb-text-muted">
+              {t('diffFilesCount', { n: diff.files_changed.length })}
             </h3>
-            <ul className="space-y-1">
+            <ul className="mt-1 max-h-40 overflow-y-auto">
               {diff.files_changed.map((f) => (
                 <li key={f}>
                   <button
                     type="button"
-                    onClick={() => setSelectedFile(f)}
-                    className={`w-full truncate rounded-[var(--lb-radius-btn)] px-2 py-1 text-left font-mono text-2xs transition ${
-                      selectedFile === f
-                        ? 'neu-active lb-text-accent font-semibold'
-                        : 'lb-text-muted hover:bg-[var(--lb-surface-hi)]'
+                    aria-pressed={selectedFile === f}
+                    onClick={() => setSelectedFile((cur) => (cur === f ? null : f))}
+                    className={`lb-code lb-row !block -mx-2 !w-[calc(100%+1rem)] truncate !rounded-[8px] px-2 py-1 text-xs pointer-coarse:py-3 ${
+                      selectedFile === f ? 'bg-[var(--lb-press)] lb-text' : 'lb-text-muted'
                     }`}
                   >
                     {f}
@@ -374,21 +349,16 @@ export function WorkerDiffTab({
                 </li>
               ))}
             </ul>
-          </aside>
-          <div className="neu-well min-h-[220px] overflow-auto rounded-[var(--lb-radius-card)] p-3 font-mono text-xs leading-5 2xl:col-span-8 2xl:min-h-0">
+          </div>
+          <div className="lb-code min-h-[220px] overflow-auto rounded-[10px] border border-[var(--lb-border)] py-2 !text-[12.5px] leading-[1.6]">
             {diff.patch.split('\n').map((line, i) => {
-              let cls = 'text-[var(--lb-text)]';
-              if (line.startsWith('+++') || line.startsWith('---')) {
-                cls = 'font-semibold text-[color:var(--lb-gold-hi)]';
-              } else if (line.startsWith('@@')) {
-                cls = 'bg-[color:var(--lb-accent)]/10 text-[color:var(--lb-accent)]';
-              } else if (line.startsWith('+')) {
-                cls = 'bg-emerald-500/12 text-emerald-300';
-              } else if (line.startsWith('-')) {
-                cls = 'bg-rose-500/12 text-rose-300';
-              }
+              let cls = 'lb-text-muted';
+              if (line.startsWith('+++') || line.startsWith('---')) cls = 'font-semibold lb-text';
+              else if (line.startsWith('@@')) cls = 'lb-text-dim';
+              else if (line.startsWith('+')) cls = 'lb-diff-add';
+              else if (line.startsWith('-')) cls = 'lb-diff-del';
               return (
-                <div key={i} className={`whitespace-pre ${cls}`}>
+                <div key={i} className={`min-w-max px-3 whitespace-pre ${cls}`}>
                   {line || ' '}
                 </div>
               );

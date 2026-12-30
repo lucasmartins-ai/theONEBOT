@@ -1,14 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Archive,
-  ArchiveRestore,
-  ChevronRight,
-  FolderGit2,
-  GitFork,
-  Plus,
-  Search,
-  Sparkles,
-} from 'lucide-react';
+import { ArchiveIcon, FilterIcon, PlusIcon, RestoreIcon, SearchIcon } from '../components/icons/OnebotIcons';
 import {
   api,
   type ClaudeProfileInfo,
@@ -22,14 +13,18 @@ import {
 import type { SwarmListItem } from '../api/swarm';
 import { useBusyPlaces } from '../components/MascotHub';
 import { NewProjectModal } from '../components/NewProjectModal';
+import { QuietMenu, type QuietMenuGroup } from '../components/QuietMenu';
 import { useT } from '../i18n';
 import { projectsMsg } from '../i18n/messages/projects';
 import { useAllSwarms } from '../live/swarmStore';
 import { filterFollowUpsFuzzy, sortProjectsActiveFirst } from '../utils/projectRadar';
 import type { UiMode } from '../utils/uiMode';
 import { ProjectShell, type ProjectFocusTarget } from './projects/ProjectShell';
-import { fmtAgo } from './projects/projectHelpers';
+import { fmtAgo, isSettled, stoppedReasonKey, swarmNeedsYou, swarmReadyCount } from './projects/projectHelpers';
 import type { InspectorTab } from './projects/WorkerInspector';
+
+/** Projects shown before asking for the rest. */
+const FIRST_PROJECTS = 12;
 
 function isSwarmActive(s: SwarmListItem): boolean {
   return (
@@ -37,16 +32,6 @@ function isSwarmActive(s: SwarmListItem): boolean {
     s.status === 'AWAITING_PLAN' ||
     s.status === 'RUNNING' ||
     s.status === 'PAUSED'
-  );
-}
-
-function swarmNeedsAttention(s: SwarmListItem): boolean {
-  if (s.status === 'DONE' || s.status === 'CANCELLED') return false;
-  return (
-    s.status === 'AWAITING_PLAN' ||
-    s.node_counts.awaiting_merge > 0 ||
-    s.node_counts.blocked > 0 ||
-    s.node_counts.failed > 0
   );
 }
 
@@ -126,22 +111,16 @@ export function ProjectsView({
       const cur = map.get(s.project_id) ?? { active: 0, attention: 0, total: 0 };
       cur.total += 1;
       if (isSwarmActive(s)) cur.active += 1;
-      if (swarmNeedsAttention(s)) cur.attention += 1;
+      if (swarmNeedsYou(s)) cur.attention += 1;
       map.set(s.project_id, cur);
     }
     return map;
   }, [allSwarms]);
 
   const highlightSwarms = useMemo(
-    () => allSwarms.filter((s) => isSwarmActive(s) || swarmNeedsAttention(s)).slice(0, 4),
+    () => allSwarms.filter((s) => isSwarmActive(s) || swarmNeedsYou(s)).slice(0, 4),
     [allSwarms],
   );
-  const totalActiveSwarms = useMemo(() => allSwarms.filter(isSwarmActive).length, [allSwarms]);
-  const totalAttentionSwarms = useMemo(
-    () => allSwarms.filter(swarmNeedsAttention).length,
-    [allSwarms],
-  );
-
   const activeProject = useMemo(
     () => projects.find((p) => p.project_id === activeProjectId) ?? null,
     [projects, activeProjectId],
@@ -157,6 +136,7 @@ export function ProjectsView({
     items: FollowUpSuggestionItem[];
   } | null>(null);
   const [showAllRadar, setShowAllRadar] = useState(false);
+  const [showAllProjects, setShowAllProjects] = useState(false);
   const radarReqSeqRef = useRef(0);
 
   useEffect(() => {
@@ -203,6 +183,16 @@ export function ProjectsView({
     return set;
   }, [externalSessions, busy.sessions]);
 
+  /** What was last talked about in each project: more useful in a list than its folder. */
+  const latestTitle = useMemo(() => {
+    const newest = new Map<string, ExternalSession>();
+    for (const s of externalSessions) {
+      const cur = newest.get(s.project_id);
+      if (!cur || s.updated_at > cur.updated_at) newest.set(s.project_id, s);
+    }
+    return new Map([...newest].map(([id, s]) => [id, s.title]));
+  }, [externalSessions]);
+
   const archivedIds = useMemo(
     () => new Set(Object.keys(projectRadar?.archived ?? {})),
     [projectRadar?.archived],
@@ -248,39 +238,21 @@ export function ProjectsView({
   const displayedOverviewProjects =
     overviewSource === 'archived' ? archivedOverviewProjects : activeOverviewProjects;
 
+  const openFollowUps = useMemo(
+    () => (projectRadar?.follow_ups ?? []).filter((item) => !isSettled(item, allSwarms)),
+    [projectRadar?.follow_ups, allSwarms],
+  );
+
   const displayedFollowUps = useMemo(() => {
     const q = radarQuery.trim();
-    if (q) {
-      if (queriedRadar && queriedRadar.query === q) {
-        return queriedRadar.items;
-      }
-      return filterFollowUpsFuzzy(projectRadar?.follow_ups ?? [], q);
-    }
-    return projectRadar?.follow_ups ?? [];
-  }, [radarQuery, projectRadar?.follow_ups, queriedRadar]);
-
-  const domainMeta = (domain: string) => {
-    switch (domain) {
-      case 'security':
-        return { label: t('domainSecurity'), cls: 'border-rose-400/35 bg-rose-500/12 text-rose-300' };
-      case 'bugs':
-        return { label: t('domainBugs'), cls: 'border-amber-400/35 bg-amber-500/12 text-amber-300' };
-      case 'performance':
-        return { label: t('domainPerformance'), cls: 'border-sky-400/35 bg-sky-500/12 text-sky-300' };
-      case 'release':
-        return { label: t('domainRelease'), cls: 'border-emerald-400/35 bg-emerald-500/12 text-emerald-300' };
-      case 'content':
-        return { label: t('domainContent'), cls: 'border-violet-400/35 bg-violet-500/12 text-violet-300' };
-      default:
-        return {
-          label: t('domainFollowup'),
-          cls: 'border-[var(--lb-border-strong)] bg-[var(--lb-surface-hi)] lb-text-accent',
-        };
-    }
-  };
+    if (!q) return openFollowUps;
+    return queriedRadar && queriedRadar.query === q
+      ? queriedRadar.items.filter((item) => !isSettled(item, allSwarms))
+      : filterFollowUpsFuzzy(openFollowUps, q);
+  }, [radarQuery, openFollowUps, queriedRadar, allSwarms]);
 
   if (activeProject) {
-    const projectFollowUps = (projectRadar?.follow_ups ?? []).filter(
+    const projectFollowUps = openFollowUps.filter(
       (f) => f.project_id === activeProject.project_id,
     );
     const projectArchiveSuggestion =
@@ -315,459 +287,330 @@ export function ProjectsView({
     );
   }
 
-  const radarCount = projectRadar?.follow_ups.length ?? 0;
+  const radarCount = openFollowUps.length;
   const archiveCount = projectRadar?.archive_suggestions.length ?? 0;
   const hasInsights = radarCount > 0 || archiveCount > 0 || highlightSwarms.length > 0;
+  const searching = overviewSearch.trim() !== '';
+  const listed =
+    showAllProjects || searching || overviewSource !== 'all'
+      ? displayedOverviewProjects
+      : displayedOverviewProjects.slice(0, FIRST_PROJECTS);
+  const hiddenCount = displayedOverviewProjects.length - listed.length;
+
+  const filterItem = (key: typeof overviewSource, label: string, n?: number) => ({
+    key,
+    label,
+    note: n === undefined ? undefined : String(n),
+    checked: overviewSource === key,
+    run: () => setOverviewSource(key),
+  });
+  const filterMenu: QuietMenuGroup[] = [
+    {
+      items: [
+        filterItem('all', t('filterAll'), activeOverviewProjects.length),
+        filterItem('configured', t('pinned')),
+        ...(archivedOverviewProjects.length > 0
+          ? [filterItem('archived', t('filterArchived'), archivedOverviewProjects.length)]
+          : []),
+      ],
+    },
+    {
+      label: t('filterWithAgent'),
+      items: [
+        filterItem('claude-code', 'Claude Code'),
+        filterItem('antigravity', 'Antigravity'),
+        filterItem('codex-cli', 'Codex'),
+        filterItem('grok-build', 'Grok'),
+      ],
+    },
+  ];
+
+  /** The one thing worth saying about a project right now. */
+  const projectState = (p: ProjectInfo): { text: string; tone?: 'ask' | 'busy' } => {
+    const swarm = swarmsByProject.get(p.project_id);
+    if (swarm && swarm.attention > 0) return { text: t('swarmNeedsOk', { n: swarm.attention }), tone: 'ask' };
+    if (swarm && swarm.active > 0) return { text: t('swarmRunningCount', { n: swarm.active }), tone: 'busy' };
+    const active = activeTaskByProject.get(p.project_id)?.active ?? 0;
+    if (active > 0) return { text: t('activeCount', { n: active }), tone: 'busy' };
+    if (busyProjectIds.has(p.project_id)) return { text: t('projectBusy'), tone: 'busy' };
+    const counts = p.counts;
+    const sessions =
+      counts?.total ??
+      (counts?.claude ?? 0) + (counts?.antigravity ?? 0) + (counts?.codex ?? 0) + (counts?.grok ?? 0);
+    return { text: sessions > 0 ? t('conversationCount', { n: sessions }) : '' };
+  };
 
   return (
-    <div className="lb-ops-scroll h-full w-full min-w-0 px-3 pt-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
-      <div className="mx-auto w-full min-w-0 max-w-5xl space-y-4">
-        {/* Clean T3/Codex-style Top Bar: Title + Search + Primary '+ Novo projeto' CTA */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <h1 className="text-lg font-bold tracking-tight lb-text sm:text-xl">
-              {t('titleSimple')}
-            </h1>
-            <p className="mt-0.5 text-xs lb-text-muted sm:text-sm">
-              {isSimple ? t('introSimple') : t('introDev')}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
-              <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 lb-text-dim" />
-              <input
-                value={overviewSearch}
-                onChange={(e) => setOverviewSearch(e.target.value)}
-                placeholder={t('filterProjects')}
-                className="neu-well min-h-[38px] w-full rounded-[var(--lb-radius-btn)] py-1.5 pr-3 pl-9 text-[16px] focus:border-[color:var(--lb-accent)]/45 focus:outline-none sm:text-xs"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="neu-btn-gold inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3.5 text-xs font-semibold"
-            >
-              <Plus className="h-4 w-4" />
-              <span>{t('newProjectBtn')}</span>
-            </button>
-          </div>
+    <div className="lb-ops-scroll h-full w-full min-w-0 px-4 pt-5 pb-24 sm:px-10 sm:pt-10 md:pb-12">
+      <div className="mx-auto w-full min-w-0 max-w-[54rem]">
+        <div className="flex items-center gap-1.5">
+          <label className="lb-field min-h-[40px] flex-1">
+            <SearchIcon size={18} className="shrink-0" />
+            <input
+              type="search"
+              value={overviewSearch}
+              onChange={(e) => setOverviewSearch(e.target.value)}
+              aria-label={t('filterProjects')}
+              placeholder={t('filterProjects')}
+              className="!text-[16px] sm:!text-sm"
+            />
+          </label>
+          {!isSimple && (
+            <QuietMenu
+              label={t('filterLabel')}
+              groups={filterMenu}
+              iconOnly
+              trigger={
+                <span className="relative">
+                  <FilterIcon size={18} />
+                  {overviewSource !== 'all' && (
+                    <span aria-hidden="true" className="lb-dot absolute -top-0.5 -right-1 !h-1.5 !w-1.5" data-tone="ask" />
+                  )}
+                </span>
+              }
+              triggerClassName="lb-icon-btn"
+              testId="projects-filter"
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            data-testid="new-project-open"
+            aria-label={t('newProjectBtn')}
+            className="neu-btn inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 px-3.5 text-sm font-medium lb-text max-sm:w-11 max-sm:px-0 pointer-coarse:min-h-[44px]"
+          >
+            <PlusIcon size={18} />
+            <span className="max-sm:hidden">{t('newProjectBtn')}</span>
+          </button>
         </div>
 
-        {/* Single compact filter rail (replaces 7 noisy tabs) */}
-        {!isSimple && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--lb-border)] pb-1">
-            <div className="lb-tab-rail flex items-center gap-5 overflow-x-auto">
-              {(
-                [
-                  ['all', t('allCount', { n: activeOverviewProjects.length })],
-                  ['configured', t('pinned')],
-                  ...(archivedOverviewProjects.length > 0
-                    ? [['archived', t('archivedTab', { n: archivedOverviewProjects.length })] as const]
-                    : []),
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={overviewSource === key}
-                  onClick={() => setOverviewSource(key)}
-                  className="lb-tab-underline shrink-0 whitespace-nowrap text-xs"
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <select
-              aria-label={t('filterByEngine')}
-              value={
-                overviewSource === 'all' ||
-                overviewSource === 'configured' ||
-                overviewSource === 'archived'
-                  ? 'all'
-                  : overviewSource
-              }
-              onChange={(e) => setOverviewSource(e.target.value as typeof overviewSource)}
-              className="neu-well rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text-muted focus:outline-none"
-            >
-              <option value="all">{t('allEngines')}</option>
-              <option value="claude-code">Claude Code</option>
-              <option value="antigravity">Antigravity</option>
-              <option value="codex-cli">Codex</option>
-              <option value="grok-build">Grok</option>
-            </select>
-          </div>
-        )}
-
-        {/* Projects Grid FIRST — immediately visible above the fold */}
         {displayedOverviewProjects.length === 0 ? (
-          <div className="neu-panel rounded-[var(--lb-radius-card)] p-8 text-center">
-            <FolderGit2 className="mx-auto h-8 w-8 lb-text-accent opacity-75" />
-            <p className="mt-3 text-sm font-medium">{t('noProjects')}</p>
-            <p className="mt-1 text-xs lb-text-muted">
-              {isSimple ? t('emptySimple') : t('emptyDev')}
-            </p>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="neu-btn-gold mt-4 inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-4 text-xs font-semibold"
-            >
-              <Plus className="h-4 w-4" />
-              <span>{t('newProjectBtn')}</span>
-            </button>
+          <div className="py-16 text-center">
+            <p className="text-base lb-text">{t('noProjects')}</p>
+            <p className="mt-1.5 text-sm lb-text-muted">{isSimple ? t('emptySimple') : t('emptyDev')}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {displayedOverviewProjects.map((p) => {
-              const pTasks = tasks.filter((tk) => tk.project_id === p.project_id);
-              const activeCount = pTasks.filter(
-                (tk) => !['DONE', 'FAILED', 'CANCELLED'].includes(tk.status),
-              ).length;
-              const claudeCnt = p.counts?.claude ?? 0;
-              const agyCnt = p.counts?.antigravity ?? 0;
-              const codexCnt = p.counts?.codex ?? 0;
-              const grokCnt = p.counts?.grok ?? 0;
-              const totalSessions = p.counts?.total ?? claudeCnt + agyCnt + codexCnt + grokCnt;
-              const pSwarm = swarmsByProject.get(p.project_id);
+          <ul className="-mx-3 mt-6">
+            {listed.map((p) => {
               const isArchived = archivedIds.has(p.project_id);
+              const state = projectState(p);
+              const name = p.name || p.project_id;
+              const latest = latestTitle.get(p.project_id);
               return (
-                <div
-                  key={p.project_id}
-                  className="neu-card lb-card-deferred group relative flex min-h-[116px] flex-col justify-between rounded-[var(--lb-radius-card)] p-4 text-left transition hover:border-[color:var(--lb-accent)]/45"
-                >
+                <li key={p.project_id} className="lb-row group relative !gap-0">
                   <button
                     type="button"
+                    data-testid="project-row"
                     onClick={() => onSelectProject(p.project_id)}
-                    className="flex flex-1 flex-col justify-between text-left"
+                    title={isSimple || p.managed ? undefined : p.repo_path}
+                    className="grid min-h-[60px] min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto_auto] content-center items-center gap-x-4 px-3 py-2.5 text-left sm:grid-cols-[minmax(0,1fr)_auto_2.5rem] sm:gap-x-6"
                   >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="neu-well flex h-9 w-9 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-accent">
-                          {p.managed ? (
-                            <Sparkles className="h-4 w-4" />
-                          ) : (
-                            <FolderGit2 className="h-4 w-4" />
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 pr-7 font-mono text-2xs lb-text-dim">
-                          {p.last_activity_at ? (
-                            <span>{t('ago', { when: fmtAgo(p.last_activity_at) })}</span>
-                          ) : null}
-                          <ChevronRight className="h-4 w-4 lb-text-dim transition group-hover:translate-x-0.5 group-hover:text-[color:var(--lb-accent)]" />
-                        </div>
-                      </div>
-                      <div className="mt-2.5 flex items-center gap-2">
-                        <h2 className="truncate text-sm font-semibold lb-text">
-                          {p.name || p.project_id}
-                        </h2>
-                        {!isSimple && p.is_git_repo && !p.managed && (
-                          <span className="shrink-0 font-mono text-2xs lb-text-dim">git</span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 truncate font-mono text-2xs lb-text-dim">
-                        {p.managed
+                    <span className="truncate text-[15px] leading-5 lb-text">{name}</span>
+                    <span
+                      className={`col-span-2 col-start-1 row-start-2 mt-0.5 truncate lb-text-dim sm:col-span-1 ${latest || p.managed || isSimple ? 'text-xs' : 'lb-code'}`}
+                    >
+                      {latest ??
+                        (p.managed
                           ? t('managedWorkspaceLabel')
                           : isSimple
                             ? t('projectFallback')
-                            : shortenRepoPath(p.repo_path)}
-                      </p>
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs tabular-nums">
-                      {pSwarm && pSwarm.attention > 0 && (
-                        <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-                          <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                          <span>{t('swarmNeedsOk', { n: pSwarm.attention })}</span>
-                        </span>
-                      )}
-                      {pSwarm && pSwarm.active > 0 && (
-                        <span className="inline-flex items-center gap-1 text-emerald-300">
-                          <GitFork className="h-3 w-3" />
-                          <span>{t('swarmRunningCount', { n: pSwarm.active })}</span>
-                        </span>
-                      )}
-                      {totalSessions > 0 && (
-                        <span className="lb-text-muted">
-                          {t('conversationCount', { n: totalSessions })}
-                        </span>
-                      )}
-                      {activeCount > 0 && (
-                        <span className="text-emerald-200">{t('activeCount', { n: activeCount })}</span>
-                      )}
-                      {totalSessions === 0 && !pSwarm?.active && activeCount === 0 && (
-                        <span className="lb-text-dim">{t('taskCount', { n: pTasks.length })}</span>
-                      )}
-                    </div>
+                            : shortenRepoPath(p.repo_path))}
+                    </span>
+                    <span
+                      className={`col-span-2 col-start-2 row-start-1 inline-flex items-center justify-end gap-2 text-xs sm:col-span-1 sm:row-span-2 ${state.tone ? 'lb-text' : 'lb-text-muted'}`}
+                    >
+                      {state.tone && <span aria-hidden="true" className="lb-dot" data-tone={state.tone} />}
+                      {state.text}
+                    </span>
+                    <span
+                      className={`col-start-3 row-start-2 text-right text-xs lb-text-dim tabular-nums sm:row-span-2 sm:row-start-1 ${
+                        onToggleProjectArchive
+                          ? 'pointer-fine:group-hover:invisible pointer-fine:group-focus-within:invisible'
+                          : ''
+                      } ${isArchived ? 'pointer-coarse:invisible' : ''}`}
+                    >
+                      {p.last_activity_at ? fmtAgo(p.last_activity_at) : ''}
+                    </span>
                   </button>
-
                   {onToggleProjectArchive && (
                     <button
                       type="button"
                       onClick={() => void onToggleProjectArchive(p.project_id, !isArchived, 'manual')}
                       title={isArchived ? t('restoreProject') : t('archiveProject')}
-                      aria-label={`${isArchived ? t('restoreProject') : t('archiveProject')}: ${p.name || p.project_id}`}
-                      className="absolute top-3.5 right-3.5 flex h-7 w-7 items-center justify-center rounded-[var(--lb-radius-btn)] text-[var(--lb-text-dim)] opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--lb-surface-hi)] hover:text-[color:var(--lb-accent)] pointer-coarse:opacity-100"
+                      aria-label={`${isArchived ? t('restoreProject') : t('archiveProject')}: ${name}`}
+                      className={`lb-icon-btn !absolute right-1 bottom-0 opacity-0 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 group-hover:opacity-100 focus-visible:opacity-100 ${
+                        // By touch an active project is archived from its own menu; an archived one is restored right here.
+                        isArchived ? 'pointer-coarse:opacity-100' : 'pointer-coarse:!hidden'
+                      }`}
                     >
-                      {isArchived ? (
-                        <ArchiveRestore className="h-3.5 w-3.5" />
-                      ) : (
-                        <Archive className="h-3.5 w-3.5" />
-                      )}
+                      {isArchived ? <RestoreIcon size={18} /> : <ArchiveIcon size={18} />}
                     </button>
                   )}
-                </div>
+                </li>
               );
             })}
+          </ul>
+        )}
+
+        {(hiddenCount > 0 || (showAllProjects && !searching && overviewSource === 'all' && displayedOverviewProjects.length > FIRST_PROJECTS)) && (
+          <button type="button" onClick={() => setShowAllProjects((v) => !v)} className="lb-quiet-btn -ml-2.5 mt-1">
+            {hiddenCount > 0 ? t('showAllProjects', { n: displayedOverviewProjects.length }) : t('radarShowLess')}
+          </button>
+        )}
+
+        {hasInsights && !searching && overviewSource !== 'archived' && (
+          <div className="mt-12 space-y-10">
+            {highlightSwarms.length > 0 && (
+              <section>
+                <h2 className="text-sm font-medium lb-text">{t('swarmsActiveBanner')}</h2>
+                <ul className="-mx-3 mt-2">
+                  {highlightSwarms.map((s) => (
+                    <li key={s.swarm_id}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenSwarm
+                            ? onOpenSwarm(s.swarm_id, s.project_id, null, s.node_counts.awaiting_merge > 0 ? 'diff' : 'live')
+                            : onSelectProject(s.project_id)
+                        }
+                        className="lb-row min-h-[44px] px-3 py-2 text-sm"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="lb-dot"
+                          data-tone={swarmNeedsYou(s) ? 'ask' : 'busy'}
+                        />
+                        <span className="min-w-0 flex-1 truncate lb-text">{s.title || s.goal}</span>
+                        {s.node_counts.total > 0 && (
+                          <span className="shrink-0 text-xs lb-text-dim tabular-nums">
+                            {swarmReadyCount(s)}/{s.node_counts.total}
+                          </span>
+                        )}
+                        <span className="shrink-0 text-xs lb-text-dim">{s.project_id}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {(radarCount > 0 || radarQuery.trim().length > 0) && (
+              <section>
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                  <h2 className="text-sm font-medium lb-text">{t('radarTitle')}</h2>
+                  <label className="lb-field w-full sm:w-60">
+                    <SearchIcon size={16} className="shrink-0" />
+                    <input
+                      type="search"
+                      value={radarQuery}
+                      onChange={(e) => setRadarQuery(e.target.value)}
+                      aria-label={t('radarFilterPlaceholder')}
+                      placeholder={t('radarFilterPlaceholder')}
+                    />
+                  </label>
+                </div>
+
+                {displayedFollowUps.length === 0 ? (
+                  <p className="mt-3 text-sm lb-text-muted">{t('radarEmpty')}</p>
+                ) : (
+                  <>
+                    <ul className="mt-2 divide-y divide-[var(--lb-border)]">
+                      {(showAllRadar ? displayedFollowUps : displayedFollowUps.slice(0, 4)).map((item) => {
+                        const stopped = stoppedReasonKey(item, allSwarms);
+                        return (
+                        <li
+                          key={item.suggestion_id}
+                          className="flex flex-col gap-x-6 gap-y-1 py-3 sm:flex-row sm:items-center"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <h3 className="text-sm lb-text">{item.title}</h3>
+                            <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed lb-text-muted">
+                              {stopped ? t(stopped) : item.reason}
+                            </p>
+                            {!item.title.includes(item.project_name) && (
+                              <p className="mt-1 text-xs lb-text-dim">{item.project_name}</p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => (onRunFollowUp ? onRunFollowUp(item) : onSelectProject(item.project_id))}
+                            className="lb-quiet-btn shrink-0 self-start lb-text max-sm:-ml-2.5 sm:self-auto"
+                          >
+                            {item.recommended_mode === 'review'
+                              ? t('radarOpenReview')
+                              : item.recommended_mode === 'swarm'
+                                ? t('radarPrepareSwarm')
+                                : t('radarContinueChat')}
+                          </button>
+                        </li>
+                        );
+                      })}
+                    </ul>
+                    {displayedFollowUps.length > 4 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllRadar((v) => !v)}
+                        className="lb-quiet-btn -ml-2.5 mt-1"
+                      >
+                        {showAllRadar ? t('radarShowLess') : t('radarShowMore', { n: displayedFollowUps.length })}
+                      </button>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+
+            {archiveCount > 0 && onToggleProjectArchive && (
+              <section>
+                <h2 className="text-sm font-medium lb-text">{t('archiveBannerTitle')}</h2>
+                <ul className="mt-2 divide-y divide-[var(--lb-border)]">
+                  {(projectRadar?.archive_suggestions ?? []).slice(0, 4).map((sug) => (
+                    <li key={sug.project_id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5">
+                      <div className="min-w-0 flex-1 basis-56">
+                        <button
+                          type="button"
+                          onClick={() => onSelectProject(sug.project_id)}
+                          className="block max-w-full truncate text-left text-sm lb-text hover:underline"
+                        >
+                          {sug.project_name}
+                        </button>
+                        <p className="truncate text-xs lb-text-muted">{sug.reason}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center max-sm:-ml-2.5">
+                        <button
+                          type="button"
+                          onClick={() => void onToggleProjectArchive(sug.project_id, true, sug.reason_code)}
+                          className="lb-quiet-btn lb-text"
+                        >
+                          {t('archiveNow')}
+                        </button>
+                        {onDismissArchiveSuggestion && (
+                          <button
+                            type="button"
+                            onClick={() => void onDismissArchiveSuggestion(sug.project_id)}
+                            className="lb-quiet-btn"
+                          >
+                            {t('keepActive')}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </div>
         )}
 
-        {/* Secondary Insights tucked cleanly in one collapsible disclosure — never buries the projects */}
-        {hasInsights && (
-          <details className="lb-disclosure border-[var(--lb-border)]">
-            <summary>
-              <span className="flex flex-wrap items-center gap-2 text-xs font-medium">
-                <ChevronRight className="lb-disclosure-chev h-4 w-4 lb-text-dim" />
-                <Sparkles className="h-3.5 w-3.5 lb-text-accent" />
-                <span>{t('insightsSummary')}</span>
-                <span className="font-mono text-2xs lb-text-dim tabular-nums">
-                  {[
-                    totalActiveSwarms > 0 ? t('swarmRunningCount', { n: totalActiveSwarms }) : '',
-                    totalAttentionSwarms > 0 ? t('swarmNeedsOk', { n: totalAttentionSwarms }) : '',
-                    radarCount > 0 ? t('insightsItems', { n: radarCount }) : '',
-                    archiveCount > 0 ? `${t('archiveBannerTitle')} (${archiveCount})` : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-              </span>
-            </summary>
-
-            <div className="space-y-4 border-t border-[var(--lb-border)] p-3.5 sm:p-4">
-              {highlightSwarms.length > 0 && (
-                <div className="space-y-2">
-                  <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.1em] lb-text-dim">
-                    {t('swarmsActiveBanner')}
-                  </h2>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {highlightSwarms.map((s) => {
-                      const attn = swarmNeedsAttention(s);
-                      return (
-                        <button
-                          key={s.swarm_id}
-                          type="button"
-                          onClick={() =>
-                            onOpenSwarm
-                              ? onOpenSwarm(
-                                  s.swarm_id,
-                                  s.project_id,
-                                  null,
-                                  s.node_counts.awaiting_merge > 0 ? 'diff' : 'live',
-                                )
-                              : onSelectProject(s.project_id)
-                          }
-                          className="neu-well flex items-center justify-between gap-2.5 rounded-[var(--lb-radius-btn)] px-3 py-2 text-left transition hover:border-[color:var(--lb-accent)]/40"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                aria-hidden="true"
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                  attn ? 'bg-amber-400' : 'animate-pulse bg-emerald-400'
-                                }`}
-                              />
-                              <span className="truncate text-xs font-semibold lb-text">
-                                {s.project_id}
-                              </span>
-                              {s.node_counts.total > 0 && (
-                                <span className="shrink-0 font-mono text-2xs lb-text-dim tabular-nums">
-                                  {s.node_counts.done}/{s.node_counts.total}
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 truncate text-xs lb-text-muted">{s.goal}</p>
-                          </div>
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 lb-text-dim" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {(radarCount > 0 || radarQuery.trim().length > 0) && (
-                <div className="space-y-2.5">
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                    <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.1em] lb-text-dim">
-                      {t('radarTitle')} · {t('radarBadge')}
-                    </h2>
-                    <div className="relative sm:w-64">
-                      <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 lb-text-dim" />
-                      <input
-                        value={radarQuery}
-                        onChange={(e) => setRadarQuery(e.target.value)}
-                        placeholder={t('radarFilterPlaceholder')}
-                        className="neu-well min-h-[32px] w-full rounded-[var(--lb-radius-btn)] py-1 pr-3 pl-8 text-xs focus:border-[color:var(--lb-accent)]/45 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  {displayedFollowUps.length === 0 ? (
-                    <p className="text-xs lb-text-muted">{t('radarEmpty')}</p>
-                  ) : (
-                    <>
-                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                        {(showAllRadar ? displayedFollowUps : displayedFollowUps.slice(0, 4)).map(
-                          (item) => {
-                            const dm = domainMeta(item.domain);
-                            const ctaLabel =
-                              item.recommended_mode === 'review'
-                                ? t('radarOpenReview')
-                                : item.recommended_mode === 'swarm'
-                                  ? t('radarPrepareSwarm')
-                                  : t('radarContinueChat');
-                            return (
-                              <div
-                                key={item.suggestion_id}
-                                className="neu-well flex flex-col justify-between gap-2 rounded-[var(--lb-radius-btn)] p-3"
-                              >
-                                <div>
-                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span
-                                      className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-2xs font-semibold ${dm.cls}`}
-                                    >
-                                      {dm.label}
-                                    </span>
-                                    <span className="truncate font-mono text-2xs lb-text-dim">
-                                      {item.project_name}
-                                    </span>
-                                  </div>
-                                  <h3 className="mt-1.5 line-clamp-1 text-xs font-semibold lb-text">
-                                    {item.title}
-                                  </h3>
-                                  <p className="mt-0.5 line-clamp-2 text-2xs leading-relaxed lb-text-muted">
-                                    {item.reason}
-                                  </p>
-                                </div>
-                                <div className="flex items-center justify-end border-t border-[var(--lb-border)] pt-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onRunFollowUp
-                                        ? onRunFollowUp(item)
-                                        : onSelectProject(item.project_id)
-                                    }
-                                    className="neu-btn rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold lb-text-accent"
-                                  >
-                                    {ctaLabel} →
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          },
-                        )}
-                      </div>
-                      {displayedFollowUps.length > 4 && (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllRadar((v) => !v)}
-                          className="font-mono text-2xs lb-text-accent hover:underline"
-                        >
-                          {showAllRadar
-                            ? t('radarShowLess')
-                            : t('radarShowMore', { n: displayedFollowUps.length })}
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {archiveCount > 0 && onToggleProjectArchive && (
-                <div className="space-y-2">
-                  <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.1em] lb-text-dim">
-                    {t('archiveBannerTitle')}
-                  </h2>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {(projectRadar?.archive_suggestions ?? []).slice(0, 4).map((sug) => (
-                      <div
-                        key={sug.project_id}
-                        className="neu-well flex items-center justify-between gap-2 rounded-[var(--lb-radius-btn)] p-2.5"
-                      >
-                        <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => onSelectProject(sug.project_id)}
-                            className="truncate text-left text-xs font-semibold lb-text hover:lb-text-accent"
-                          >
-                            {sug.project_name}
-                          </button>
-                          <p className="truncate text-2xs lb-text-muted">{sug.reason}</p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onToggleProjectArchive(sug.project_id, true, sug.reason_code)
-                            }
-                            className="neu-btn rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs font-semibold text-emerald-300"
-                          >
-                            {t('archiveNow')}
-                          </button>
-                          {onDismissArchiveSuggestion && (
-                            <button
-                              type="button"
-                              onClick={() => void onDismissArchiveSuggestion(sug.project_id)}
-                              className="rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs lb-text-dim hover:bg-[var(--lb-surface-hi)]"
-                            >
-                              {t('keepActive')}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </details>
+        {archivedOverviewProjects.length > 0 && overviewSource === 'all' && !searching && (
+          <button type="button" onClick={() => setOverviewSource('archived')} className="lb-quiet-btn -ml-2.5 mt-8">
+            {t('archivedDisclosure', { n: archivedOverviewProjects.length })}
+          </button>
         )}
-
-        {archivedOverviewProjects.length > 0 && overviewSource !== 'archived' && (
-          <details className="lb-disclosure border-[var(--lb-border)]">
-            <summary>
-              <span className="inline-flex items-center gap-2 text-xs font-medium">
-                <ChevronRight className="lb-disclosure-chev h-4 w-4 lb-text-dim" />
-                <Archive className="h-3.5 w-3.5 lb-text-dim" />
-                <span>{t('archivedDisclosure', { n: archivedOverviewProjects.length })}</span>
-              </span>
-            </summary>
-            <div className="grid grid-cols-1 gap-2 border-t border-[var(--lb-border)] p-3 sm:grid-cols-2 lg:grid-cols-3">
-              {archivedOverviewProjects.map((p) => (
-                <div
-                  key={p.project_id}
-                  className="neu-well flex items-center justify-between gap-2 rounded-[var(--lb-radius-btn)] px-3 py-2"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectProject(p.project_id)}
-                    className="min-w-0 flex-1 truncate text-left text-xs font-medium lb-text hover:lb-text-accent"
-                  >
-                    {p.name || p.project_id}
-                  </button>
-                  {onToggleProjectArchive && (
-                    <button
-                      type="button"
-                      onClick={() => void onToggleProjectArchive(p.project_id, false)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono text-2xs text-emerald-300 hover:bg-emerald-400/15"
-                    >
-                      <ArchiveRestore className="h-3 w-3" />
-                      <span>{t('restoreProject')}</span>
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </details>
+        {overviewSource === 'archived' && (
+          <button type="button" onClick={() => setOverviewSource('all')} className="lb-quiet-btn -ml-2.5 mt-4">
+            {t('backToActive')}
+          </button>
         )}
       </div>
 

@@ -1,4 +1,4 @@
-import { ArrowDown } from 'lucide-react';
+import { ArrowDownIcon } from '../components/icons/OnebotIcons';
 import { useT } from '../i18n';
 import { agentWatchMsg } from '../i18n/messages/agentWatch';
 
@@ -9,7 +9,7 @@ export function ToNewest({ show, onClick }: { show: boolean; onClick: () => void
   return (
     <div className="lb-to-newest">
       <button type="button" onClick={onClick} aria-label={t('toNewest')} title={t('toNewest')}>
-        <ArrowDown className="h-4 w-4" aria-hidden="true" />
+        <ArrowDownIcon className="h-4 w-4" aria-hidden="true" />
       </button>
     </div>
   );

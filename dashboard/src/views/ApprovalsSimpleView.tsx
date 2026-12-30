@@ -1,12 +1,12 @@
 import {
-  CheckCircle2,
-  HeartPulse,
-  MessageSquare,
-  ShieldAlert,
-  ShieldCheck,
-  XCircle,
-  Zap,
-} from 'lucide-react';
+  ApprovalsIcon,
+  BoltIcon,
+  ChatIcon,
+  CheckRingIcon,
+  CloseRingIcon,
+  HealthIcon,
+  ShieldAlertIcon,
+} from '../components/icons/OnebotIcons';
 import type { ApprovalItem } from '../api/client';
 import { useApprovalDecision } from '../utils/useApprovalDecision';
 import { approvalLine, approvalReason, fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
@@ -57,9 +57,7 @@ export function ApprovalsSimpleView({
 
         {approvals.length === 0 ? (
           <section className="neu-panel lb-animate-in flex flex-col items-center px-5 py-12 text-center">
-            <div className="lb-status-icon-ok flex h-14 w-14 items-center justify-center rounded-2xl">
-              <ShieldCheck aria-hidden="true" className="h-7 w-7" />
-            </div>
+            <ApprovalsIcon aria-hidden="true" className="h-7 w-7 lb-text-dim" />
             <h3 className="mt-4 text-base font-semibold">{t('allClear')}</h3>
             <p className="mt-1.5 max-w-sm text-sm leading-relaxed lb-text-muted">
               {t('nothingWaiting')}
@@ -68,17 +66,17 @@ export function ApprovalsSimpleView({
               <button
                 type="button"
                 onClick={onOpenChat}
-                className="neu-btn-gold inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm font-semibold"
+                className="neu-btn inline-flex min-h-[40px] items-center gap-2 px-4 text-sm font-medium pointer-coarse:min-h-[44px]"
               >
-                <MessageSquare aria-hidden="true" className="h-4 w-4" />
+                <ChatIcon aria-hidden="true" className="h-4 w-4" />
                 <span>{t('backToChat')}</span>
               </button>
               <button
                 type="button"
                 onClick={onOpenHealth}
-                className="neu-btn inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm font-medium"
+                className="lb-quiet-btn !min-h-[40px]"
               >
-                <HeartPulse aria-hidden="true" className="h-4 w-4 lb-text-accent" />
+                <HealthIcon aria-hidden="true" className="h-4 w-4 lb-text-dim" />
                 <span>{t('viewHealth')}</span>
               </button>
             </div>
@@ -90,16 +88,16 @@ export function ApprovalsSimpleView({
               return (
                 <li
                   key={a.approval_id}
-                  className="neu-panel lb-animate-in border-amber-400/35 p-4 sm:p-5"
+                  className="neu-panel lb-animate-in p-4 sm:p-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="lb-tag lb-badge-warn">
-                      <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
+                      <ShieldAlertIcon aria-hidden="true" className="h-4 w-4" />
                       <span>{friendlyToolLabel(a.tool_name)}</span>
                     </span>
                     <span className="text-xs lb-text-dim tabular-nums">
                       {fmtRelativePast(a.created_at)}
-                      {a.short_code ? ` · #${a.short_code}` : ''}
+                      {a.short_code ? ` #${a.short_code}` : ''}
                     </span>
                   </div>
 
@@ -116,9 +114,9 @@ export function ApprovalsSimpleView({
                       type="button"
                       disabled={busy}
                       onClick={() => void decide(a.approval_id, 'APPROVED', false)}
-                      className="neu-btn-gold inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold disabled:opacity-50 sm:flex-none"
+                      className="neu-btn-gold inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold disabled:opacity-50 sm:flex-none"
                     >
-                      <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
+                      <CheckRingIcon aria-hidden="true" className="h-4 w-4" />
                       <span>{busy ? t('confirming') : tc('approve')}</span>
                     </button>
 
@@ -127,9 +125,9 @@ export function ApprovalsSimpleView({
                         type="button"
                         disabled={busy}
                         onClick={() => void decide(a.approval_id, 'APPROVED', true)}
-                        className="neu-btn inline-flex min-h-[48px] items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium disabled:opacity-50"
+                        className="neu-btn inline-flex min-h-[44px] items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium disabled:opacity-50"
                       >
-                        <Zap aria-hidden="true" className="h-4 w-4 lb-text-accent" />
+                        <BoltIcon aria-hidden="true" className="h-4 w-4 lb-text-dim" />
                         <span>{t('approvePlus30')}</span>
                       </button>
                     )}
@@ -138,9 +136,9 @@ export function ApprovalsSimpleView({
                       type="button"
                       disabled={busy}
                       onClick={() => void decide(a.approval_id, 'REJECTED', false)}
-                      className="neu-btn inline-flex min-h-[48px] items-center justify-center gap-2 border-rose-500/35 px-4 py-2.5 text-sm font-medium text-rose-400 disabled:opacity-50"
+                      className="neu-btn inline-flex min-h-[44px] items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-[var(--lb-danger)] disabled:opacity-50"
                     >
-                      <XCircle aria-hidden="true" className="h-4 w-4" />
+                      <CloseRingIcon aria-hidden="true" className="h-4 w-4" />
                       <span>{tc('reject')}</span>
                     </button>
                   </div>
@@ -148,7 +146,7 @@ export function ApprovalsSimpleView({
                   <details className="lb-details mt-3.5">
                     <summary className="text-xs lb-text-dim">{t('technicalDetails')}</summary>
                     <div className="lb-details-body space-y-1.5">
-                      <p className="font-mono text-2xs lb-text-dim">
+                      <p className="text-2xs lb-text-dim">
                         {t('toolAndId', { tool: a.tool_name, id: a.approval_id })}
                       </p>
                       {a.args_redacted && (

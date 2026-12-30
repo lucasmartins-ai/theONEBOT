@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRightIcon } from '../components/icons/OnebotIcons';
 import type { TurnStep } from '../api/client';
 import { verbFor } from '../components/AgentWatch';
 import { useT } from '../i18n';
@@ -16,9 +16,9 @@ export function TurnTrail({ steps, notes, open = false }: { steps: TurnStep[]; n
   return (
     <details className="lb-trail" open={startOpen}>
       <summary>
-        <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <ChevronRightIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
         {t('trail')}
-        {steps.length > 0 && ` · ${steps.length} ${steps.length === 1 ? t('step') : t('steps')}`}
+        {steps.length > 0 && `, ${steps.length} ${steps.length === 1 ? t('step') : t('steps')}`}
       </summary>
       <ol className="lb-live-notes">
         {notes.map((n, i) => (
@@ -27,7 +27,7 @@ export function TurnTrail({ steps, notes, open = false }: { steps: TurnStep[]; n
         {steps.map((s, i) => (
           <li key={`${s.at_ms}-${i}`}>
             {s.held ? t(s.held) : verbFor(s.tool).past}
-            {s.target && <span className="font-mono text-[12px]"> {s.target}</span>}
+            {s.target && <span className="text-[12px]"> {s.target}</span>}
           </li>
         ))}
       </ol>

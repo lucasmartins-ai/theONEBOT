@@ -6,19 +6,17 @@
 @source not "../dist";
 
 @theme {
-  /* Smallest text in the panel (`text-2xs`). Phones get a larger step below. */
-  --text-2xs: 0.6875rem;
-}
-
-@media (width < 48rem) {
-  :root {
-    --text-2xs: 0.75rem;
-  }
+  /* Interface text: 12 px for asides, 13 px for controls and labels, 14 px for reading. */
+  --text-2xs: 0.75rem;
+  --text-2xs--line-height: 1.5;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.5;
 }
 
 /* ============================================================================
    theONEBOT — One bot to rule them all
    Unified Multi-Surface Theme Engine:
+     • Studio (default: matte neutral ladder, hairlines, no glow)
      • Liquid Glass (optical specular refraction + macOS NSGlassEffectView)
      • Glassmorphism (calibrated frosted elevation hierarchy)
      • Neumorphism (true dark matte & warm ceramic light extrusion)
@@ -38,27 +36,28 @@
     color-scheme: light;
   }
 
-  /* Customizable live tokens (driven by ThemeProvider — Volcanic Goldsmith) */
+  /* Customizable live tokens (driven by ThemeProvider) */
   --lb-accent: #e6a83e;
   --lb-accent-rgb: 230, 168, 62;
   --lb-accent-ink: #120e0c;
   --lb-gold: var(--lb-accent);
   --lb-gold-hi: color-mix(in oklab, var(--lb-accent) 78%, #ffffff);
   --lb-gold-dim: color-mix(in oklab, var(--lb-accent) 72%, #221404);
-  --lb-phosphor: #5ba87d;
-  --lb-danger: #e06c4a;
+  --lb-phosphor: #4fb286;
+  --lb-danger: #e5716b;
+  --lb-info: #7ea8d8;
 
   --lb-blur: 24px;
   --lb-alpha: 0.72;
   --lb-neu-depth: 0.54;
   --lb-scanline-alpha: 0;
-  --lb-grain-alpha: 0.014;
+  --lb-grain-alpha: 0;
   --lb-font-scale: 1;
 
   /* Radius scale tokens */
-  --lb-radius-panel: 1rem;
-  --lb-radius-card: 0.875rem;
-  --lb-radius-well: 0.6rem;
+  --lb-radius-panel: 0.75rem;
+  --lb-radius-card: 0.625rem;
+  --lb-radius-well: 0.5rem;
   --lb-radius-btn: 0.5rem;
 
   /* Motion tokens (custom strong ease-out + subtle spring overshoot) */
@@ -68,45 +67,61 @@
   --lb-dur-med: 240ms;
   --lb-dur-sheet: 280ms;
 
-  /* Volcanic Obsidian & Ember Dusk Dark Palette */
-  --lb-bg: #0b0908;
-  --lb-sidebar: #100d0c;
-  --lb-surface: #171311;
-  --lb-surface-hi: #211b18;
-  --lb-well: #0d0a09;
-  --lb-border: rgba(255, 238, 220, 0.085);
-  --lb-border-strong: rgba(255, 224, 188, 0.16);
-  --lb-text: #f5efe8;
-  --lb-text-muted: #a69b92;
-  --lb-text-dim: #92867d;
-  --lb-shadow-dark: rgba(4, 2, 1, 0.76);
-  --lb-shadow-light: rgba(255, 240, 218, 0.06);
-  --lb-specular-top: rgba(255, 240, 218, 0.14);
-  --lb-specular-edge: rgba(255, 234, 206, 0.105);
-  --lb-glass-tint: 24, 20, 18;
-  --lb-dock-tint: 18, 15, 13;
+  /* Dark: a neutral luminance ladder. Elevation is a lighter step, never a glow. */
+  --lb-bg: #0a0a0c;
+  --lb-sidebar: #0e0e11;
+  --lb-surface: #131316;
+  --lb-surface-hi: #19191d;
+  --lb-raised: #1c1c21;
+  --lb-well: #0f0f12;
+  --lb-code-bg: #131316;
+  --lb-hover: rgba(255, 255, 255, 0.05);
+  --lb-press: rgba(255, 255, 255, 0.085);
+  --lb-border: rgba(255, 255, 255, 0.075);
+  --lb-border-strong: rgba(255, 255, 255, 0.13);
+  --lb-text: #f4f4f6;
+  --lb-text-muted: #9498a3;
+  --lb-text-dim: #7f838e;
+  /* Below 4.5:1 on purpose: icons at rest, separators and placeholders only. */
+  --lb-text-subtle: #676b76;
+  --lb-accent-text: var(--lb-accent);
+  --lb-shadow-dark: rgba(0, 0, 0, 0.6);
+  --lb-shadow-light: rgba(255, 255, 255, 0.05);
+  --lb-specular-top: rgba(255, 255, 255, 0.1);
+  --lb-specular-edge: rgba(255, 255, 255, 0.09);
+  --lb-glass-tint: 20, 20, 23;
+  --lb-dock-tint: 14, 14, 17;
+  --lb-pop-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.7), 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
 /* ---------- Light Mode Semantic Palette ---------- */
 :root[data-mode="light"] {
-  --lb-bg: #edf1f7;
-  --lb-sidebar: #e7ecf3;
-  --lb-surface: #f7f9fc;
-  --lb-surface-hi: #ffffff;
-  --lb-well: #dfe5ef;
-  --lb-border: rgba(15, 23, 42, 0.11);
-  --lb-border-strong: rgba(15, 23, 42, 0.20);
-  --lb-text: #111827;
-  --lb-text-muted: #4b5563;
-  --lb-text-dim: #5f6673;
-  --lb-shadow-dark: rgba(15, 23, 42, 0.14);
+  --lb-bg: #fcfcfc;
+  --lb-sidebar: #f6f7f9;
+  --lb-surface: #ffffff;
+  --lb-surface-hi: #f3f4f6;
+  --lb-raised: #ffffff;
+  --lb-well: #f6f7f9;
+  --lb-code-bg: #f6f7f9;
+  --lb-hover: rgba(24, 24, 27, 0.045);
+  --lb-press: rgba(24, 24, 27, 0.075);
+  --lb-border: #e4e4e7;
+  --lb-border-strong: #d3d4d9;
+  --lb-text: #18181b;
+  --lb-text-muted: #666a73;
+  --lb-text-dim: #6f737c;
+  --lb-text-subtle: #969aa3;
+  --lb-accent-text: color-mix(in oklab, var(--lb-accent) 58%, #000);
+  --lb-shadow-dark: rgba(24, 24, 27, 0.12);
   --lb-shadow-light: rgba(255, 255, 255, 0.92);
   --lb-specular-top: rgba(255, 255, 255, 0.88);
-  --lb-specular-edge: rgba(255, 255, 255, 0.56);
+  --lb-specular-edge: rgba(24, 24, 27, 0.08);
   --lb-glass-tint: 255, 255, 255;
-  --lb-dock-tint: 248, 250, 253;
-  --lb-phosphor: #059669;
-  --lb-danger: #dc2626;
+  --lb-dock-tint: 250, 250, 251;
+  --lb-phosphor: #0b8a5f;
+  --lb-danger: #cf3b3b;
+  --lb-info: #2f6fb3;
+  --lb-pop-shadow: 0 16px 40px -14px rgba(24, 24, 27, 0.22), 0 2px 6px rgba(24, 24, 27, 0.06);
 }
 
 /* Surface-specific tonal tuning */
@@ -166,8 +181,8 @@
   --lb-radius-btn: 0.25rem;
 }
 :root[data-radius="balanced"] {
-  --lb-radius-panel: 0.95rem;
-  --lb-radius-card: 0.75rem;
+  --lb-radius-panel: 0.75rem;
+  --lb-radius-card: 0.625rem;
   --lb-radius-well: 0.5rem;
   --lb-radius-btn: 0.5rem;
 }
@@ -186,7 +201,7 @@
 
 /* Font families */
 :root[data-font="system"] {
-  --lb-font-sans: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --lb-font-sans: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
 }
 :root[data-font="inter"] {
   --lb-font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -241,7 +256,8 @@ body,
 body {
   background-color: var(--lb-bg);
   color: var(--lb-text);
-  font-family: var(--lb-font-sans, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  font-family: var(--lb-font-sans, "SF Pro Text", "SF Pro Display", "Inter", -apple-system, system-ui, sans-serif);
+  letter-spacing: -0.003em;
   accent-color: var(--lb-accent);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
@@ -288,25 +304,24 @@ body.is-macos-native[data-surface="liquid-glass"],
   background-color: transparent !important;
 }
 
-/* Obsidian & Ember Dusk warm atmospheric glow behind smoked frosted glass (ZERO purple/blue AI slop!) */
 .lb-canvas {
   background-color: var(--lb-bg);
   color: var(--lb-text);
 }
 
+/* Glass needs something behind it to refract; the matte default has no glow at all. */
 :root[data-surface="liquid-glass"] .lb-canvas,
 :root[data-surface="glassmorphism"] .lb-canvas {
   background-image:
-    radial-gradient(ellipse 75% 42% at 50% -6%, rgba(255, 235, 210, 0.035), transparent 68%),
-    radial-gradient(ellipse 78% 54% at 62% 106%, rgba(74, 34, 16, 0.14), transparent 70%);
+    radial-gradient(ellipse 75% 42% at 50% -6%, rgba(255, 255, 255, 0.045), transparent 68%),
+    radial-gradient(ellipse 70% 50% at 70% 108%, rgba(var(--lb-accent-rgb), 0.05), transparent 70%);
 }
 
 :root[data-mode="light"][data-surface="liquid-glass"] .lb-canvas,
 :root[data-mode="light"][data-surface="glassmorphism"] .lb-canvas {
   background-image:
-    radial-gradient(ellipse 72% 52% at 16% -6%, rgba(var(--lb-accent-rgb), 0.20), transparent 68%),
-    radial-gradient(ellipse 58% 48% at 90% 104%, rgba(217, 119, 6, 0.12), transparent 66%),
-    radial-gradient(ellipse 50% 42% at 62% 28%, rgba(255, 255, 255, 0.72), transparent 70%);
+    radial-gradient(ellipse 72% 52% at 16% -6%, rgba(var(--lb-accent-rgb), 0.16), transparent 68%),
+    radial-gradient(ellipse 58% 48% at 90% 104%, rgba(var(--lb-accent-rgb), 0.09), transparent 66%);
 }
 
 body.is-macos-native .lb-canvas {
@@ -314,9 +329,6 @@ body.is-macos-native .lb-canvas {
 }
 :root[data-surface="liquid-glass"] body.is-macos-native .lb-canvas {
   background-color: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.26));
-  background-image:
-    radial-gradient(ellipse 70% 48% at 60% 104%, rgba(74, 34, 16, 0.22), transparent 70%),
-    radial-gradient(ellipse 46% 36% at 18% 92%, rgba(var(--lb-accent-rgb), 0.10), transparent 70%);
 }
 :root[data-surface="glassmorphism"] body.is-macos-native .lb-canvas {
   background-color: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.42));
@@ -367,9 +379,119 @@ body.is-macos-native .lb-macos-header-drag a {
    Automatically morph across Liquid Glass / Glassmorphism / Neumorphism / Retro
    ============================================================================ */
 
-/* --- 1. LIQUID GLASS (calm studio glass — blur reserved for floating chrome, never per-card) --- */
+/* --- 0. STUDIO (default): matte steps and hairlines. No gradient, no glow, no blur. --- */
 .neu-panel,
 .lb-panel {
+  border-radius: var(--lb-radius-panel);
+  background: var(--lb-surface);
+  border: 1px solid var(--lb-border);
+}
+
+.neu-card,
+.lb-card {
+  border-radius: var(--lb-radius-card);
+  background: var(--lb-surface);
+  border: 1px solid var(--lb-border);
+}
+
+/* A box inside a box keeps only its step in tone, never a second outline. */
+:root[data-surface="studio"] :is(.neu-panel, .neu-card) :is(.neu-panel, .neu-card) {
+  background: var(--lb-surface-hi);
+  border-color: transparent;
+}
+
+.neu-well,
+.lb-well {
+  border-radius: var(--lb-radius-well);
+  background: var(--lb-well);
+  border: 1px solid var(--lb-border);
+}
+
+.neu-btn,
+.lb-btn {
+  border-radius: var(--lb-radius-btn);
+  background: var(--lb-surface-hi);
+  border: 1px solid var(--lb-border);
+  color: var(--lb-text);
+  transition:
+    transform var(--lb-dur-fast) var(--lb-ease-out),
+    border-color var(--lb-dur-fast) var(--lb-ease-out),
+    background-color var(--lb-dur-fast) var(--lb-ease-out),
+    color var(--lb-dur-fast) var(--lb-ease-out);
+}
+
+.neu-btn:hover:not(:disabled),
+.lb-btn:hover:not(:disabled) {
+  border-color: var(--lb-border-strong);
+  background: color-mix(in srgb, var(--lb-text) 5%, var(--lb-surface-hi));
+}
+
+.neu-btn:active:not(:disabled),
+.lb-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.neu-btn-gold,
+.lb-btn-accent {
+  border-radius: var(--lb-radius-btn);
+  background: var(--lb-accent);
+  border: 1px solid transparent;
+  color: var(--lb-accent-ink);
+  transition:
+    transform var(--lb-dur-fast) var(--lb-ease-out),
+    background-color var(--lb-dur-fast) var(--lb-ease-out);
+}
+
+.neu-btn-gold:hover:not(:disabled),
+.lb-btn-accent:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--lb-accent) 90%, #ffffff);
+}
+
+.neu-btn-gold:active:not(:disabled),
+.lb-btn-accent:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Chosen state: a neutral step. Gold is left to the primary action and to attention. */
+.neu-active,
+.lb-active {
+  border-radius: var(--lb-radius-well);
+  background: var(--lb-press);
+  border: 1px solid transparent;
+  color: var(--lb-text);
+}
+
+.neu-composer,
+.lb-composer {
+  border-radius: 0.875rem;
+  background: var(--lb-surface);
+  border: 1px solid var(--lb-border-strong);
+  transition: border-color var(--lb-dur-fast) var(--lb-ease-out);
+}
+
+.neu-composer:focus-within,
+.lb-composer:focus-within {
+  border-color: color-mix(in srgb, var(--lb-text) 26%, transparent);
+}
+
+.lb-sidebar-surface {
+  background: var(--lb-sidebar);
+  border-color: var(--lb-border);
+}
+
+.lb-header-surface {
+  background: var(--lb-bg);
+  border-color: var(--lb-border);
+}
+
+.lb-floating-dock {
+  background: var(--lb-bg);
+  border-top: 1px solid var(--lb-border);
+}
+
+/* --- 1. LIQUID GLASS (blur reserved for floating chrome, never per-card) --- */
+:root[data-surface="liquid-glass"] .neu-panel,
+:root[data-surface="liquid-glass"] .lb-panel {
   border-radius: var(--lb-radius-panel);
   background: linear-gradient(
     148deg,
@@ -382,8 +504,8 @@ body.is-macos-native .lb-macos-header-drag a {
     inset 0 1px 0 var(--lb-specular-top);
 }
 
-.neu-card,
-.lb-card {
+:root[data-surface="liquid-glass"] .neu-card,
+:root[data-surface="liquid-glass"] .lb-card {
   border-radius: var(--lb-radius-card);
   background: linear-gradient(
     152deg,
@@ -396,16 +518,16 @@ body.is-macos-native .lb-macos-header-drag a {
     inset 0 1px 0 var(--lb-specular-top);
 }
 
-.neu-well,
-.lb-well {
+:root[data-surface="liquid-glass"] .neu-well,
+:root[data-surface="liquid-glass"] .lb-well {
   border-radius: var(--lb-radius-well);
   background: color-mix(in oklab, var(--lb-well) 74%, transparent);
   border: 1px solid var(--lb-border);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.18);
 }
 
-.neu-btn,
-.lb-btn {
+:root[data-surface="liquid-glass"] .neu-btn,
+:root[data-surface="liquid-glass"] .lb-btn {
   border-radius: var(--lb-radius-btn);
   background: linear-gradient(
     160deg,
@@ -424,18 +546,18 @@ body.is-macos-native .lb-macos-header-drag a {
     color var(--lb-dur-fast) var(--lb-ease-out);
 }
 
-.neu-btn:hover:not(:disabled),
-.lb-btn:hover:not(:disabled) {
+:root[data-surface="liquid-glass"] .neu-btn:hover:not(:disabled),
+:root[data-surface="liquid-glass"] .lb-btn:hover:not(:disabled) {
   border-color: rgba(var(--lb-accent-rgb), 0.52);
 }
 
-.neu-btn:active:not(:disabled),
-.lb-btn:active:not(:disabled) {
+:root[data-surface="liquid-glass"] .neu-btn:active:not(:disabled),
+:root[data-surface="liquid-glass"] .lb-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-.neu-btn-gold,
-.lb-btn-accent {
+:root[data-surface="liquid-glass"] .neu-btn-gold,
+:root[data-surface="liquid-glass"] .lb-btn-accent {
   border-radius: var(--lb-radius-btn);
   background: linear-gradient(
     180deg,
@@ -453,21 +575,21 @@ body.is-macos-native .lb-macos-header-drag a {
     box-shadow var(--lb-dur-fast) var(--lb-ease-out);
 }
 
-.neu-btn-gold:hover:not(:disabled),
-.lb-btn-accent:hover:not(:disabled) {
+:root[data-surface="liquid-glass"] .neu-btn-gold:hover:not(:disabled),
+:root[data-surface="liquid-glass"] .lb-btn-accent:hover:not(:disabled) {
   filter: brightness(1.05);
   box-shadow:
     0 6px 18px -6px rgba(var(--lb-accent-rgb), 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.4);
 }
 
-.neu-btn-gold:active:not(:disabled),
-.lb-btn-accent:active:not(:disabled) {
+:root[data-surface="liquid-glass"] .neu-btn-gold:active:not(:disabled),
+:root[data-surface="liquid-glass"] .lb-btn-accent:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-.neu-active,
-.lb-active {
+:root[data-surface="liquid-glass"] .neu-active,
+:root[data-surface="liquid-glass"] .lb-active {
   border-radius: var(--lb-radius-well);
   background: linear-gradient(
     145deg,
@@ -479,8 +601,8 @@ body.is-macos-native .lb-macos-header-drag a {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
-.neu-composer,
-.lb-composer {
+:root:is([data-surface="liquid-glass"], [data-surface="glassmorphism"]) .neu-composer,
+:root:is([data-surface="liquid-glass"], [data-surface="glassmorphism"]) .lb-composer {
   border-radius: min(var(--lb-radius-card), 0.75rem);
   background: linear-gradient(
     155deg,
@@ -494,8 +616,8 @@ body.is-macos-native .lb-macos-header-drag a {
     inset 0 1px 0 var(--lb-specular-top);
 }
 
-.neu-composer:focus-within,
-.lb-composer:focus-within {
+:root:is([data-surface="liquid-glass"], [data-surface="glassmorphism"]) .neu-composer:focus-within,
+:root:is([data-surface="liquid-glass"], [data-surface="glassmorphism"]) .lb-composer:focus-within {
   border-color: rgba(var(--lb-accent-rgb), 0.42);
   box-shadow:
     0 14px 36px -12px var(--lb-shadow-dark),
@@ -503,19 +625,19 @@ body.is-macos-native .lb-macos-header-drag a {
 }
 
 /* Header, sidebar, and floating dock surfaces */
-.lb-sidebar-surface {
+:root:is([data-surface="liquid-glass"], [data-surface="glassmorphism"]) .lb-sidebar-surface {
   background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.78));
   backdrop-filter: blur(var(--lb-blur)) saturate(1.55);
   border-color: var(--lb-border);
 }
 
-.lb-header-surface {
+:root:is([data-surface="liquid-glass"], [data-surface="glassmorphism"]) .lb-header-surface {
   background: rgba(var(--lb-dock-tint), calc(var(--lb-alpha) * 0.80));
   backdrop-filter: blur(var(--lb-blur)) saturate(1.6);
   border-color: var(--lb-border);
 }
 
-.lb-floating-dock {
+:root:is([data-surface="liquid-glass"], [data-surface="glassmorphism"]) .lb-floating-dock {
   background: linear-gradient(
     180deg,
     rgba(var(--lb-dock-tint), calc(var(--lb-alpha) * 0.94)) 0%,
@@ -696,17 +818,22 @@ body.is-macos-native .lb-macos-header-drag a {
   color: var(--lb-text-dim);
 }
 .lb-text-accent {
-  color: var(--lb-accent);
-}
-.lb-gold-glow {
-  letter-spacing: -0.025em;
+  color: var(--lb-accent-text);
 }
 h1:not(.truncate),
-h2:not(.truncate) {
+h2:not(.truncate),
+h3:not(.truncate) {
   text-wrap: balance;
 }
-.lb-engraved {
-  letter-spacing: 0.14em;
+h1, h2 {
+  letter-spacing: -0.015em;
+}
+p:not(.truncate) {
+  text-wrap: pretty;
+}
+/* The few Lucide glyphs left in rare places carry the same weight as our own set. */
+svg.lucide {
+  stroke-width: 1.6;
 }
 .tabular-nums {
   font-variant-numeric: tabular-nums;
@@ -743,7 +870,7 @@ h2:not(.truncate) {
 .lb-perch {
   flex: none;
   align-self: flex-end;
-  margin: -26px 0 -4px -2px;
+  margin: -14px 0 0 0;
   animation: lb-perch-in 320ms cubic-bezier(0.3, 1.5, 0.5, 1) both;
 }
 @keyframes lb-perch-in { from { transform: translateY(16px) scale(0.8); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -781,18 +908,18 @@ h2:not(.truncate) {
 .lb-hub-panel time { flex: none; font-size: 12px; line-height: 1.65; color: var(--lb-text-muted); font-variant-numeric: tabular-nums; }
 .lb-hub-panel i,
 .lb-hub-line i {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   flex: none;
   border-radius: 50%;
   background: var(--lb-text-muted);
 }
 .lb-hub-panel i { margin-top: 6px; }
-.lb-hub-panel i[data-tone='ask'], .lb-hub-line i[data-tone='ask'] { background: #79a6dc; }
-.lb-hub-panel i[data-tone='busy'], .lb-hub-line i[data-tone='busy'] { background: var(--lb-accent); animation: lb-mascot-blip 1s ease-in-out infinite; }
-.lb-hub-panel i[data-tone='ok'] { background: #34d399; }
-.lb-hub-panel i[data-tone='bad'] { background: #ef6a4c; }
-.lb-hub-panel i[data-tone='warn'] { background: #e0a34e; }
+.lb-hub-panel i[data-tone='ask'], .lb-hub-line i[data-tone='ask'] { background: var(--lb-accent); }
+.lb-hub-panel i[data-tone='busy'], .lb-hub-line i[data-tone='busy'] { background: var(--lb-phosphor); animation: lb-mascot-blip 1s ease-in-out infinite; }
+.lb-hub-panel i[data-tone='ok'] { background: var(--lb-phosphor); }
+.lb-hub-panel i[data-tone='bad'] { background: var(--lb-danger); }
+.lb-hub-panel i[data-tone='warn'] { background: var(--lb-accent); }
 .lb-hub-panel footer {
   display: flex;
   flex-wrap: wrap;
@@ -838,7 +965,7 @@ h2:not(.truncate) {
   content: "";
   position: absolute;
   inset: 6%;
-  border-radius: 9999px;
+  border-radius: 50%;
   border: 2px solid rgba(121, 166, 220, 0.75);
   animation: lb-mascot-ripple 1.6s ease-out infinite;
   pointer-events: none;
@@ -855,7 +982,7 @@ h2:not(.truncate) {
 /* Thought dots that rise from the ring while thinking (big variants only). */
 .lb-mascot-dots { position: absolute; right: 2%; top: 0; display: flex; gap: 3px; pointer-events: none; }
 .lb-mascot-dots i {
-  width: 6px; height: 6px; border-radius: 9999px;
+  width: 6px; height: 6px; border-radius: 50%;
   background: rgba(var(--lb-accent-rgb), 0.85);
   box-shadow: 0 0 8px rgba(var(--lb-accent-rgb), 0.6);
   animation: lb-mascot-dot 1.2s ease-in-out infinite;
@@ -866,7 +993,7 @@ h2:not(.truncate) {
 
 /* Status caption beside the mascot; its dot takes the state's colour. */
 .lb-mascot-caption { color: var(--lb-text); }
-.lb-mascot-caption-dot { width: 6px; height: 6px; flex: none; border-radius: 9999px; background: var(--lb-accent); }
+.lb-mascot-caption-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--lb-accent); }
 .lb-mascot-caption[data-state="thinking"] .lb-mascot-caption-dot,
 .lb-mascot-caption[data-state="writing"] .lb-mascot-caption-dot,
 .lb-mascot-caption[data-state="acting"] .lb-mascot-caption-dot { animation: lb-mascot-blip 1s ease-in-out infinite; }
@@ -918,7 +1045,6 @@ h2:not(.truncate) {
 /* Kestrel-style compact folded disclosure bars */
 .lb-disclosure {
   border-radius: var(--lb-radius-btn);
-  background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.64));
   border: 1px solid var(--lb-border);
   overflow: hidden;
 }
@@ -936,7 +1062,7 @@ h2:not(.truncate) {
   transition: background-color var(--lb-dur-fast) var(--lb-ease-out), color var(--lb-dur-fast) var(--lb-ease-out);
 }
 .lb-disclosure > summary:hover {
-  background: rgba(255, 238, 220, 0.03);
+  background: var(--lb-hover);
   color: var(--lb-text);
 }
 .lb-disclosure > summary::-webkit-details-marker {
@@ -1089,8 +1215,7 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(5, 7, 12, 0.56);
-  backdrop-filter: blur(6px);
+  background: rgba(0, 0, 0, 0.55);
 }
 
 /* ============================================================================
@@ -1208,7 +1333,7 @@ dialog::backdrop {
   }
   input[type="range"]::-webkit-slider-runnable-track {
     height: 6px;
-    border-radius: 999px;
+    border-radius: 2px;
     background: rgba(var(--lb-accent-rgb), 0.32);
   }
   input[type="range"]::-webkit-slider-thumb {
@@ -1217,7 +1342,7 @@ dialog::backdrop {
     width: 16px;
     height: 16px;
     margin-top: -5px;
-    border-radius: 999px;
+    border-radius: 50%;
     background: var(--lb-accent);
   }
 }
@@ -1227,10 +1352,16 @@ dialog::backdrop {
   outline: 2px solid var(--lb-accent);
   outline-offset: 2px;
 }
+:is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select):focus-visible {
+  outline: 1px solid var(--lb-accent);
+  outline-offset: -1px;
+}
 /* Composer textareas sit inside a frame that already shows focus; a second
    gold box inside it is noise. */
 .neu-composer textarea:focus-visible,
-.lb-watch-panel textarea:focus-visible {
+.lb-watch-panel textarea:focus-visible,
+.lb-field > input:focus-visible,
+.lb-menu-search > input:focus-visible {
   outline: none;
 }
 
@@ -1249,28 +1380,28 @@ dialog::backdrop {
 
 /* Semantic high-contrast status colours & hero auras (Dark + Light outdoor legibility) */
 .lb-badge-ok {
-  border-color: rgba(16, 185, 129, 0.36);
-  background-color: rgba(16, 185, 129, 0.14);
-  color: #6ee7b7;
+  border-color: rgba(79, 178, 134, 0.22);
+  background-color: rgba(79, 178, 134, 0.08);
+  color: #86cfac;
 }
 .lb-badge-warn {
-  border-color: rgba(245, 158, 11, 0.42);
-  background-color: rgba(245, 158, 11, 0.15);
-  color: #fcd34d;
+  border-color: rgba(230, 168, 62, 0.24);
+  background-color: rgba(230, 168, 62, 0.07);
+  color: #e6c07e;
 }
 .lb-badge-err {
-  border-color: rgba(244, 63, 94, 0.42);
-  background-color: rgba(244, 63, 94, 0.16);
-  color: #fda4af;
+  border-color: rgba(229, 113, 107, 0.26);
+  background-color: rgba(229, 113, 107, 0.08);
+  color: #efa09b;
 }
 .lb-badge-accent {
-  border-color: rgba(var(--lb-accent-rgb), 0.45);
-  background-color: rgba(var(--lb-accent-rgb), 0.16);
+  border-color: rgba(var(--lb-accent-rgb), 0.28);
+  background-color: rgba(var(--lb-accent-rgb), 0.08);
   color: var(--lb-gold-hi);
 }
 .lb-badge-neutral {
   border-color: var(--lb-border);
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: var(--lb-hover);
   color: var(--lb-text-muted);
 }
 
@@ -1301,12 +1432,17 @@ dialog::backdrop {
 .lb-tag-bare::before,
 .lb-tag:has(> svg)::before { display: none; }
 
-/* Filters: words with a line under the chosen one. */
+/* Filters: words with a line under the chosen one. On a phone they stay in one row and slide. */
 .lb-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 0 20px;
   border-bottom: 1px solid var(--lb-border);
+}
+@media (max-width: 639px) {
+  .lb-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 1px; scrollbar-width: none; }
+  .lb-tabs::-webkit-scrollbar { display: none; }
+  .lb-tabs > * { flex: none; }
 }
 .lb-tab {
   display: inline-flex;
@@ -1371,7 +1507,10 @@ select.neu-well,
 span.neu-well:not([class*='h-']) { border-radius: 6px; }
 /* The chosen option of a segmented control follows the corner of its track. */
 .neu-well > .neu-active { border-radius: max(2px, calc(var(--lb-radius-btn) - 2px)); }
-.lb-tabs-tight .lb-tab { min-height: 32px; font-size: 12px; }
+.lb-tabs-tight .lb-tab { font-size: 12px; }
+@media (pointer: fine) {
+  .lb-tabs-tight .lb-tab { min-height: 32px; }
+}
 
 /* One choice among a few, inside a form. */
 .lb-pick {
@@ -1386,39 +1525,21 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
 .lb-pick:hover { color: var(--lb-text); }
 .lb-pick[aria-pressed='true'] {
   color: var(--lb-text);
-  border-color: var(--lb-accent);
-  background: rgba(var(--lb-accent-rgb), 0.14);
+  border-color: color-mix(in srgb, var(--lb-text) 34%, transparent);
+  background: var(--lb-press);
 }
 @media (pointer: coarse) {
   .lb-tab,
+  .lb-tab-underline,
   .lb-pick { min-height: 44px; }
 }
 
-.lb-status-icon-ok {
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(16, 185, 129, 0.35);
-  color: #34d399;
-}
-.lb-status-icon-warn {
-  background: rgba(245, 158, 11, 0.16);
-  border: 1px solid rgba(245, 158, 11, 0.38);
-  color: #fbbf24;
-}
-.lb-status-icon-err {
-  background: rgba(244, 63, 94, 0.16);
-  border: 1px solid rgba(244, 63, 94, 0.4);
-  color: #fb7185;
-}
+.lb-status-icon-ok { color: var(--lb-phosphor); }
+.lb-status-icon-warn { color: var(--lb-accent-text); }
+.lb-status-icon-err { color: var(--lb-danger); }
 
-.lb-hero-ok {
-  border-color: rgba(16, 185, 129, 0.28);
-}
-.lb-hero-warn {
-  border-color: rgba(245, 158, 11, 0.38);
-}
-.lb-hero-err {
-  border-color: rgba(244, 63, 94, 0.42);
-}
+.lb-hero-warn { border-color: rgba(230, 168, 62, 0.3); }
+.lb-hero-err { border-color: rgba(229, 113, 107, 0.34); }
 
 :root[data-mode="light"] .lb-badge-ok {
   border-color: rgba(5, 150, 105, 0.32);
@@ -1444,19 +1565,6 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   background-color: rgba(15, 23, 42, 0.06);
   color: var(--lb-text-muted);
 }
-:root[data-mode="light"] .lb-status-icon-ok {
-  background: rgba(16, 185, 129, 0.16);
-  color: #047857;
-}
-:root[data-mode="light"] .lb-status-icon-warn {
-  background: rgba(245, 158, 11, 0.18);
-  color: #b45309;
-}
-:root[data-mode="light"] .lb-status-icon-err {
-  background: rgba(244, 63, 94, 0.14);
-  color: #be123c;
-}
-
 /* Small inline control: a finger gets 44px without moving the text around it. */
 .lb-hit {
   position: relative;
@@ -1513,11 +1621,11 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(var(--lb-accent-rgb), 0.24);
-  border-radius: 999px;
+  background: color-mix(in srgb, var(--lb-text) 13%, transparent);
+  border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(var(--lb-accent-rgb), 0.44);
+  background: color-mix(in srgb, var(--lb-text) 24%, transparent);
 }
 
 /* ── Vigília: agent watch strip (components/AgentWatch.tsx) ───────────────
@@ -1525,9 +1633,13 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
    demand. No glows or gradients; state shows as a 2px rail on the left. */
 .lb-watch-panel {
   position: relative;
-  border-radius: var(--lb-radius-panel, 16px);
+  border-radius: 0.875rem;
   background: var(--lb-surface);
   border: 1px solid var(--lb-border-strong);
+  transition: border-color var(--lb-dur-fast) var(--lb-ease-out);
+}
+.lb-watch-panel:focus-within {
+  border-color: color-mix(in srgb, var(--lb-text) 26%, transparent);
 }
 .lb-watch {
   position: relative;
@@ -1552,7 +1664,7 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   height: 26px;
   padding: 0 9px;
   border-radius: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--lb-text-muted);
   border: 1px solid var(--lb-border);
   transition: color 150ms ease, border-color 150ms ease;
@@ -1678,7 +1790,7 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   color: var(--lb-text);
   background: var(--lb-surface-hi);
   border: 1px solid var(--lb-border-strong);
-  box-shadow: 0 6px 18px rgb(0 0 0 / 0.28);
+  box-shadow: 0 4px 12px -4px rgb(0 0 0 / 0.4);
 }
 .lb-to-newest button:hover {
   border-color: var(--lb-accent);
@@ -1928,7 +2040,8 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
 .lb-tab-underline {
   position: relative;
   display: inline-flex;
-  min-height: 36px;
+  min-height: 40px;
+  flex: none;
   align-items: center;
   gap: 6px;
   padding: 0 2px;
@@ -1946,7 +2059,7 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
 .lb-tab-underline[aria-selected="true"]::after {
   content: "";
   position: absolute;
-  inset: auto 0 0;
+  inset: auto 0 -1px;
   border-block-end: 2px solid var(--lb-accent);
 }
 .lb-tab-underline:focus-visible {
@@ -2000,8 +2113,11 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
 
 @container (min-width: 820px) {
   .lb-swarm-split {
-    grid-template-columns: minmax(430px, 50%) minmax(0, 1fr);
+    grid-template-columns: minmax(430px, 1fr) minmax(340px, 40%);
     grid-template-rows: auto minmax(0, 1fr);
+  }
+  .lb-swarm-split[data-view="graph"] {
+    grid-template-columns: minmax(430px, 1fr) minmax(330px, 34%);
   }
   .lb-swarm-mode-bar {
     grid-column: 1;
@@ -2030,21 +2146,23 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
 
 .lb-swarm-edge {
   fill: none;
-  stroke: var(--lb-border-strong);
-  stroke-width: 1.5;
-  opacity: 0.7;
+  stroke: var(--lb-text-subtle);
+  stroke-width: 1.25;
+  stroke-dasharray: 2 5;
+  stroke-linecap: round;
+  opacity: 0.8;
 }
 .lb-swarm-edge-active {
   fill: none;
-  stroke: var(--lb-accent);
-  stroke-width: 1.85;
+  stroke: var(--lb-text-muted);
+  stroke-width: 1.5;
   stroke-dasharray: 6 6;
-  opacity: 0.85;
 }
 .lb-swarm-interaction-edge {
   fill: none;
-  stroke: rgba(var(--lb-accent-rgb), 0.55);
+  stroke: var(--lb-text-subtle);
   stroke-linecap: round;
+  opacity: 0.65;
 }
 .lb-swarm-interaction-edge-active {
   fill: none;
@@ -2077,4 +2195,373 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   .lb-card-deferred {
     contain: layout style paint;
   }
+}
+
+/* ============================================================================
+   SHELL PIECES: one bar, one menu, one quiet button, one status dot.
+   Views use these instead of inventing their own boxes.
+   ============================================================================ */
+
+.lb-topbar {
+  display: flex;
+  min-height: 48px;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+}
+@media (min-width: 48rem) {
+  .lb-topbar { min-height: 52px; padding: 0 20px; }
+}
+
+.lb-icon-btn {
+  position: relative;
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--lb-text-muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.lb-icon-btn:hover:not(:disabled) { background: var(--lb-hover); color: var(--lb-text); }
+/* Keeps the last column in place on rows with no button there. */
+.lb-member-end { width: 32px; flex: none; }
+.lb-icon-btn[aria-pressed="true"],
+.lb-icon-btn[aria-expanded="true"] { background: var(--lb-press); color: var(--lb-text); }
+.lb-icon-btn:disabled { opacity: 0.45; }
+
+.lb-quiet-btn {
+  display: inline-flex;
+  min-height: 32px;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--lb-text-muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.lb-quiet-btn:hover:not(:disabled) { background: var(--lb-hover); color: var(--lb-text); }
+.lb-quiet-btn[aria-pressed="true"],
+.lb-quiet-btn[aria-expanded="true"] { background: var(--lb-press); color: var(--lb-text); }
+.lb-quiet-btn:disabled { opacity: 0.45; }
+
+.lb-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--lb-text-subtle);
+}
+.lb-dot[data-tone="busy"] { background: var(--lb-phosphor); }
+.lb-dot[data-tone="ok"] { background: var(--lb-phosphor); }
+.lb-dot[data-tone="ask"] { background: var(--lb-accent); }
+.lb-dot[data-tone="bad"] { background: var(--lb-danger); }
+@keyframes lb-dot-live { 0%, 100% { opacity: 1; } 50% { opacity: 0.62; } }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="eco"]) .lb-dot[data-tone="busy"] { animation: lb-dot-live 2s ease-in-out infinite; }
+}
+
+/* Popover menus and floating sheets. */
+.lb-menu {
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--lb-raised);
+  border: 1px solid var(--lb-border-strong);
+  box-shadow: var(--lb-pop-shadow);
+  color: var(--lb-text);
+}
+.lb-menu-item {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--lb-text-muted);
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.lb-menu-item > svg { flex: none; color: var(--lb-text-subtle); }
+.lb-menu-item:hover:not(:disabled),
+.lb-menu-item:focus-visible,
+.lb-menu-item[aria-selected="true"] { background: var(--lb-hover); color: var(--lb-text); outline: none; }
+.lb-menu-item[aria-current="page"],
+.lb-menu-item[aria-checked="true"] { color: var(--lb-text); }
+.lb-menu-item:disabled { opacity: 0.45; }
+.lb-menu-label {
+  padding: 10px 10px 4px;
+  font-size: 12px;
+  color: var(--lb-text-dim);
+}
+.lb-menu-sep { height: 1px; margin: 6px 4px; background: var(--lb-border); }
+
+/* A row in a list: air and a hairline, the hover step says it opens. */
+.lb-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  border-radius: 10px;
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+.lb-row:hover { background: var(--lb-hover); }
+
+.lb-field {
+  display: flex;
+  min-height: 36px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--lb-hover);
+  border: 1px solid transparent;
+  color: var(--lb-text-subtle);
+  transition: border-color 120ms ease;
+}
+.lb-field:focus-within { border-color: var(--lb-border-strong); }
+.lb-field > input {
+  min-width: 0;
+  flex: 1 1 auto;
+  background: transparent;
+  font-size: 13px;
+  color: var(--lb-text);
+}
+.lb-field > input:focus { outline: none; }
+.lb-field > input::placeholder,
+.neu-composer textarea::placeholder,
+.lb-watch-panel textarea::placeholder { color: var(--lb-text-dim); }
+
+@media (pointer: coarse) {
+  .lb-icon-btn { width: 44px; height: 44px; }
+  .lb-quiet-btn,
+  .lb-field,
+  .lb-tab-underline,
+  .lb-menu-item,
+  .neu-btn,
+  .neu-btn-gold,
+  .neu-well > button,
+  label:has(> input[type="checkbox"]) { min-height: 44px; }
+  .lb-tab,
+  .lb-tab-underline,
+  .neu-btn { min-width: 44px; }
+  .lb-tab,
+  .lb-tab-underline { justify-content: center; }
+  .lb-member-end { width: 44px; }
+  .lb-hub-line { min-height: 44px; }
+  /* A name or a small picture that opens something: the drawing stays, the target grows. */
+  .lb-tap { position: relative; }
+  .lb-tap::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+  .neu-btn:is(.p-1, .p-1\.5, .p-2) { display: inline-grid; place-items: center; }
+  .lb-quiet-btn { min-width: 44px; justify-content: center; }
+  .lb-menu-item.lb-quiet-btn { justify-content: flex-start; }
+}
+
+/* Paths, branches and handles: the only monospace outside code. */
+.lb-code {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.92em;
+}
+
+.lb-inline-code {
+  padding: 0.1em 0.35em;
+  border-radius: 5px;
+  background: var(--lb-press);
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+  color: var(--lb-text);
+}
+
+.lb-menu-search {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--lb-border);
+  color: var(--lb-text-subtle);
+}
+.lb-menu-search > input {
+  min-width: 0;
+  flex: 1 1 auto;
+  background: transparent;
+  font-size: 13px;
+  color: var(--lb-text);
+}
+.lb-menu-search > input::placeholder { color: var(--lb-text-dim); }
+
+/* A choice inside a composer or toolbar: reads as text, opens as a native select. */
+.lb-select {
+  min-height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  appearance: none;
+  padding: 0 26px 0 10px;
+  border-radius: 8px;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238a8d97' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.75 3 3 3-3'/%3E%3C/svg%3E") no-repeat right 8px center;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  color: var(--lb-text-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.lb-select:hover { background-color: var(--lb-hover); color: var(--lb-text); }
+.lb-select:focus-visible { outline: 2px solid var(--lb-accent); outline-offset: -1px; }
+.lb-select > option { background: var(--lb-raised); color: var(--lb-text); }
+.lb-select[data-boxed] { background-color: var(--lb-hover); }
+
+/* Chat: one reading column, replies on the canvas, the person's words in a soft bubble. */
+.lb-chat-scroll { padding: 24px 16px 28px; }
+@media (min-width: 640px) {
+  .lb-chat-scroll { padding: 32px 24px 40px; }
+}
+.lb-chat-col {
+  width: 100%;
+  min-width: 0;
+  max-width: 46rem;
+  margin-inline: auto;
+}
+.lb-msg-bubble {
+  max-width: min(86%, 34rem);
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--lb-raised);
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--lb-text);
+}
+.lb-starter {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 8px;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--lb-text-muted);
+  transition: color 120ms ease;
+}
+.lb-starter:hover { color: var(--lb-text); }
+
+/* The one filled button of a composer. */
+.lb-send {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--lb-accent);
+  color: var(--lb-accent-ink);
+  transition: opacity 120ms ease, filter 120ms ease;
+}
+.lb-send:hover:not(:disabled) { filter: brightness(1.06); }
+.lb-send:disabled { background: var(--lb-press); color: var(--lb-text-subtle); }
+
+@media (pointer: coarse) {
+  .lb-watch-chip,
+  .lb-watch-btn,
+  .lb-watch-yes { min-height: 44px; }
+  .lb-select { min-height: 44px; }
+  .lb-send { width: 44px; height: 44px; }
+}
+
+/* Holds a composer at the foot of a column, clear of the phone's home bar. */
+.lb-composer-dock {
+  padding-top: 4px;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 48rem) {
+  .lb-composer-dock { padding-bottom: 20px; }
+}
+
+.lb-diff-add { background: color-mix(in oklab, var(--lb-phosphor) 14%, transparent); color: var(--lb-text); }
+.lb-diff-del { background: color-mix(in oklab, var(--lb-danger) 14%, transparent); color: var(--lb-text); }
+
+/* Slider: a hairline track, the part already played in ink, a small round handle. */
+.lb-range {
+  height: 20px;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.lb-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--lb-text-muted) var(--lb-range-fill, 0%), var(--lb-border-strong) var(--lb-range-fill, 0%));
+}
+.lb-range::-moz-range-track { height: 3px; border-radius: 2px; background: var(--lb-border-strong); }
+.lb-range::-moz-range-progress { height: 3px; border-radius: 2px; background: var(--lb-text-muted); }
+.lb-range::-webkit-slider-thumb {
+  width: 13px;
+  height: 13px;
+  margin-top: -5px;
+  appearance: none;
+  border-radius: 50%;
+  background: var(--lb-text);
+}
+.lb-range::-moz-range-thumb { width: 13px; height: 13px; border: 0; border-radius: 50%; background: var(--lb-text); }
+.lb-range:focus-visible { outline: 2px solid var(--lb-accent); outline-offset: 2px; border-radius: 6px; }
+@media (pointer: coarse) {
+  .lb-range { height: 44px; }
+}
+
+/* ============================================================================
+   TOOL PAGES (activity, health, limits, library…): sections sit on the page.
+   Only what repeats or opens keeps a surface, and a surface never holds another
+   outline.
+   ============================================================================ */
+:root[data-surface="studio"] .lb-flat :is(li, article, button, a):is(.neu-panel, .neu-card) { border-color: transparent; }
+:root[data-surface="studio"] .lb-flat :is(section, div, ul, header, form, aside, details):is(.neu-panel, .neu-card):not(.fixed, .absolute, [role="dialog"], :is(.neu-panel, .neu-card, [role="dialog"]) *) {
+  padding-inline: 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+}
+:root[data-surface="studio"] .lb-flat :is(.neu-panel, .neu-card) :is(.neu-panel, .neu-card) {
+  background: var(--lb-surface);
+}
+:root[data-surface="studio"] .lb-flat .neu-well:not(input, select, textarea) {
+  border-color: transparent;
+  background: var(--lb-surface);
+}
+:root[data-surface="studio"] .lb-flat :is(.neu-well, .neu-card .neu-card, .neu-panel .neu-card) .neu-well:not(input, select, textarea) {
+  background: var(--lb-surface-hi);
+}
+:root[data-surface="studio"] .lb-flat :is(section, div):is(.neu-panel, .neu-card):first-child:not(:is(.neu-panel, .neu-card) *) { padding-top: 4px; }
+.lb-flat h1 { text-wrap: balance; }
+.lb-section-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--lb-text);
+}
+.lb-section-note {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
+  color: var(--lb-text-muted);
 }

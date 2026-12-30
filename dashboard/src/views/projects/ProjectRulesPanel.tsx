@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, BookOpen, Plus } from 'lucide-react';
+import { PlusIcon, WarningIcon } from '../../components/icons/OnebotIcons';
 import type { ProjectInfo } from '../../api/client';
 import { swarmApi, type ProjectRulesInfo } from '../../api/swarm';
 import { useT } from '../../i18n';
@@ -59,20 +59,17 @@ export function ProjectRulesPanel({ project }: ProjectRulesPanelProps) {
     <div className="lb-scroll-y flex-1 px-3 py-4 sm:px-6">
       <div className="mx-auto max-w-4xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 lb-text-accent" />
-            <h2 className="text-sm font-semibold">{t('rulesTitle')}</h2>
-          </div>
+          <h2 className="lb-section-title">{t('rulesTitle')}</h2>
           {info && (
-            <span className="font-mono text-2xs lb-text-muted tabular-nums">
-              {info.filename} · {t('rulesLineCount', { n: info.line_count })}
+            <span className="text-2xs lb-text-muted tabular-nums">
+              {info.filename}, {t('rulesLineCount', { n: info.line_count })}
             </span>
           )}
         </div>
 
         {info?.over_80_lines && (
           <div className="lb-badge-warn flex items-start gap-2 rounded-[var(--lb-radius-btn)] border px-3 py-2 text-xs">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <WarningIcon className="mt-0.5 h-4 w-4 shrink-0" />
             <p>{t('rulesOver80Warning', { n: info.line_count })}</p>
           </div>
         )}
@@ -88,7 +85,7 @@ export function ProjectRulesPanel({ project }: ProjectRulesPanelProps) {
             <label htmlFor="project-rule-input" className="text-xs font-medium lb-text">
               {t('rulesAddLabel')}
             </label>
-            <div className="neu-well inline-flex rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs">
+            <div className="neu-well inline-flex rounded-[var(--lb-radius-btn)] p-0.5 text-2xs">
               {(['AGENTS.md', 'CLAUDE.md'] as const).map((file) => (
                 <button
                   key={file}
@@ -96,7 +93,7 @@ export function ProjectRulesPanel({ project }: ProjectRulesPanelProps) {
                   aria-pressed={targetFile === file}
                   onClick={() => setTargetFile(file)}
                   className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-0.5 transition ${
-                    targetFile === file ? 'neu-active lb-text-accent font-semibold' : 'lb-text-muted'
+                    targetFile === file ? 'neu-active lb-text-dim font-semibold' : 'lb-text-muted'
                   }`}
                 >
                   {file}
@@ -111,7 +108,7 @@ export function ProjectRulesPanel({ project }: ProjectRulesPanelProps) {
             value={ruleText}
             onChange={(e) => setRuleText(e.target.value)}
             placeholder={t('rulesAddPlaceholder')}
-            className="neu-well w-full resize-y rounded-[var(--lb-radius-btn)] p-2.5 font-mono text-xs focus:border-[color:var(--lb-accent)]/45 focus:outline-none"
+            className="neu-well w-full resize-y rounded-[var(--lb-radius-btn)] p-2.5 text-xs"
           />
           <div className="flex items-center justify-end">
             <button
@@ -119,7 +116,7 @@ export function ProjectRulesPanel({ project }: ProjectRulesPanelProps) {
               disabled={!ruleText.trim() || saving}
               className="neu-btn-gold inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3.5 py-1.5 text-xs font-semibold disabled:opacity-45"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <PlusIcon className="h-4 w-4" />
               <span>{saving ? t('rulesSaving') : t('rulesAddButton')}</span>
             </button>
           </div>
@@ -129,7 +126,7 @@ export function ProjectRulesPanel({ project }: ProjectRulesPanelProps) {
           {loading && !info ? (
             <div className="h-40 animate-pulse rounded-[var(--lb-radius-btn)] bg-[var(--lb-surface)]" />
           ) : info && !info.exists ? (
-            <p className="py-8 text-center font-mono text-xs lb-text-dim">
+            <p className="py-8 text-center text-sm lb-text-dim">
               {t('rulesNotCreatedYet', { file: info.filename })}
             </p>
           ) : (

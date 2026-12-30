@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, Square, X } from 'lucide-react';
+import { CloseIcon, LoaderIcon, MicIcon, StopIcon } from './icons/OnebotIcons';
 import { api, ApiError } from '../api/client';
 import { translate, useT } from '../i18n';
 import { micMsg } from '../i18n/messages/mic';
@@ -172,20 +172,20 @@ export function MicButton({ onTranscript, onError, disabled }: MicButtonProps) {
           onClick={() => stop(true)}
           aria-label={t('cancelRecording')}
           title={t('cancelRecording')}
-          className="neu-btn inline-flex h-11 w-9 pointer-coarse:w-11 items-center justify-center"
+          className="lb-icon-btn"
         >
-          <X className="h-4 w-4 lb-text-muted" />
+          <CloseIcon size={18} />
         </button>
         <button
           type="button"
           onClick={() => stop(false)}
           aria-label={t('stopAndTranscribe')}
           title={t('stopAndTranscribe')}
-          className="neu-btn inline-flex h-11 items-center gap-1.5 px-3 text-rose-400"
+          className="lb-quiet-btn lb-text"
         >
-          <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
-          <span className="font-mono text-xs tabular-nums">{mmss}</span>
-          <Square className="h-3.5 w-3.5 fill-current" />
+          <span aria-hidden="true" className="lb-dot animate-pulse" data-tone="bad" />
+          <span className="text-xs tabular-nums">{mmss}</span>
+          <StopIcon size={16} />
         </button>
       </div>
     );
@@ -198,12 +198,12 @@ export function MicButton({ onTranscript, onError, disabled }: MicButtonProps) {
       disabled={disabled || phase !== 'idle'}
       aria-label={phase === 'transcribing' ? t('transcribingLabel') : t('record')}
       title={phase === 'transcribing' ? t('transcribingTitle') : t('speakInstead')}
-      className="neu-btn inline-flex h-11 w-11 shrink-0 items-center justify-center disabled:opacity-50"
+      className="lb-icon-btn"
     >
       {phase !== 'idle' ? (
-        <Loader2 className="h-4 w-4 animate-spin lb-text-accent" />
+        <LoaderIcon size={18} className="animate-spin" />
       ) : (
-        <Mic className="h-4 w-4 lb-text-accent" />
+        <MicIcon size={18} />
       )}
     </button>
   );
