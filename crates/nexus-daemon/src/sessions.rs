@@ -237,6 +237,8 @@ pub struct DiscoveredProject {
     pub repo_path: String,
     pub configured: bool,
     pub is_git_repo: bool,
+    #[serde(default)]
+    pub managed: bool,
     pub test_cmd: Option<String>,
     pub lint_cmd: Option<String>,
     pub last_activity_at: i64,
@@ -341,6 +343,14 @@ impl WorkspaceIndex {
         self.projects_by_id.get(project_id)
     }
 
+    pub fn rebuild_project_map(&mut self) {
+        self.projects_by_id = self
+            .projects
+            .iter()
+            .map(|p| (p.project_id.clone(), p.clone()))
+            .collect();
+    }
+
     pub fn to_project_spec(&self, project_id: &str) -> Option<ProjectSpec> {
         let p = self.projects_by_id.get(project_id)?;
         Some(ProjectSpec {
@@ -388,6 +398,14 @@ impl Drop for RefreshFlagGuard {
 
 fn index_cache() -> &'static Mutex<Option<CachedIndex>> {
     INDEX_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Clears the cached workspace index so newly created or deleted projects appear immediately.
+pub fn invalidate_workspace_index() {
+    INDEX_GENERATION.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut guard) = index_cache().lock() {
+        *guard = None;
+    }
 }
 
 fn index_rebuild_lock() -> &'static AsyncMutex<()> {
@@ -1371,6 +1389,10 @@ impl PathNormalizer {
         self.cache.insert(raw.to_owned(), res.clone());
         res
     }
+}
+
+pub fn slugify_project_id(raw: &str) -> String {
+    slugify_name(raw)
 }
 
 fn slugify_name(raw: &str) -> String {
@@ -2903,6 +2925,7 @@ async fn build_workspace_index(configured: &ProjectsConfig) -> (WorkspaceIndex, 
             repo_path: repo_path.clone(),
             configured: is_cfg,
             is_git_repo,
+            managed: false,
             test_cmd: agg.test_cmd,
             lint_cmd: agg.lint_cmd,
             last_activity_at: agg.last_activity_at,

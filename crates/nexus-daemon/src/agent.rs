@@ -2762,11 +2762,14 @@ pub async fn decide_and_execute_approval_with_options(
 
     // Case 1: Code pipeline `git.merge_main` approval -> execute real git merge & clean worktree!
     if approval.tool_name == "git.merge_main" {
-        let merge_result = if let Ok(Some(sw_node)) = state
+        let swarm_node_opt = state
             .ledger
             .get_swarm_node_by_task_id(&approval.task_id)
             .await
-        {
+            .ok()
+            .flatten();
+        let is_swarm_node = swarm_node_opt.is_some();
+        let merge_result = if let Some(sw_node) = swarm_node_opt {
             match state.ledger.get_swarm(&sw_node.swarm_id).await {
                 Ok(Some(sw)) => match state.resolve_project_spec(&sw.project_id).await {
                     Some(project) => {
@@ -2816,10 +2819,14 @@ pub async fn decide_and_execute_approval_with_options(
                     .ledger
                     .finish_approval_execution(approval_id, false, &err_msg, now_secs())
                     .await;
-                let _ = state
-                    .ledger
-                    .update_task_status(&approval.task_id, TaskStatus::Failed)
-                    .await;
+                // Keep swarm nodes in WAITING_APPROVAL when a merge fails (e.g. dirty main repo
+                // or branch conflict) so the user can clean/stash or rebase and retry Merge cleanly.
+                if !is_swarm_node {
+                    let _ = state
+                        .ledger
+                        .update_task_status(&approval.task_id, TaskStatus::Failed)
+                        .await;
+                }
                 return Ok((
                     true,
                     tr!(

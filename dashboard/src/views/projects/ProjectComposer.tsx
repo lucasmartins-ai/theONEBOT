@@ -48,6 +48,7 @@ interface ProjectComposerProps {
   project: ProjectInfo;
   autonomyMode: SwarmAutonomyMode;
   defaultSource: ExternalSource;
+  defaultMode?: ComposerMode;
   onSendChat: (text: string, source: ExternalSource) => void;
   onSwarmCreated: (snap: SwarmSnapshot) => void;
 }
@@ -56,11 +57,12 @@ export function ProjectComposer({
   project,
   autonomyMode,
   defaultSource,
+  defaultMode = 'chat',
   onSendChat,
   onSwarmCreated,
 }: ProjectComposerProps) {
   const t = useT(swarmMsg);
-  const [mode, setMode] = useState<ComposerMode>('chat');
+  const [mode, setMode] = useState<ComposerMode>(defaultMode);
   const [text, setText] = useState('');
   const [concurrency, setConcurrency] = useState(3);
   const [submitting, setSubmitting] = useState(false);
@@ -68,10 +70,14 @@ export function ProjectComposer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
+    setMode(defaultMode);
+  }, [defaultMode]);
+
+  useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+    el.style.height = el.scrollHeight > 0 ? `${Math.min(el.scrollHeight, 128)}px` : '';
   }, [text, mode]);
 
   const friendlyName = project.name || project.project_id;
@@ -190,11 +196,11 @@ export function ProjectComposer({
             e.preventDefault();
             void submit();
           }}
-          className="neu-composer flex items-end gap-2 rounded-[var(--lb-radius-card)] p-2"
+          className="neu-composer flex flex-col gap-2 rounded-[var(--lb-radius-card)] p-2 sm:flex-row sm:items-end"
         >
           <textarea
             ref={textareaRef}
-            rows={mode === 'swarm' ? 2 : 1}
+            rows={2}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
@@ -204,7 +210,7 @@ export function ProjectComposer({
               }
             }}
             placeholder={placeholder}
-            className="max-h-32 min-h-[40px] flex-1 resize-none overflow-y-hidden bg-transparent px-2 py-1.5 text-sm leading-snug focus:outline-none"
+            className="max-h-32 min-h-[44px] flex-1 resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm leading-snug focus:outline-none"
           />
           <button
             type="submit"

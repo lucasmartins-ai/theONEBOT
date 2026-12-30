@@ -29,8 +29,8 @@ export interface SwarmLayoutResult {
   edges: SwarmLayoutEdge[];
 }
 
-export const COORD_WIDTH = 124;
-export const COORD_HEIGHT = 82;
+export const COORD_WIDTH = 142;
+export const COORD_HEIGHT = 78;
 export const NODE_WIDTH = 222;
 export const NODE_HEIGHT = 112;
 const COL_GAP = 28;

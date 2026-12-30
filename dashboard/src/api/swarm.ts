@@ -139,6 +139,46 @@ export interface CreateSwarmInput {
   source_hint?: string | null;
 }
 
+export interface DomainLeadRule {
+  id: string;
+  title: string;
+  role: string;
+  preferred_source: string;
+  path_hints: string[];
+}
+
+export interface SwarmHierarchyPreset {
+  enabled: boolean;
+  auto_match_repo: boolean;
+  auto_create_workspace: boolean;
+  regent_role: string;
+  default_max_concurrency: number;
+  domain_leads: DomainLeadRule[];
+  suggested: boolean;
+}
+
+export interface DispatchSwarmInput {
+  goal: string;
+  project_id?: string | null;
+  autonomy_mode?: SwarmAutonomyMode;
+  max_concurrency?: number;
+  auto_start?: boolean;
+  source_hint?: string | null;
+  create_workspace_if_missing?: boolean;
+}
+
+export interface DispatchSwarmResponse extends SwarmSnapshot {
+  matched_project: {
+    project_id: string;
+    name: string;
+    repo_path: string;
+    managed?: boolean;
+    is_git_repo?: boolean;
+  };
+  created_workspace: boolean;
+  match_reason: string;
+}
+
 export interface ProjectRulesInfo {
   path: string;
   filename: string;
@@ -171,6 +211,23 @@ export const swarmApi = {
     call<SwarmSnapshot>(`/api/v1/projects/${encodeURIComponent(projectId)}/swarms`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  dispatchSwarm: (body: DispatchSwarmInput) =>
+    call<DispatchSwarmResponse>('/api/v1/swarms/dispatch', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getHierarchyPreset: () =>
+    call<{ preset: SwarmHierarchyPreset; available_roles: string[] }>(
+      '/api/v1/swarms/hierarchy-preset',
+    ),
+
+  saveHierarchyPreset: (preset: SwarmHierarchyPreset) =>
+    call<{ preset: SwarmHierarchyPreset }>('/api/v1/swarms/hierarchy-preset', {
+      method: 'PUT',
+      body: JSON.stringify(preset),
     }),
 
   getSwarm: (swarmId: string) =>

@@ -4,6 +4,7 @@ import {
   ArchiveRestore,
   ArrowLeft,
   MessageSquarePlus,
+  Sparkles,
   Terminal,
 } from 'lucide-react';
 import type {
@@ -29,7 +30,7 @@ import { ProjectSessionsPane, type PendingExternalDispatch } from './ProjectSess
 import { SwarmCommandCenter } from './SwarmCommandCenter';
 import type { InspectorTab } from './WorkerInspector';
 
-export type ShellTab = 'cockpit' | 'swarms' | 'routines' | 'rules';
+export type ShellTab = 'cockpit' | 'swarms' | 'code' | 'routines' | 'rules';
 
 export interface ProjectFocusTarget {
   seq: number;
@@ -135,7 +136,7 @@ export function ProjectShell({
 
   useEffect(() => {
     if (isSimple) {
-      setTab((cur) => (cur === 'routines' || cur === 'rules' ? 'cockpit' : cur));
+      setTab((cur) => (cur === 'routines' || cur === 'rules' || cur === 'code' ? 'cockpit' : cur));
     }
     void swarmStore.loadProjectSwarms(project.project_id).catch(() => {});
   }, [project.project_id, liveEventVersion, isSimple]);
@@ -199,7 +200,15 @@ export function ProjectShell({
   }, []);
 
   const swarmAttentionCount = projectSwarms.filter(
-    (s) => s.status === 'AWAITING_PLAN' || s.node_counts.awaiting_merge > 0 || s.node_counts.blocked > 0 || s.node_counts.failed > 0,
+    (s) =>
+      s.status === 'AWAITING_PLAN' ||
+      s.node_counts.awaiting_merge > 0 ||
+      s.node_counts.blocked > 0 ||
+      s.node_counts.failed > 0,
+  ).length;
+
+  const projectWorktreeCount = tasks.filter(
+    (tk) => tk.project_id === project.project_id && Boolean(tk.worktree_path || tk.branch_name),
   ).length;
 
   const visibleTabs = isSimple
@@ -210,6 +219,7 @@ export function ProjectShell({
     : ([
         ['cockpit', ts('tabCockpit'), 0],
         ['swarms', ts('tabSwarms'), swarmAttentionCount || projectSwarms.length],
+        ['code', ts('tabCode'), projectWorktreeCount],
         ['routines', ts('tabRoutines'), 0],
         ['rules', ts('tabRules'), 0],
       ] as const);
@@ -230,18 +240,20 @@ export function ProjectShell({
   };
 
   const friendlyProjectName = project.name || project.project_id;
-  const friendlyProjectSubtitle = isSimple
-    ? tp('syncedConversations')
-    : shortenRepoPath(project.repo_path);
+  const friendlyProjectSubtitle = project.managed
+    ? tp('managedWorkspaceLabel')
+    : isSimple
+      ? tp('syncedConversations')
+      : shortenRepoPath(project.repo_path);
 
   const showComposer =
     !isSimple && tab === 'swarms' && (projectSwarms.length === 0 || swarmComposerOpen);
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
-      <header className="lb-header-surface w-full shrink-0 border-b px-3 py-2 sm:px-5 sm:py-2.5">
-        <div className="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
+      <header className="lb-header-surface w-full shrink-0 border-b px-3 pt-2 pb-0 sm:px-5 sm:pt-2.5">
+        <div className="flex w-full min-w-0 items-center justify-between gap-2 pb-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <button
               type="button"
               onClick={() => {
@@ -249,67 +261,70 @@ export function ProjectShell({
                 onSelectProject(null);
               }}
               aria-label={tp('backToAll')}
-              className={`neu-btn flex shrink-0 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted ${
-                isSimple ? 'h-10 w-10' : 'h-8 w-8'
-              }`}
+              className="neu-btn inline-flex h-8 shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-2 text-xs lb-text-muted hover:lb-text"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{tp('breadcrumbProjects')}</span>
             </button>
-            <div className={isSimple ? 'min-w-0' : 'hidden min-w-0 sm:block'}>
-              <div className="flex items-center gap-2">
-                <h1 className="truncate text-sm font-bold sm:text-base">{friendlyProjectName}</h1>
-                {!isSimple && project.is_git_repo && (
-                  <span className="hidden font-mono text-2xs lb-text-muted sm:inline">git</span>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {project.managed && (
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 lb-text-accent" aria-hidden="true" />
+                )}
+                <h1 className="truncate text-sm font-bold tracking-tight lb-text sm:text-base">
+                  {friendlyProjectName}
+                </h1>
+                {!isSimple && project.is_git_repo && !project.managed && (
+                  <span className="hidden shrink-0 font-mono text-2xs lb-text-dim sm:inline">git</span>
                 )}
               </div>
-              <p
-                className={`truncate ${
-                  isSimple ? 'text-xs lb-text-muted' : 'font-mono text-2xs lb-text-dim'
-                }`}
-              >
+              <p className="truncate font-mono text-2xs lb-text-dim">
                 {friendlyProjectSubtitle}
               </p>
             </div>
           </div>
 
           {!isSimple && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                className="neu-well inline-flex rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs"
-                title={autonomyMode === 'assisted' ? ts('modeHintAssisted') : ts('modeHintAuto')}
-              >
-                <button
-                  type="button"
-                  aria-pressed={autonomyMode === 'assisted'}
-                  onClick={() => setAutonomy('assisted')}
-                  className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
-                    autonomyMode === 'assisted'
-                      ? 'neu-active lb-text-accent font-semibold'
-                      : 'lb-text-muted'
-                  }`}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {tab === 'swarms' && (
+                <div
+                  className="neu-well hidden rounded-[var(--lb-radius-btn)] p-0.5 font-mono text-2xs sm:inline-flex"
+                  title={autonomyMode === 'assisted' ? ts('modeHintAssisted') : ts('modeHintAuto')}
                 >
-                  {ts('modeAssisted')}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={autonomyMode === 'auto'}
-                  onClick={() => setAutonomy('auto')}
-                  className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2.5 py-1 transition ${
-                    autonomyMode === 'auto'
-                      ? 'neu-active lb-text-accent font-semibold'
-                      : 'lb-text-muted'
-                  }`}
-                >
-                  {ts('modeAuto')}
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    aria-pressed={autonomyMode === 'assisted'}
+                    onClick={() => setAutonomy('assisted')}
+                    className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-0.5 transition ${
+                      autonomyMode === 'assisted'
+                        ? 'neu-active lb-text-accent font-semibold'
+                        : 'lb-text-muted'
+                    }`}
+                  >
+                    {ts('modeAssisted')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={autonomyMode === 'auto'}
+                    onClick={() => setAutonomy('auto')}
+                    className={`rounded-[calc(var(--lb-radius-btn)-2px)] px-2 py-0.5 transition ${
+                      autonomyMode === 'auto'
+                        ? 'neu-active lb-text-accent font-semibold'
+                        : 'lb-text-muted'
+                    }`}
+                  >
+                    {ts('modeAuto')}
+                  </button>
+                </div>
+              )}
 
               <button
                 type="button"
                 onClick={() => onOpenProjectTerminal(project)}
                 title={tp('openTerminalTitle')}
                 aria-label={tp('projectTerminal')}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)]"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted transition hover:bg-[var(--lb-surface-hi)] hover:lb-text"
               >
                 <Terminal className="h-4 w-4" />
               </button>
@@ -343,11 +358,12 @@ export function ProjectShell({
           )}
         </div>
 
+        {/* Single unified tab rail — eliminates nested double tab bars */}
         <div
           role="tablist"
           aria-label={friendlyProjectName}
           onKeyDown={handleTabKeyDown}
-          className="lb-tab-rail mt-2 flex items-center gap-5 overflow-x-auto border-t border-[var(--lb-border)] pt-0.5"
+          className="lb-tab-rail flex items-center gap-3.5 overflow-x-auto border-t border-[var(--lb-border)] pr-4 sm:gap-5 sm:pr-0"
         >
           {visibleTabs.map(([key, label, badge]) => (
             <button
@@ -357,7 +373,7 @@ export function ProjectShell({
               role="tab"
               aria-selected={tab === key}
               onClick={() => setTab(key)}
-              className="lb-tab-underline shrink-0"
+              className="lb-tab-underline shrink-0 whitespace-nowrap"
             >
               <span>{label}</span>
               {badge > 0 && (
@@ -371,7 +387,7 @@ export function ProjectShell({
       <AttentionStrip projectId={project.project_id} onFocusItem={handleFocusAttention} />
 
       {archiveSuggestion && onToggleProjectArchive && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[color:var(--lb-accent)]/25 bg-[color:var(--lb-accent)]/8 px-3 py-2 text-xs sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[color:var(--lb-accent)]/25 bg-[color:var(--lb-accent)]/8 px-3 py-1.5 text-xs sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
             <Archive className="h-3.5 w-3.5 shrink-0 lb-text-accent" />
             <span className="truncate font-medium lb-text">{tp('archivePromptShell')}</span>
@@ -408,15 +424,16 @@ export function ProjectShell({
           project={project}
           autonomyMode={autonomyMode}
           defaultSource={draftSource}
+          defaultMode="swarm"
           onSendChat={handleSendChat}
           onSwarmCreated={handleSwarmCreated}
         />
       </div>
 
-      {tab === 'cockpit' && (
+      {(tab === 'cockpit' || tab === 'code') && (
         <div
           role="tabpanel"
-          aria-labelledby={`${baseId}-tab-cockpit`}
+          aria-labelledby={`${baseId}-tab-${tab}`}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           <ProjectSessionsPane
@@ -429,6 +446,7 @@ export function ProjectShell({
             liveEventVersion={liveEventVersion}
             uiMode={uiMode}
             listResetTick={listResetTick}
+            surfaceMode={tab === 'code' ? 'code' : 'conversations'}
             pendingDispatch={isSimple ? null : pendingDispatch}
             prefillDraft={prefillDraft}
             followUps={followUps}

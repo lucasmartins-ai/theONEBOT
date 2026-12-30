@@ -2383,6 +2383,30 @@ impl Ledger {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Marks any previously approved execution record for `(task_id, tool_name)`
+    /// as `DONE` after a successful manual/retry execution (e.g., Swarm merge retry).
+    pub async fn mark_task_tool_approval_done(
+        &self,
+        task_id: &str,
+        tool_name: &str,
+        result_text: &str,
+        ts: i64,
+    ) -> Result<u64> {
+        let done = sqlx::query(
+            "UPDATE approvals
+             SET execution_status = 'DONE', execution_result = ?, executed_at = ?
+             WHERE task_id = ? AND tool_name = ? AND decision = 'APPROVED'
+               AND execution_status IN ('NONE', 'FAILED', 'RUNNING')",
+        )
+        .bind(result_text)
+        .bind(ts)
+        .bind(task_id)
+        .bind(tool_name)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected())
+    }
+
     // --- cron_jobs (script + agent durable schedules)
 
     pub async fn upsert_cron_job(&self, job: &UpsertCronJob<'_>) -> Result<()> {

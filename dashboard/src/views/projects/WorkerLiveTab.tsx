@@ -147,7 +147,11 @@ export function WorkerLiveTab({
             steps={[...live.steps]}
             avatar={
               <Fellow
-                archetype={(node.fellow as Archetype) || 'sage'}
+                archetype={
+                  (['pip', 'sage', 'grak', 'wren', 'rook', 'nib'].includes(node.fellow)
+                    ? node.fellow
+                    : 'sage') as Archetype
+                }
                 mood="working"
                 size={28}
                 className="mt-0.5 shrink-0"

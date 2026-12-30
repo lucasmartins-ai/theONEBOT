@@ -33,7 +33,7 @@ import {
   useSwarmNodeLive,
 } from '../live/swarmStore';
 import type { Archetype, Mood } from '../mascot/crew';
-import { approvalLine, friendlyCronName } from '../utils/humanize';
+import { approvalLine, friendlyCronName, friendlyToolLabel } from '../utils/humanize';
 import { formatElapsed, verbFor } from './AgentWatch';
 import { Fellow } from './Fellow';
 import { RingEmblem } from './RingEmblem';
@@ -418,10 +418,30 @@ export function OperationsIsle({
     return { activeDirectTasks: running, queuedDirectTasks: queued, liveOnlyIds: liveIds };
   }, [tasks, swarmTaskIds, writingTaskIds, threads, places, turnSteps, t]);
 
+  const swarmMergeTaskIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of swarmAttention) {
+      if (item.kind === 'awaiting_merge' && item.task_id) {
+        ids.add(item.task_id);
+      }
+    }
+    return ids;
+  }, [swarmAttention]);
+
+  // Deduplicate raw `git.merge_main` approvals already surfaced by a Swarm merge attention item
+  // so the user opens the Diff & conflict inspector instead of seeing duplicate cards.
+  const visibleApprovals = useMemo(
+    () =>
+      approvals.filter(
+        (apr) => !(apr.tool_name === 'git.merge_main' && swarmMergeTaskIds.has(apr.task_id)),
+      ),
+    [approvals, swarmMergeTaskIds],
+  );
+
   const activeCount = activeSwarmWorkers.length + activeDirectTasks.length + liveOnlyIds.length;
   const queuedCount = queuedSwarmWorkers.length + queuedDirectTasks.length;
   const totalInFlight = activeCount + queuedCount;
-  const needsCount = approvals.length + swarmAttention.length;
+  const needsCount = visibleApprovals.length + swarmAttention.length;
 
   // Modal accessibility on < 1280px drawer mode: focus entrance, Escape & trigger restoration.
   useEffect(() => {
@@ -664,7 +684,7 @@ export function OperationsIsle({
               </p>
             )}
 
-            {approvals.map((apr) => {
+            {visibleApprovals.map((apr) => {
               const busy = busyApprovalId === apr.approval_id;
               const pl = places[apr.task_id];
               const tk = tasks.find((x) => x.task_id === apr.task_id);
@@ -686,7 +706,7 @@ export function OperationsIsle({
                 <>
                   <div className="flex items-center gap-1.5 font-mono text-2xs text-amber-300">
                     <AlertTriangle className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{apr.tool_name}</span>
+                    <span className="truncate">{friendlyToolLabel(apr.tool_name)}</span>
                   </div>
                   <p className="mt-1 line-clamp-2 text-xs lb-text">
                     {approvalLine(apr.action_summary)}

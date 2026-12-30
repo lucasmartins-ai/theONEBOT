@@ -658,6 +658,14 @@ export const swarmStore = {
     return applySnapshot(snap);
   },
 
+  async dispatchSwarm(
+    input: Parameters<typeof swarmApi.dispatchSwarm>[0],
+  ) {
+    const res = await swarmApi.dispatchSwarm(input);
+    applySnapshot(res);
+    return res;
+  },
+
   async approvePlan(swarmId: string, nodes?: PlannedNodeInput[]): Promise<SwarmSnapshot> {
     const prevMeta = state.swarmMeta[swarmId];
     const prevError = state.errorsBySwarm[swarmId];

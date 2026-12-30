@@ -62,6 +62,7 @@ import {
 } from './api/client';
 import { ApprovalsTray } from './components/ApprovalsTray';
 import { CommandPalette } from './components/CommandPalette';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { MascotHub, MascotHubProvider } from './components/MascotHub';
 import { OperationsIsle } from './components/OperationsIsle';
 import { approvalLine, friendlyToolLabel } from './utils/humanize';
@@ -84,22 +85,44 @@ import {
   saveUiMode,
   type UiMode,
 } from './utils/uiMode';
-import { ApprovalsSimpleView } from './views/ApprovalsSimpleView';
-import { FeedView } from './views/FeedView';
-import { BotsView } from './views/BotsView';
-import { GoalsView } from './views/GoalsView';
-import { HealthHubView } from './views/HealthHubView';
-import { IdeasView } from './views/IdeasView';
-import { LibraryView } from './views/LibraryView';
-import { ProjectsView } from './views/ProjectsView';
-import { QuotasCronsView } from './views/QuotasCronsView';
-import { SwarmsHubView } from './views/SwarmsHubView';
 import { ThreadsView } from './views/ThreadsView';
-import { XRayView } from './views/XRayView';
 import type { ProjectFocusTarget } from './views/projects/ProjectShell';
 import type { InspectorTab } from './views/projects/WorkerInspector';
 
-// Heavy or secondary views are code-split so xterm.js and Theme Studio allocate 0 RAM until opened.
+// Secondary & heavy views are code-split so initial mobile load stays fast and light.
+const ApprovalsSimpleView = lazy(() =>
+  import('./views/ApprovalsSimpleView').then((m) => ({ default: m.ApprovalsSimpleView })),
+);
+const FeedView = lazy(() =>
+  import('./views/FeedView').then((m) => ({ default: m.FeedView })),
+);
+const BotsView = lazy(() =>
+  import('./views/BotsView').then((m) => ({ default: m.BotsView })),
+);
+const GoalsView = lazy(() =>
+  import('./views/GoalsView').then((m) => ({ default: m.GoalsView })),
+);
+const HealthHubView = lazy(() =>
+  import('./views/HealthHubView').then((m) => ({ default: m.HealthHubView })),
+);
+const IdeasView = lazy(() =>
+  import('./views/IdeasView').then((m) => ({ default: m.IdeasView })),
+);
+const LibraryView = lazy(() =>
+  import('./views/LibraryView').then((m) => ({ default: m.LibraryView })),
+);
+const ProjectsView = lazy(() =>
+  import('./views/ProjectsView').then((m) => ({ default: m.ProjectsView })),
+);
+const QuotasCronsView = lazy(() =>
+  import('./views/QuotasCronsView').then((m) => ({ default: m.QuotasCronsView })),
+);
+const SwarmsHubView = lazy(() =>
+  import('./views/SwarmsHubView').then((m) => ({ default: m.SwarmsHubView })),
+);
+const XRayView = lazy(() =>
+  import('./views/XRayView').then((m) => ({ default: m.XRayView })),
+);
 const TerminalView = lazy(() =>
   import('./views/TerminalView').then((m) => ({ default: m.TerminalView })),
 );
@@ -1387,7 +1410,7 @@ function AppShell({
         ? tc('navMain')
         : activeThreadObj?.title || t('newChat')
       : view === 'projects'
-        ? activeProjectId || t('viewProjects')
+        ? (projects.find((p) => p.project_id === activeProjectId)?.name || activeProjectId || t('viewProjects'))
         : viewTitle(view);
 
   // Keep document title synchronized with the active view for accessibility & browser tabs.
@@ -1747,9 +1770,7 @@ function AppShell({
                   <span className="sm:hidden">
                     {view === 'swarms'
                       ? t('dockSwarms')
-                      : view === 'projects' && activeProjectId
-                        ? activeProjectId
-                        : headerTitle}
+                      : headerTitle}
                   </span>
                   <span className="hidden sm:inline">{headerTitle}</span>
                 </h1>
@@ -1936,6 +1957,14 @@ function AppShell({
 
         {/* Active View Canvas */}
         <main className="min-h-0 min-w-0 w-full flex-1 overflow-hidden">
+          <ErrorBoundary
+            resetKey={`${view}:${activeProjectId ?? ''}:${hubSwarmId ?? ''}`}
+            onReset={() => {
+              setHubSwarmId(null);
+              setActiveProjectId(null);
+            }}
+          >
+            <Suspense fallback={lazyFallback}>
           {view === 'chat' && (
             <ThreadsView
               activeId={activeThreadId}
@@ -2055,6 +2084,7 @@ function AppShell({
               onSelectNode={setHubNodeKey}
               onChangeInspectorTab={setHubInspectorTab}
               onOpenProject={(pid) => handleSelectProject(pid)}
+              onProjectsChanged={() => void refreshDomains(['projects'])}
             />
           )}
 
@@ -2073,6 +2103,12 @@ function AppShell({
               focusTarget={projectFocusTarget}
               projectRadar={projectRadar}
               onSelectProject={handleSelectProject}
+              onProjectCreated={(proj) => {
+                setProjects((prev) =>
+                  prev.some((p) => p.project_id === proj.project_id) ? prev : [proj, ...prev],
+                );
+                void refreshDomains(['projects']);
+              }}
               onOpenSwarm={handleOpenSwarmInProject}
               onToggleProjectArchive={handleToggleProjectArchive}
               onDismissArchiveSuggestion={handleDismissArchiveSuggestion}
@@ -2150,6 +2186,8 @@ function AppShell({
               <RemoteAccessView />
             </Suspense>
           )}
+            </Suspense>
+          </ErrorBoundary>
         </main>
 
         {/* Minimized conversation: one tap back to where the user was talking. */}

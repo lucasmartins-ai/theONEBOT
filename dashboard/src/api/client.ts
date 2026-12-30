@@ -441,6 +441,7 @@ export interface ProjectInfo {
   repo_path: string;
   configured?: boolean;
   is_git_repo?: boolean;
+  managed?: boolean;
   test_cmd?: string | null;
   lint_cmd?: string | null;
   last_activity_at?: number;
@@ -1216,6 +1217,21 @@ export const api = {
       roles: RoleRoute[];
     }>('/api/v1/routing'),
   projects: () => request<{ projects: ProjectInfo[]; active_worktrees: string[] }>('/api/v1/projects'),
+  createProject: (body: {
+    name: string;
+    repo_path?: string;
+    init_git?: boolean;
+    test_cmd?: string;
+    lint_cmd?: string;
+  }) =>
+    request<{ project: ProjectInfo }>('/api/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteCustomProject: (projectId: string) =>
+    request<{ deleted: string }>(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    }),
   projectRadar: (params?: { q?: string; projectId?: string; limit?: number; fresh?: boolean }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);

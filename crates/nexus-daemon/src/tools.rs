@@ -173,6 +173,8 @@ pub fn tool_catalog_prompt(mcp_servers: &[String]) -> String {
          - `fs.list` `{{\"path\"?,\"limit\"?}}` — lists files and folders inside $HOME (Tier 0)\n\
          - `code.run_task` `{{\"project_id\",\"objective\",\"require_merge_approval\"?,\"wait\"?}}` — starts a coding agent in an isolated git worktree + 0-token tests + cross-review (Tier 1)\n\
          - `code.task_diff` `{{\"task_id\"}}` — reads a worktree's diff (Tier 0)\n\
+         - `swarm.launch` `{{\"goal\",\"project_id\"?,\"autonomy_mode\"?,\"max_concurrency\"?,\"auto_start\"?,\"source_hint\"?}}` — Regent dispatch: automatically finds the best matching git repository (or creates a managed folderless workspace), recruits domain leaders & 1 focused agent per task using configured routing criteria; plans in `assisted` mode by default (Tier 1; `auto_start:true` is Tier 2)\n\
+         - `swarm.status` `{{\"swarm_id\"?}}` — inspects recent swarms or a specific swarm's workers and blockers (Tier 0)\n\
          - `shell.exec` `{{\"command\",\"cwd\"?,\"timeout_secs\"?}}` — restricted shell (on macOS Tier 1, autonomous, for reads/queries such as ls/rg/cat/sed/sqlite3 -safe -readonly/git status in a known project, in a sandbox without writing, network or secret files; Tier 2 for writes, scripts, gh, ps and external sends, and for every command on Windows and Linux; catastrophic commands are blocked)\n\
          - `pc.sysinfo` `{{}}` | `pc.screenshot` `{{\"display\"?}}` — diagnostics and a silent screenshot (Tier 0)\n\
          - `pc.os_action` `{{\"action\":\"frontmost_app\"|\"open_app\"|\"notify\"|\"keystroke\"|\"click\",...}}` — native macOS control (Tier 0/2)\n\
@@ -401,7 +403,7 @@ pub(crate) async fn git_outside_known_repos(
     if git_dirs.is_empty() {
         return false;
     }
-    let index = crate::sessions::get_workspace_index(&state.projects).await;
+    let index = state.workspace_index().await;
     let known: Vec<PathBuf> = state
         .projects
         .projects
@@ -646,7 +648,7 @@ pub async fn execute_tool(
             }
         }
         "projects.list" => {
-            let index = crate::sessions::get_workspace_index(&state.projects).await;
+            let index = state.workspace_index().await;
             let lines: Vec<String> = index
                 .projects
                 .iter()
@@ -700,7 +702,7 @@ pub async fn execute_tool(
             ) {
                 return out;
             }
-            let index = crate::sessions::get_workspace_index(&state.projects).await;
+            let index = state.workspace_index().await;
             let lines: Vec<String> = index
                 .sessions
                 .iter()
@@ -766,7 +768,7 @@ pub async fn execute_tool(
                 .and_then(Value::as_u64)
                 .unwrap_or(16)
                 .clamp(1, 60) as usize;
-            let index = crate::sessions::get_workspace_index(&state.projects).await;
+            let index = state.workspace_index().await;
             let resolved_sid = if let Some(pid) = args
                 .get("project_id")
                 .and_then(Value::as_str)
@@ -949,7 +951,7 @@ pub async fn execute_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let resolved_sid = if let Some(hint) = raw_sid {
-                let index = crate::sessions::get_workspace_index(&state.projects).await;
+                let index = state.workspace_index().await;
                 match crate::state::resolve_session_id_hint(&index, project_id, source, hint) {
                     Ok(id) => Some(id),
                     Err(e) => {
@@ -1313,6 +1315,145 @@ pub async fn execute_tool(
                 }
                 Err(e) => ToolExecOutcome::Completed {
                     output: format!("error listing directory: {e}"),
+                    artifacts: Vec::new(),
+                },
+            }
+        }
+        "swarm.status" => {
+            let swarm_id = arg_str("swarm_id");
+            if swarm_id.is_empty() {
+                match state.ledger.list_recent_swarms(10).await {
+                    Ok(list) => {
+                        let lines: Vec<String> = list
+                            .into_iter()
+                            .map(|s| {
+                                format!(
+                                    "- `{}` [{}] `{}` — {}",
+                                    s.swarm_id, s.status, s.project_id, s.title
+                                )
+                            })
+                            .collect();
+                        let text = if lines.is_empty() {
+                            "No swarms found.".to_owned()
+                        } else {
+                            lines.join("\n")
+                        };
+                        finalize_output(state, &text, Vec::new())
+                    }
+                    Err(e) => ToolExecOutcome::Completed {
+                        output: format!("error: {e}"),
+                        artifacts: Vec::new(),
+                    },
+                }
+            } else {
+                match state.swarm_runner.get_snapshot(swarm_id).await {
+                    Ok(Some(snap)) => {
+                        let mut lines = vec![format!(
+                            "swarm `{}` [{}] project=`{}` — {}",
+                            snap.swarm.swarm_id,
+                            snap.swarm.status,
+                            snap.swarm.project_id,
+                            snap.swarm.title
+                        )];
+                        for n in &snap.nodes {
+                            lines.push(format!(
+                                "- `{}` [{}] ({}/{}) — {}",
+                                n.node_key, n.stage, n.role, n.preferred_source, n.title
+                            ));
+                        }
+                        finalize_output(state, &lines.join("\n"), Vec::new())
+                    }
+                    Ok(None) => ToolExecOutcome::Completed {
+                        output: format!("error: swarm `{swarm_id}` not found"),
+                        artifacts: Vec::new(),
+                    },
+                    Err(e) => ToolExecOutcome::Completed {
+                        output: format!("error: {e}"),
+                        artifacts: Vec::new(),
+                    },
+                }
+            }
+        }
+        "swarm.launch" => {
+            let goal = arg_str("goal");
+            if goal.is_empty() {
+                return ToolExecOutcome::Completed {
+                    output: "error: `goal` is required".into(),
+                    artifacts: Vec::new(),
+                };
+            }
+            let auto_start = args
+                .get("auto_start")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let policy_tool = if auto_start {
+                "code.run_task"
+            } else {
+                "fs.read"
+            };
+            if let Err(out) = eval_policy(
+                state,
+                ctx,
+                &grants,
+                policy_tool,
+                &format!("swarm.launch: {}", prune_output(goal, 120)),
+                force_approved,
+            ) {
+                return out;
+            }
+            let project_id = args
+                .get("project_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let autonomy_mode = match args
+                .get("autonomy_mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+            {
+                Some("auto") => Some(nexus_protocol::SwarmAutonomyMode::Auto),
+                Some("assisted") => Some(nexus_protocol::SwarmAutonomyMode::Assisted),
+                _ => None,
+            };
+            let max_concurrency = args.get("max_concurrency").and_then(Value::as_i64);
+            let source_hint = args
+                .get("source_hint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let req = crate::swarm_api::DispatchSwarmReq {
+                goal: goal.to_owned(),
+                project_id,
+                autonomy_mode,
+                max_concurrency,
+                auto_start,
+                source_hint,
+                create_workspace_if_missing: true,
+            };
+            match crate::swarm_api::dispatch_swarm_internal(state, req).await {
+                Ok(dispatched) => {
+                    let sw = &dispatched.snapshot.swarm;
+                    let workers: Vec<String> = dispatched
+                        .snapshot
+                        .nodes
+                        .iter()
+                        .map(|n| format!("`{}` ({}/{})", n.node_key, n.role, n.preferred_source))
+                        .collect();
+                    let text = format!(
+                        "Swarm `{}` [{}] in `{}` ({}): {} worker(s) [{}].",
+                        sw.swarm_id,
+                        sw.status,
+                        dispatched.project.project_id,
+                        dispatched.match_reason,
+                        dispatched.snapshot.nodes.len(),
+                        workers.join(", ")
+                    );
+                    finalize_output(state, &text, Vec::new())
+                }
+                Err((_, msg)) => ToolExecOutcome::Completed {
+                    output: format!("error: {msg}"),
                     artifacts: Vec::new(),
                 },
             }

@@ -4,7 +4,7 @@ import { defineMessages } from '..';
 export const appMsg = defineMessages({
   en: {
     viewChat: 'Chat',
-    viewSwarms: 'Swarms · Mission Control',
+    viewSwarms: 'Swarms Hub',
     viewHealth: 'Health & Routines',
     viewApprovals: 'Approvals',
     viewProjects: 'Projects',
@@ -62,7 +62,7 @@ export const appMsg = defineMessages({
   },
   pt: {
     viewChat: 'Conversa',
-    viewSwarms: 'Swarms · Mission Control',
+    viewSwarms: 'Central de Swarms',
     viewHealth: 'Saúde & Rotinas',
     viewApprovals: 'Aprovações',
     viewProjects: 'Projetos',

@@ -1,4 +1,4 @@
-import { useEffect, useId, type RefObject } from 'react';
+import { Suspense, lazy, useEffect, useId, type RefObject } from 'react';
 import { RotateCcw, Square } from 'lucide-react';
 import type { SwarmNodeStage } from '../../api/swarm';
 import { Fellow } from '../../components/Fellow';
@@ -8,7 +8,15 @@ import { swarmStore, useSwarmNode } from '../../live/swarmStore';
 import type { Archetype, Mood } from '../../mascot/crew';
 import { WorkerDiffTab } from './WorkerDiffTab';
 import { WorkerLiveTab } from './WorkerLiveTab';
-import { WorkerPtyTab } from './WorkerPtyTab';
+
+const WorkerPtyTab = lazy(() =>
+  import('./WorkerPtyTab').then((m) => ({ default: m.WorkerPtyTab })),
+);
+
+const VALID_ARCHETYPES = new Set<Archetype>(['pip', 'sage', 'grak', 'wren', 'rook', 'nib']);
+function safeArchetype(raw?: string | null): Archetype {
+  return raw && VALID_ARCHETYPES.has(raw as Archetype) ? (raw as Archetype) : 'sage';
+}
 
 export type InspectorTab = 'live' | 'diff' | 'pty';
 
@@ -123,9 +131,9 @@ export function WorkerInspector({
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Fellow
-              archetype={(node.fellow as Archetype) || 'sage'}
+              archetype={safeArchetype(node.fellow)}
               mood={moodForStage(node.stage)}
-              size={34}
+              size={32}
               className="shrink-0"
             />
             <div className="min-w-0">
@@ -215,9 +223,11 @@ export function WorkerInspector({
         className={activeTab === 'diff' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
       >
         <WorkerDiffTab
+          key={node.task_id}
           swarmId={swarmId}
           projectId={projectId}
           node={node}
+          onOpenLive={() => onChangeTab('live')}
           onRequestChange={(prefill) => {
             onChangeSteerDraft(prefill);
             onChangeTab('live');
@@ -226,18 +236,26 @@ export function WorkerInspector({
         />
       </div>
 
-      {/* Keep PTY mounted in hidden container across tab switches for 0ms zero-reconnect transitions */}
+      {/* Lazy-load xterm.js on first PTY open; keep mounted across tab switches while active worker stays selected */}
       <div
         role="tabpanel"
         aria-labelledby={`${baseId}-tab-pty`}
         className={activeTab === 'pty' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
       >
-        <WorkerPtyTab
-          key={node.task_id}
-          taskId={node.task_id}
-          stage={node.stage}
-          visible={activeTab === 'pty'}
-        />
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-6 font-mono text-xs lb-text-dim">
+              {t('ptyLoading')}
+            </div>
+          }
+        >
+          <WorkerPtyTab
+            key={node.task_id}
+            taskId={node.task_id}
+            stage={node.stage}
+            visible={activeTab === 'pty'}
+          />
+        </Suspense>
       </div>
     </section>
   );

@@ -2,17 +2,362 @@
 //! branch merges, and worktree cleanup (`/api/v1/projects/{id}/swarms`, `/api/v1/swarms/*`).
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use tokio::sync::Mutex as AsyncMutex;
+
+fn auto_dispatch_lock() -> &'static AsyncMutex<()> {
+    static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| AsyncMutex::new(()))
+}
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use nexus_harness::WorktreeError;
 use nexus_orchestrator::{CreateSwarmRequest, OrchestratorError, PlannedNode, SwarmSnapshot};
-use nexus_protocol::{ApprovalDecision, SwarmMessageKind, SwarmNodeStage, SwarmStatus};
+use nexus_protocol::{
+    ApprovalDecision, SwarmAutonomyMode, SwarmMessageKind, SwarmNodeStage, SwarmStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::state::DaemonState;
+use crate::projects_api::{
+    CreateProjectReq, create_project_internal, match_project_for_goal, workspace_name_from_goal,
+};
+use crate::sessions::DiscoveredProject;
+use crate::state::{DaemonState, now_secs};
+
+const HIERARCHY_PRESET_PREF_KEY: &str = "swarm_hierarchy_preset_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DomainLeadRule {
+    pub id: String,
+    pub title: String,
+    pub role: String,
+    #[serde(default = "default_auto_source")]
+    pub preferred_source: String,
+    #[serde(default)]
+    pub path_hints: Vec<String>,
+}
+
+fn default_auto_source() -> String {
+    "auto".to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SwarmHierarchyPreset {
+    pub enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub auto_match_repo: bool,
+    #[serde(default = "default_true_bool")]
+    pub auto_create_workspace: bool,
+    #[serde(default = "default_regent_role")]
+    pub regent_role: String,
+    #[serde(default = "default_concurrency")]
+    pub default_max_concurrency: i64,
+    #[serde(default)]
+    pub domain_leads: Vec<DomainLeadRule>,
+    /// True when the preset is offered as an opt-in suggestion (e.g. commercial edition
+    /// before the user enables or customizes it).
+    #[serde(default)]
+    pub suggested: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+fn default_regent_role() -> String {
+    "architect".to_owned()
+}
+
+fn default_concurrency() -> i64 {
+    3
+}
+
+fn default_domain_leads() -> Vec<DomainLeadRule> {
+    vec![
+        DomainLeadRule {
+            id: "backend-lead".to_owned(),
+            title: "Backend & API".to_owned(),
+            role: "coder".to_owned(),
+            preferred_source: "auto".to_owned(),
+            path_hints: vec!["crates/".to_owned(), "server/".to_owned(), "api/".to_owned()],
+        },
+        DomainLeadRule {
+            id: "frontend-lead".to_owned(),
+            title: "UI & Experience".to_owned(),
+            role: "coder".to_owned(),
+            preferred_source: "auto".to_owned(),
+            path_hints: vec!["dashboard/".to_owned(), "src/".to_owned(), "web/".to_owned()],
+        },
+        DomainLeadRule {
+            id: "qa-lead".to_owned(),
+            title: "QA & Verification".to_owned(),
+            role: "reviewer".to_owned(),
+            preferred_source: "auto".to_owned(),
+            path_hints: vec!["tests/".to_owned(), "e2e/".to_owned()],
+        },
+    ]
+}
+
+fn is_commercial_edition() -> bool {
+    // Public/commercial theONEBOT offers the Regent -> Leaders preset as a 1-click suggestion by default.
+    !matches!(
+        std::env::var("NEXUS_EDITION").as_deref(),
+        Ok("personal") | Ok("local")
+    )
+}
+
+pub fn default_hierarchy_preset() -> SwarmHierarchyPreset {
+    let commercial = is_commercial_edition();
+    SwarmHierarchyPreset {
+        enabled: !commercial,
+        auto_match_repo: true,
+        auto_create_workspace: true,
+        regent_role: default_regent_role(),
+        default_max_concurrency: 3,
+        domain_leads: default_domain_leads(),
+        suggested: commercial,
+    }
+}
+
+pub async fn load_hierarchy_preset(st: &DaemonState) -> SwarmHierarchyPreset {
+    let Ok(Some((raw, _))) = st.ledger.get_ui_preferences(HIERARCHY_PRESET_PREF_KEY).await else {
+        return default_hierarchy_preset();
+    };
+    serde_json::from_str::<SwarmHierarchyPreset>(&raw).unwrap_or_else(|_| default_hierarchy_preset())
+}
+
+pub fn build_hierarchy_prompt(preset: &SwarmHierarchyPreset) -> Option<String> {
+    if !preset.enabled {
+        return None;
+    }
+    let leads: Vec<String> = preset
+        .domain_leads
+        .iter()
+        .take(6)
+        .map(|l| {
+            let paths = if l.path_hints.is_empty() {
+                "*".to_owned()
+            } else {
+                l.path_hints.join(", ")
+            };
+            format!(
+                "- Lead `{}` ({}): recruit focused task worker(s) with role=`{}` preferred_source=`{}` for paths [{}].",
+                l.id, l.title, l.role, l.preferred_source, paths
+            )
+        })
+        .collect();
+    Some(format!(
+        "Act as Regent (role `{}`). Group the goal under domain leads and recruit 1 focused worker agent per concrete task (2 to 5 workers total, max {} concurrent). Respect configured routing criteria and keep parallel owned_paths disjoint:\n{}",
+        preset.regent_role,
+        preset.default_max_concurrency.clamp(1, 4),
+        leads.join("\n")
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DispatchSwarmReq {
+    pub goal: String,
+    /// Project ID, or `"auto"` / omitted to match the best repository from the goal.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub autonomy_mode: Option<SwarmAutonomyMode>,
+    #[serde(default)]
+    pub max_concurrency: Option<i64>,
+    #[serde(default)]
+    pub auto_start: bool,
+    #[serde(default)]
+    pub source_hint: Option<String>,
+    #[serde(default = "default_true_bool")]
+    pub create_workspace_if_missing: bool,
+}
+
+pub struct DispatchedSwarm {
+    pub project: DiscoveredProject,
+    pub created_workspace: bool,
+    pub match_reason: String,
+    pub snapshot: SwarmSnapshot,
+}
+
+pub async fn dispatch_swarm_internal(
+    st: &DaemonState,
+    req: DispatchSwarmReq,
+) -> Result<DispatchedSwarm, (StatusCode, String)> {
+    let goal = req.goal.trim();
+    if goal.is_empty() || goal.chars().count() > 8_000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "goal must be 1..=8000 characters".to_owned(),
+        ));
+    }
+
+    let preset = load_hierarchy_preset(st).await;
+    let requested_pid = req
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+
+    let (project_info, created_workspace, match_reason) = if let Some(pid) = requested_pid {
+        let index = st.workspace_index().await;
+        if let Some(found) = index.find_project(pid) {
+            (found.clone(), false, format!("selected project `{pid}`"))
+        } else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                format!("project `{pid}` not found"),
+            ));
+        }
+    } else {
+        // Serialize auto-match + auto-create so concurrent identical goals reuse one workspace.
+        let _dispatch_guard = auto_dispatch_lock().lock().await;
+        let index = st.workspace_index().await;
+        let matched = if preset.auto_match_repo {
+            match_project_for_goal(&index, goal)
+        } else {
+            None
+        };
+        if let Some((proj, reason)) = matched {
+            (proj, false, reason)
+        } else if req.create_workspace_if_missing && preset.auto_create_workspace {
+            let name = workspace_name_from_goal(goal);
+            let created = create_project_internal(
+                st,
+                CreateProjectReq {
+                    name,
+                    repo_path: None,
+                    init_git: true,
+                    test_cmd: None,
+                    lint_cmd: None,
+                },
+            )
+            .await?;
+            (
+                created,
+                true,
+                "created managed folderless workspace".to_owned(),
+            )
+        } else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "no matching git repository found; specify a project or allow automatic workspace creation".to_owned(),
+            ));
+        }
+    };
+
+    let spec = resolve_confined_project(st, &project_info.project_id).await?;
+    let autonomy_mode = req.autonomy_mode.unwrap_or(SwarmAutonomyMode::Assisted);
+    let max_concurrency = req
+        .max_concurrency
+        .unwrap_or(preset.default_max_concurrency)
+        .clamp(1, 4);
+    let hierarchy_prompt = build_hierarchy_prompt(&preset);
+    let regent_role = if preset.enabled {
+        Some(preset.regent_role.clone())
+    } else {
+        None
+    };
+
+    let snapshot = st
+        .swarm_runner
+        .create_and_plan(
+            &project_info.project_id,
+            &spec,
+            CreateSwarmRequest {
+                goal: goal.to_owned(),
+                autonomy_mode,
+                max_concurrency,
+                auto_start: req.auto_start,
+                source_hint: req.source_hint,
+                hierarchy_prompt,
+                regent_role,
+            },
+        )
+        .await
+        .map_err(map_orch_err)?;
+
+    Ok(DispatchedSwarm {
+        project: project_info,
+        created_workspace,
+        match_reason,
+        snapshot,
+    })
+}
+
+pub async fn dispatch_swarm(
+    State(st): State<DaemonState>,
+    Json(body): Json<DispatchSwarmReq>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let dispatched = dispatch_swarm_internal(&st, body).await?;
+    let attention = derive_attention(&st, &dispatched.snapshot).await;
+    Ok(Json(json!({
+        "matched_project": dispatched.project,
+        "created_workspace": dispatched.created_workspace,
+        "match_reason": dispatched.match_reason,
+        "swarm": dispatched.snapshot.swarm,
+        "nodes": dispatched.snapshot.nodes,
+        "messages": dispatched.snapshot.messages,
+        "overlaps": dispatched.snapshot.overlaps,
+        "attention": attention,
+    })))
+}
+
+pub async fn get_hierarchy_preset(State(st): State<DaemonState>) -> Json<Value> {
+    let preset = load_hierarchy_preset(&st).await;
+    let available_roles: Vec<String> = st
+        .router
+        .config()
+        .routing
+        .roles
+        .keys()
+        .cloned()
+        .collect();
+    Json(json!({
+        "preset": preset,
+        "available_roles": available_roles,
+    }))
+}
+
+pub async fn save_hierarchy_preset(
+    State(st): State<DaemonState>,
+    Json(mut body): Json<SwarmHierarchyPreset>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    body.default_max_concurrency = body.default_max_concurrency.clamp(1, 4);
+    body.suggested = false;
+    if body.regent_role.trim().is_empty() {
+        body.regent_role = default_regent_role();
+    }
+    if body.domain_leads.is_empty() {
+        body.domain_leads = default_domain_leads();
+    }
+    body.domain_leads.truncate(8);
+    // Reject secrets in regent/lead metadata before persisting or injecting into planner prompts.
+    for field in std::iter::once(body.regent_role.as_str()).chain(
+        body.domain_leads.iter().flat_map(|l| {
+            [l.id.as_str(), l.title.as_str(), l.role.as_str(), l.preferred_source.as_str()]
+        }),
+    ) {
+        match st.dlp.redact(field) {
+            Ok(res) if res.redactions == 0 => {}
+            _ => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "hierarchy preset field rejected by DLP".to_owned(),
+                ));
+            }
+        }
+    }
+    let raw = serde_json::to_string(&body)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    st.ledger
+        .upsert_ui_preferences(HIERARCHY_PRESET_PREF_KEY, &raw, now_secs())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "preset": body })))
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SwarmAttentionItem {
@@ -42,6 +387,9 @@ fn map_orch_err(err: OrchestratorError) -> (StatusCode, String) {
         OrchestratorError::Dlp(_) => (StatusCode::BAD_REQUEST, err.to_string()),
         OrchestratorError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
             (StatusCode::BAD_REQUEST, e.to_string())
+        }
+        OrchestratorError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            (StatusCode::FORBIDDEN, e.to_string())
         }
         other => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
     }
@@ -277,9 +625,18 @@ pub async fn list_project_swarms(
 pub async fn create_project_swarm(
     State(st): State<DaemonState>,
     AxumPath(project_id): AxumPath<String>,
-    Json(body): Json<CreateSwarmRequest>,
+    Json(mut body): Json<CreateSwarmRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let project = resolve_confined_project(&st, &project_id).await?;
+    if body.hierarchy_prompt.is_none() || body.regent_role.is_none() {
+        let preset = load_hierarchy_preset(&st).await;
+        if body.hierarchy_prompt.is_none() {
+            body.hierarchy_prompt = build_hierarchy_prompt(&preset);
+        }
+        if body.regent_role.is_none() && preset.enabled {
+            body.regent_role = Some(preset.regent_role);
+        }
+    }
     let snap = st
         .swarm_runner
         .create_and_plan(&project_id, &project, body)

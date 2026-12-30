@@ -970,8 +970,23 @@ impl DaemonState {
         });
     }
 
-    /// Resolves a project by ID from `projects.local.toml` or from the
-    /// auto-discovered Claude Code / Antigravity / Codex workspace index.
+    /// Builds or returns the cached unified workspace index including
+    /// UI/WhatsApp-created custom (and folderless managed) projects.
+    pub async fn workspace_index(&self) -> Arc<crate::sessions::WorkspaceIndex> {
+        let (merged, custom_by_id) =
+            crate::projects_api::merged_projects_config(&self.projects, &self.ledger).await;
+        let base = crate::sessions::get_workspace_index(&merged).await;
+        if custom_by_id.is_empty() {
+            return base;
+        }
+        Arc::new(crate::projects_api::overlay_custom_metadata(
+            &base,
+            &custom_by_id,
+        ))
+    }
+
+    /// Resolves a project by ID from `projects.local.toml`, SQLite custom projects,
+    /// or the auto-discovered Claude Code / Antigravity / Codex workspace index.
     pub async fn resolve_project_spec(
         &self,
         project_id: &str,
@@ -979,9 +994,7 @@ impl DaemonState {
         if let Some(p) = self.projects.projects.get(project_id) {
             return Some(p.clone());
         }
-        crate::sessions::get_workspace_index(&self.projects)
-            .await
-            .to_project_spec(project_id)
+        self.workspace_index().await.to_project_spec(project_id)
     }
 
     /// Launches a coding task in the background (bounded by `CodeRunnerHub`) and
@@ -1229,7 +1242,7 @@ impl DaemonState {
         } else {
             crate::sessions::ClaudeOverrides::default()
         };
-        let mut index = crate::sessions::get_workspace_index(&self.projects).await;
+        let mut index = self.workspace_index().await;
         let Some(proj) = index.find_project(project_id).cloned() else {
             return Err(LaunchExternalTurnError::NotFound(format!(
                 "project `{project_id}` not found"
@@ -1252,7 +1265,7 @@ impl DaemonState {
                 // Rescan disk on cache miss so freshly-created sessions from another
                 // project can never be resumed cross-project.
                 crate::sessions::invalidate_workspace_cache();
-                index = crate::sessions::get_workspace_index(&self.projects).await;
+                index = self.workspace_index().await;
                 existing = index
                     .sessions
                     .iter()
@@ -1988,6 +2001,7 @@ impl DaemonState {
                     pick("/claude <project> [last|id] <msg> — start or continue a Claude Code session", "/claude <projeto> [last|id] <msg> — iniciar ou continuar sessão Claude Code"),
                     pick("/agy | /codex | /grok <project> [last|id] <msg> — Antigravity / Codex / Grok Build", "/agy | /codex | /grok <projeto> [last|id] <msg> — Antigravity / Codex / Grok Build"),
                     pick("/code <project> <objective> — start a coding task in a worktree", "/code <projeto> <objetivo> — disparar tarefa de código em worktree"),
+                    pick("/swarm [project|auto] <goal> | /swarm approve <id> | /swarm status [id] — launch/control hierarchical Swarm (auto-finds repo or creates workspace)", "/swarm [projeto|auto] <objetivo> | /swarm approve <id> | /swarm status [id] — lançar/acompanhar Swarm hierárquico (acha o repo ou cria workspace)"),
                     pick("/tasks — recent tasks | /cancel <task_id> — cancel a task", "/tasks — tarefas recentes | /cancel <task_id> — cancelar tarefa"),
                     pick("/diff [task_id] — see a task's diff (or the latest one with a worktree)", "/diff [task_id] — ver diff da tarefa (ou última com worktree)"),
                     pick("/crons [list [filter]|failed] — cron summary or list", "/crons [list [filtro]|failed] — resumo ou lista de crons"),
@@ -2006,7 +2020,7 @@ impl DaemonState {
                 thread_id.to_owned(),
             )),
             "/projects" => {
-                let index = crate::sessions::get_workspace_index(&self.projects).await;
+                let index = self.workspace_index().await;
                 if index.projects.is_empty() {
                     return Ok((
                         pick("No project configured in `config/projects.local.toml`.", "Nenhum projeto configurado em `config/projects.local.toml`.").into(),
@@ -2056,7 +2070,7 @@ impl DaemonState {
                 Ok((lines.join("\n"), thread_id.to_owned()))
             }
             "/sessions" => {
-                let index = crate::sessions::get_workspace_index(&self.projects).await;
+                let index = self.workspace_index().await;
                 let mut tokens = rest.split_whitespace();
                 let first = tokens.next();
                 let second = tokens.next();
@@ -2166,7 +2180,7 @@ impl DaemonState {
                     ));
                 }
 
-                let index = crate::sessions::get_workspace_index(&self.projects).await;
+                let index = self.workspace_index().await;
                 let mut maybe_sid: Option<String> = None;
                 let mut message = after_proj;
                 let mut p2 = after_proj.splitn(2, char::is_whitespace);
@@ -2272,6 +2286,130 @@ impl DaemonState {
                         ))
                     }
                     Err(e) => Ok((tr!("Could not start the task: {e}", "Não foi possível iniciar tarefa: {e}"), thread_id.to_owned())),
+                }
+            }
+            "/swarm" => {
+                if rest.is_empty() {
+                    return Ok((
+                        pick(
+                            "Usage: `/swarm <goal>` (auto-finds repo or creates a workspace), `/swarm <project> <goal>`, `/swarm approve <id>`, `/swarm status [id]` or `/swarm list`",
+                            "Uso: `/swarm <objetivo>` (acha o repo ou cria workspace), `/swarm <projeto> <objetivo>`, `/swarm approve <id>`, `/swarm status [id]` ou `/swarm list`",
+                        )
+                        .into(),
+                        thread_id.to_owned(),
+                    ));
+                }
+                let mut sp = rest.splitn(2, char::is_whitespace);
+                let first = sp.next().unwrap_or("").trim();
+                let tail = sp.next().unwrap_or("").trim();
+                let first_low = first.to_ascii_lowercase();
+
+                if first_low == "list" || (first_low == "status" && tail.is_empty()) {
+                    let swarms = self.ledger.list_recent_swarms(8).await.unwrap_or_default();
+                    if swarms.is_empty() {
+                        return Ok((
+                            pick("No swarms yet. Start one with `/swarm <goal>`.", "Nenhum swarm ainda. Inicie com `/swarm <objetivo>`.")
+                                .into(),
+                            thread_id.to_owned(),
+                        ));
+                    }
+                    let mut lines = vec![pick("Recent swarms:", "Swarms recentes:").to_owned()];
+                    for s in swarms {
+                        lines.push(format!("• `{}` [{}] `{}` — {}", s.swarm_id, s.status, s.project_id, s.title));
+                    }
+                    return Ok((lines.join("\n"), thread_id.to_owned()));
+                }
+
+                if first_low == "status" && !tail.is_empty() {
+                    match self.swarm_runner.get_snapshot(tail).await {
+                        Ok(Some(snap)) => {
+                            let mut lines = vec![format!(
+                                "Swarm `{}` [{}] · `{}` — {}",
+                                snap.swarm.swarm_id, snap.swarm.status, snap.swarm.project_id, snap.swarm.title
+                            )];
+                            for n in &snap.nodes {
+                                lines.push(format!("• `{}` [{}] ({}) — {}", n.node_key, n.stage, n.preferred_source, n.title));
+                            }
+                            return Ok((lines.join("\n"), thread_id.to_owned()));
+                        }
+                        Ok(None) => {
+                            return Ok((tr!("Swarm `{tail}` not found.", "Swarm `{tail}` não encontrado."), thread_id.to_owned()));
+                        }
+                        Err(e) => {
+                            return Ok((tr!("Could not inspect swarm: {e}", "Erro ao consultar swarm: {e}"), thread_id.to_owned()));
+                        }
+                    }
+                }
+
+                if first_low == "approve" && !tail.is_empty() {
+                    let Some(sw) = self.ledger.get_swarm(tail).await? else {
+                        return Ok((tr!("Swarm `{tail}` not found.", "Swarm `{tail}` não encontrado."), thread_id.to_owned()));
+                    };
+                    let Some(proj) = self.resolve_project_spec(&sw.project_id).await else {
+                        return Ok((tr!("Project `{}` not found.", "Projeto `{}` não encontrado.", sw.project_id), thread_id.to_owned()));
+                    };
+                    return match self.swarm_runner.approve_plan(tail, &proj, None).await {
+                        Ok(snap) => Ok((
+                            tr!(
+                                "✅ Swarm `{}` approved and running with {} worker(s) in `{}`.",
+                                "✅ Swarm `{}` aprovado e rodando com {} worker(s) em `{}`.",
+                                snap.swarm.swarm_id,
+                                snap.nodes.len(),
+                                snap.swarm.project_id
+                            ),
+                            thread_id.to_owned(),
+                        )),
+                        Err(e) => Ok((tr!("Could not approve swarm: {e}", "Não consegui aprovar o swarm: {e}"), thread_id.to_owned())),
+                    };
+                }
+
+                // Determine if first token explicitly names an existing project or `auto`.
+                let index = self.workspace_index().await;
+                let (project_id, goal_text) = if first_low == "auto" && !tail.is_empty() {
+                    (None, tail.to_owned())
+                } else if !tail.is_empty() && index.find_project(first).is_some() {
+                    (Some(first.to_owned()), tail.to_owned())
+                } else {
+                    (None, rest.to_owned())
+                };
+
+                let req = crate::swarm_api::DispatchSwarmReq {
+                    goal: goal_text,
+                    project_id,
+                    autonomy_mode: Some(nexus_protocol::SwarmAutonomyMode::Assisted),
+                    max_concurrency: None,
+                    auto_start: false,
+                    source_hint: None,
+                    create_workspace_if_missing: true,
+                };
+                match crate::swarm_api::dispatch_swarm_internal(self, req).await {
+                    Ok(dispatched) => {
+                        let sw = &dispatched.snapshot.swarm;
+                        let ws_note = if dispatched.created_workspace {
+                            pick(" (managed workspace created)", " (workspace gerenciado criado)")
+                        } else {
+                            ""
+                        };
+                        let mut lines = vec![tr!(
+                            "⚔️ Swarm `{}` planned in `{}`{ws_note} [{}]:",
+                            "⚔️ Swarm `{}` planejado em `{}`{ws_note} [{}]:",
+                            sw.swarm_id,
+                            dispatched.project.project_id,
+                            sw.status
+                        )];
+                        for n in &dispatched.snapshot.nodes {
+                            lines.push(format!("• `{}` ({}/{}) — {}", n.node_key, n.role, n.preferred_source, n.title));
+                        }
+                        if sw.status == nexus_protocol::SwarmStatus::AwaitingPlan {
+                            lines.push(tr!(
+                                "\nReply `/swarm approve {}` to launch or open Swarms in the dashboard.",
+                                "\nResponda `/swarm approve {}` para iniciar ou revise em Swarms no painel.",
+                                sw.swarm_id
+                            ));
+                        }
+                        Ok((lines.join("\n"), thread_id.to_owned()))
+                    }
+                    Err((_, msg)) => Ok((tr!("Could not plan swarm: {msg}", "Não consegui planejar o swarm: {msg}"), thread_id.to_owned())),
                 }
             }
             "/cancel" => {

@@ -1608,14 +1608,14 @@ fn build_radar_response(inputs: RadarInputs<'_>) -> ProjectRadarResponse {
                     Some(sw.swarm_id.clone()),
                     Some(blocked_node.node_key.clone()),
                     tr!(
-                        "Unblock worker `{}` in {}",
-                        "Destravar worker `{}` em {}",
+                        "Unblock worker {} in {}",
+                        "Destravar worker {} em {}",
                         blocked_node.title,
                         pname
                     ),
                     tr!(
-                        "Worker `{}` stopped in stage `{}`.",
-                        "Worker `{}` parou em `{}`.",
+                        "Worker {} stopped in stage {}.",
+                        "Worker {} parou em {}.",
                         blocked_node.node_key,
                         stage_tag
                     ),
@@ -1645,8 +1645,8 @@ fn build_radar_response(inputs: RadarInputs<'_>) -> ProjectRadarResponse {
                     Some(sw.swarm_id.clone()),
                     Some(merge_node.node_key.clone()),
                     tr!(
-                        "Review & merge `{}`",
-                        "Revisar e fazer merge de `{}`",
+                        "Review & merge {}",
+                        "Revisar e fazer merge de {}",
                         merge_node.title
                     ),
                     tr!(
@@ -1776,6 +1776,36 @@ fn build_radar_response(inputs: RadarInputs<'_>) -> ProjectRadarResponse {
                 for sp in &sample_list {
                     evidence.push(format!("file:{sp}"));
                 }
+                let dirty_title = if total_changed == 1 {
+                    tr!(
+                        "Verify 1 uncommitted change in {}",
+                        "Revisar 1 alteração local em {}",
+                        pname
+                    )
+                } else {
+                    tr!(
+                        "Verify {} uncommitted changes in {}",
+                        "Revisar {} alterações locais em {}",
+                        total_changed,
+                        pname
+                    )
+                };
+                let dirty_reason = if total_changed == 1 {
+                    tr!(
+                        "Branch {} has 1 modified file: {}.",
+                        "Branch {} tem 1 arquivo pendente: {}.",
+                        br,
+                        sample_joined
+                    )
+                } else {
+                    tr!(
+                        "Branch {} has {} modified files: {}.",
+                        "Branch {} tem {} arquivos pendentes: {}.",
+                        br,
+                        total_changed,
+                        sample_joined
+                    )
+                };
                 push_scored(
                     format!("dirty:{}", proj.project_id),
                     "verify_uncommitted",
@@ -1783,19 +1813,8 @@ fn build_radar_response(inputs: RadarInputs<'_>) -> ProjectRadarResponse {
                     "chat",
                     None,
                     None,
-                    tr!(
-                        "Verify {} uncommitted change(s) in {}",
-                        "Revisar {} alteração(ões) local(is) em {}",
-                        total_changed,
-                        pname
-                    ),
-                    tr!(
-                        "Branch `{}` has {} modified/untracked file(s): {}.",
-                        "Branch `{}` tem {} arquivo(s) pendente(s): {}.",
-                        br,
-                        total_changed,
-                        sample_joined
-                    ),
+                    dirty_title,
+                    dirty_reason,
                     tr!(
                         "Inspect uncommitted changes ({}) on branch `{}`, run tests/typecheck, and decide what to keep or commit.",
                         "Inspecione as alterações locais ({}) na branch `{}`, rode testes/typecheck e decida o que commitar.",
@@ -1811,6 +1830,36 @@ fn build_radar_response(inputs: RadarInputs<'_>) -> ProjectRadarResponse {
             if p.ahead_commits > 0 {
                 let br = p.branch.as_deref().unwrap_or("HEAD");
                 let subj = p.last_commit_subject.as_deref().unwrap_or("commit");
+                let ahead_title = if p.ahead_commits == 1 {
+                    tr!(
+                        "Review & push 1 local commit in {}",
+                        "Revisar e subir 1 commit local em {}",
+                        pname
+                    )
+                } else {
+                    tr!(
+                        "Review & push {} local commits in {}",
+                        "Revisar e subir {} commits locais em {}",
+                        p.ahead_commits,
+                        pname
+                    )
+                };
+                let ahead_reason = if p.ahead_commits == 1 {
+                    tr!(
+                        "Branch {} is ahead by 1 commit; latest: {}.",
+                        "Branch {} está 1 commit à frente; último: {}.",
+                        br,
+                        prune_output(subj, 70)
+                    )
+                } else {
+                    tr!(
+                        "Branch {} is ahead by {} commits; latest: {}.",
+                        "Branch {} está {} commits à frente; último: {}.",
+                        br,
+                        p.ahead_commits,
+                        prune_output(subj, 70)
+                    )
+                };
                 push_scored(
                     format!("ahead:{}", proj.project_id),
                     "push_release",
@@ -1818,19 +1867,8 @@ fn build_radar_response(inputs: RadarInputs<'_>) -> ProjectRadarResponse {
                     "chat",
                     None,
                     None,
-                    tr!(
-                        "Review & push {} local commit(s) in {}",
-                        "Revisar e subir {} commit(s) locais em {}",
-                        p.ahead_commits,
-                        pname
-                    ),
-                    tr!(
-                        "Branch `{}` is ahead by {} commit(s); latest: `{}`.",
-                        "Branch `{}` está {} commit(s) à frente; último: `{}`.",
-                        br,
-                        p.ahead_commits,
-                        prune_output(subj, 70)
-                    ),
+                    ahead_title,
+                    ahead_reason,
                     tr!(
                         "Verify branch `{}` ({} unpushed commit(s): \"{}\"), run tests, and prepare PR/push when approved.",
                         "Verifique a branch `{}` ({} commit(s) locais: \"{}\"), valide os testes e prepare o push/PR se aprovado.",
@@ -1966,7 +2004,7 @@ fn build_radar_response(inputs: RadarInputs<'_>) -> ProjectRadarResponse {
                     None,
                     tr!(
                         "Post-delivery check for {}",
-                        "Follow-up pós-entrega em {}",
+                        "Revisão pós-entrega em {}",
                         pname
                     ),
                     tr!(
@@ -2128,7 +2166,7 @@ pub async fn http_project_radar(
     let limit = q.limit.unwrap_or(24).clamp(1, 50);
     let fresh = q.fresh.unwrap_or(false);
 
-    let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let index = st.workspace_index().await;
     let swarms = st
         .ledger
         .list_recent_swarms(60)
@@ -2276,7 +2314,7 @@ pub async fn http_set_project_archive(
         _ => return Err((StatusCode::BAD_REQUEST, "project_id rejected by DLP".to_owned())),
     }
 
-    let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let index = st.workspace_index().await;
     let known_proj = index.find_project(&id).cloned();
 
     let _guard = archive_write_lock().lock().await;
@@ -2395,7 +2433,7 @@ pub async fn http_dismiss_archive_suggestion(
         _ => return Err((StatusCode::BAD_REQUEST, "project_id rejected by DLP".to_owned())),
     }
 
-    let index = crate::sessions::get_workspace_index(&st.projects).await;
+    let index = st.workspace_index().await;
     let Some(proj) = index.find_project(&id).cloned() else {
         return Err((StatusCode::NOT_FOUND, "project not found".to_owned()));
     };
@@ -2457,6 +2495,7 @@ mod tests {
             repo_path: format!("/tmp/dummy/{id}"),
             configured: true,
             is_git_repo: is_git,
+            managed: false,
             test_cmd: None,
             lint_cmd: None,
             last_activity_at,

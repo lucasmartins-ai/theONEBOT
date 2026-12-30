@@ -367,19 +367,18 @@ body.is-macos-native .lb-macos-header-drag a {
    Automatically morph across Liquid Glass / Glassmorphism / Neumorphism / Retro
    ============================================================================ */
 
-/* --- 1. LIQUID GLASS (default prism optical glass) --- */
+/* --- 1. LIQUID GLASS (calm studio glass — blur reserved for floating chrome, never per-card) --- */
 .neu-panel,
 .lb-panel {
   border-radius: var(--lb-radius-panel);
   background: linear-gradient(
-    145deg,
-    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.92)) 0%,
-    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.68)) 100%
+    148deg,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.96)) 0%,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.84)) 100%
   );
-  backdrop-filter: blur(var(--lb-blur)) saturate(1.3);
   border: 1px solid var(--lb-border);
   box-shadow:
-    0 14px 36px -14px var(--lb-shadow-dark),
+    0 12px 28px -16px var(--lb-shadow-dark),
     inset 0 1px 0 var(--lb-specular-top);
 }
 
@@ -388,13 +387,12 @@ body.is-macos-native .lb-macos-header-drag a {
   border-radius: var(--lb-radius-card);
   background: linear-gradient(
     152deg,
-    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.84)) 0%,
-    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.60)) 100%
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.92)) 0%,
+    rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.78)) 100%
   );
-  backdrop-filter: blur(calc(var(--lb-blur) * 0.85)) saturate(1.3);
   border: 1px solid var(--lb-border);
   box-shadow:
-    0 8px 22px -14px var(--lb-shadow-dark),
+    0 6px 18px -14px var(--lb-shadow-dark),
     inset 0 1px 0 var(--lb-specular-top);
 }
 
@@ -530,21 +528,19 @@ body.is-macos-native .lb-macos-header-drag a {
     inset 0 1px 0 var(--lb-specular-top);
 }
 
-/* --- 2. GLASSMORPHISM ENGINE --- */
+/* --- 2. GLASSMORPHISM ENGINE (crisp optical cards without heavy per-card backdrop blur) --- */
 :root[data-surface="glassmorphism"] .neu-panel,
 :root[data-surface="glassmorphism"] .neu-card {
-  background: rgba(var(--lb-glass-tint), var(--lb-alpha));
-  backdrop-filter: blur(var(--lb-blur)) saturate(1.25);
+  background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.95));
   border: 1px solid var(--lb-border);
   box-shadow:
-    0 12px 28px -12px var(--lb-shadow-dark),
+    0 10px 24px -14px var(--lb-shadow-dark),
     inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 :root[data-surface="glassmorphism"] .neu-btn {
-  background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.88));
-  backdrop-filter: blur(calc(var(--lb-blur) * 0.6));
-  box-shadow: 0 2px 10px -4px var(--lb-shadow-dark);
+  background: rgba(var(--lb-glass-tint), calc(var(--lb-alpha) * 0.92));
+  box-shadow: 0 2px 8px -4px var(--lb-shadow-dark);
 }
 
 /* --- 3. NEUMORPHISM ENGINE (Dark Matte + Warm Ceramic Light) --- */
@@ -2020,4 +2016,15 @@ span.neu-well:not([class*='h-']) { border-radius: 6px; }
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+}
+
+/* Defer off-screen card rendering and isolate layout reflows */
+.lb-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 128px;
+}
+@supports not (content-visibility: auto) {
+  .lb-card-deferred {
+    contain: layout style paint;
+  }
 }

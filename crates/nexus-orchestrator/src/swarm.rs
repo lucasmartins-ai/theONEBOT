@@ -125,6 +125,10 @@ pub struct CreateSwarmRequest {
     pub auto_start: bool,
     #[serde(default)]
     pub source_hint: Option<String>,
+    #[serde(default)]
+    pub hierarchy_prompt: Option<String>,
+    #[serde(default)]
+    pub regent_role: Option<String>,
 }
 
 fn default_autonomy() -> SwarmAutonomyMode {
@@ -541,6 +545,8 @@ impl SwarmRunner {
                 project,
                 &safe_goal,
                 req.source_hint.as_deref(),
+                req.hierarchy_prompt.as_deref(),
+                req.regent_role.as_deref(),
             )
             .await;
 
@@ -1065,8 +1071,34 @@ impl SwarmRunner {
             )));
         }
 
+        // Self-heal a previously failed merge where the task was flipped to FAILED
+        // while the swarm node remained awaiting_merge with its merge checkpoint intact.
+        if let Some(task) = self.orch.ledger().get_task(&node.task_id).await?
+            && task.status == TaskStatus::Failed
+            && task
+                .checkpoint_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<TaskCheckpoint>(raw).ok())
+                .is_some_and(|cp| cp.stage == PipelineStage::AwaitingMergeApproval)
+        {
+            let _ = self
+                .orch
+                .ledger()
+                .update_task_status_unless_cancelled(&node.task_id, TaskStatus::WaitingApproval)
+                .await;
+        }
+
         match self.orch.complete_approved_merge(&node.task_id).await {
             Ok(msg) => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let _ = self
+                    .orch
+                    .ledger()
+                    .mark_task_tool_approval_done(&node.task_id, "git.merge_main", &msg, ts)
+                    .await;
                 self.record_node_merged_locked(swarm_id, &node, &swarm.project_id, &msg)
                     .await?;
                 if let Some(updated) = self.orch.ledger().get_swarm(swarm_id).await?
@@ -1078,6 +1110,18 @@ impl SwarmRunner {
             }
             Err(err) => {
                 let detail = err.to_string();
+                let lower = detail.to_ascii_lowercase();
+                let is_dirty_target =
+                    lower.contains("uncommitted changes") || lower.contains("clean or stash");
+                let body = if is_dirty_target {
+                    format!(
+                        "Merge blocked for `{node_key}` (dirty target repository): {detail}. Commit or stash local changes in the main repository, then retry Merge."
+                    )
+                } else {
+                    format!(
+                        "Merge conflict or blocked merge for `{node_key}`: {detail}. Ask worker to rebase & resolve."
+                    )
+                };
                 self.orch
                     .ledger()
                     .append_swarm_message(&NewSwarmMessage {
@@ -1086,9 +1130,7 @@ impl SwarmRunner {
                         from_node: "coordinator",
                         to_node: node_key,
                         kind: SwarmMessageKind::Blocker,
-                        body: &format!(
-                            "Merge conflict or blocked merge for `{node_key}`: {detail}. Ask worker to rebase & resolve."
-                        ),
+                        body: &body,
                     })
                     .await?;
                 self.emit_swarm_event(
@@ -1490,6 +1532,8 @@ impl SwarmRunner {
         project: &ProjectSpec,
         safe_goal: &str,
         source_hint: Option<&str>,
+        hierarchy_prompt: Option<&str>,
+        regent_role: Option<&str>,
     ) -> SwarmPlan {
         let repo_path = Path::new(&project.repo_path);
         let context = inspect_workspace_readonly(repo_path);
@@ -1500,6 +1544,13 @@ impl SwarmRunner {
             .map(|r| r.text)
             .unwrap_or_default();
 
+        let hierarchy_block = hierarchy_prompt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|h| self.orch.dlp().redact(h).ok().map(|r| r.text))
+            .map(|h| format!("\nHierarchy & recruitment policy:\n{h}\n"))
+            .unwrap_or_default();
+
         let prompt = format!(
             "Plan a multi-agent coding swarm for this goal.\n\
              Return ONLY valid JSON matching:\n\
@@ -1507,15 +1558,16 @@ impl SwarmRunner {
              Rules:\n\
              - 2 to 5 worker nodes max.\n\
              - Ensure parallel nodes have NON-OVERLAPPING `owned_paths`, or serialize via `depends_on`.\n\
-             - `preferred_source` is one of: auto, claude, codex, grok, antigravity.\n\n\
+             - `preferred_source` is one of: auto, claude, codex, grok, antigravity.\
+             {hierarchy_block}\n\
              Goal: {safe_goal}\n\nWorkspace snapshot:\n{safe_ctx}"
         );
         let role = {
             let cfg = self.orch.router().config();
-            pick_planner_role(&cfg)
+            pick_planner_role(&cfg, regent_role)
         };
         if let Some(role_name) = role {
-            let query = RouteQuery::role(role_name);
+            let query = RouteQuery::role(&role_name);
             let req = ChatRequest {
                 system: Some(
                     "You are a technical software architect. Output strictly compact JSON without markdown commentary."
@@ -2207,10 +2259,16 @@ fn build_swarm_summary_md(nodes: &[SwarmNodeRecord]) -> String {
     lines.join("\n")
 }
 
-fn pick_planner_role(config: &nexus_protocol::Config) -> Option<&'static str> {
+fn pick_planner_role(config: &nexus_protocol::Config, preferred: Option<&str>) -> Option<String> {
+    if let Some(role) = preferred.map(str::trim).filter(|s| !s.is_empty())
+        && config.routing.roles.contains_key(role)
+    {
+        return Some(role.to_owned());
+    }
     ["architect", "planner", "chat"]
         .into_iter()
         .find(|r| config.routing.roles.contains_key(*r))
+        .map(str::to_owned)
 }
 
 fn parse_plan_json(raw: &str) -> Option<SwarmPlan> {
@@ -2510,6 +2568,8 @@ chain = ["codex-sub"]
                     max_concurrency: 2,
                     auto_start: false,
                     source_hint: None,
+                    hierarchy_prompt: None,
+                    regent_role: None,
                 },
             )
             .await
@@ -2798,6 +2858,8 @@ chain = ["codex-sub"]
                     max_concurrency: 1,
                     auto_start: false,
                     source_hint: Some("claude".into()),
+                    hierarchy_prompt: None,
+                    regent_role: None,
                 },
             )
             .await
@@ -2812,6 +2874,8 @@ chain = ["codex-sub"]
                     max_concurrency: 1,
                     auto_start: false,
                     source_hint: Some("claude".into()),
+                    hierarchy_prompt: None,
+                    regent_role: None,
                 },
             )
             .await
@@ -2864,5 +2928,171 @@ chain = ["codex-sub"]
             }
             assert!(reached, "swarm {sid} did not finish waiting on global pool");
         }
+    }
+
+    #[tokio::test]
+    async fn merge_node_heals_failed_task_and_labels_dirty_target_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo).await;
+
+        let coder_bin = write_exec(
+            dir.path(),
+            "fake-coder.sh",
+            r#"cat >/dev/null
+printf 'updated\n' > feature.txt
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"implemented feature.txt"}}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":10,"output_tokens":5}}\n'"#,
+        );
+        let review_bin = write_exec(
+            dir.path(),
+            "fake-review.sh",
+            r#"cat >/dev/null
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"APPROVED\\nClean diff."}}\n'
+printf '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}\n'"#,
+        );
+
+        let accounts = format!(
+            "[slots.claude-sub]\nkind = \"cli_sub\"\ndriver = \"claude-code\"\nmodel_family = \"claude\"\nmodel = \"default\"\nbinary = \"{coder_bin}\"\n\n\
+             [slots.codex-sub]\nkind = \"cli_sub\"\ndriver = \"codex-cli\"\nmodel_family = \"openai\"\nmodel = \"default\"\nbinary = \"{review_bin}\"\n"
+        );
+        let routing = "[global]\nmax_delegation_depth = 3\nmax_review_rounds = 2\ndefault_task_budget_usd = 0.0\n\n\
+             [roles.architect]\nstrategy = \"subscription_first\"\nchain = [\"codex-sub\"]\n\n\
+             [roles.coder]\nstrategy = \"subscription_first\"\nchain = [\"claude-sub\"]\n\n\
+             [roles.reviewer]\nstrategy = \"different_family_than_author\"\nchain = [\"codex-sub\"]\n";
+        let cfg_dir = dir.path().join("cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(cfg_dir.join("accounts.toml"), accounts).unwrap();
+        std::fs::write(cfg_dir.join("routing.toml"), routing).unwrap();
+        let cfg = nexus_protocol::Config::load(&cfg_dir).unwrap();
+        let ledger = nexus_ledger::Ledger::open(dir.path().join("ledger.db"))
+            .await
+            .unwrap();
+        let mut router = nexus_router::Router::new(
+            cfg,
+            ledger.clone(),
+            Arc::new(nexus_security::MemoryStore::default()),
+        )
+        .await
+        .unwrap();
+        nexus_harness::register_cli_drivers(&mut router);
+        let orch = DagOrchestrator::new(
+            ledger.clone(),
+            Arc::new(router),
+            WorktreeManager::new(dir.path().join("worktrees")),
+            nexus_security::DlpRedactor::new(nexus_protocol::DlpConfig::default()),
+        );
+        let runner = SwarmRunner::new(orch);
+        let proj = ProjectSpec {
+            repo_path: repo.to_string_lossy().into_owned(),
+            test_cmd: Some("git status --short".into()),
+            lint_cmd: None,
+            role_overrides: BTreeMap::new(),
+        };
+
+        let snap = runner
+            .create_and_plan(
+                "demo",
+                &proj,
+                CreateSwarmRequest {
+                    goal: "Add feature.txt".into(),
+                    autonomy_mode: SwarmAutonomyMode::Assisted,
+                    max_concurrency: 1,
+                    auto_start: false,
+                    source_hint: Some("claude".into()),
+                    hierarchy_prompt: Some("Lead backend-lead recruits 1 worker.".into()),
+                    regent_role: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        runner
+            .approve_plan(
+                &snap.swarm.swarm_id,
+                &proj,
+                Some(vec![PlannedNode {
+                    node_key: "feat".into(),
+                    role: "coder".into(),
+                    fellow: Some("sage".into()),
+                    title: "Feature worker".into(),
+                    objective: "Write feature.txt".into(),
+                    owned_paths: vec!["feature.txt".into()],
+                    depends_on: Vec::new(),
+                    preferred_source: "claude".into(),
+                }]),
+            )
+            .await
+            .unwrap();
+
+        let mut awaiting = false;
+        for _ in 0..80 {
+            let cur = runner.get_snapshot(&snap.swarm.swarm_id).await.unwrap().unwrap();
+            if cur.nodes[0].stage == SwarmNodeStage::AwaitingMerge {
+                awaiting = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let final_cur = runner.get_snapshot(&snap.swarm.swarm_id).await.unwrap().unwrap();
+        assert!(
+            awaiting,
+            "worker did not reach awaiting_merge: nodes={:?} msgs={:?}",
+            final_cur.nodes, final_cur.messages
+        );
+
+        let cur = runner.get_snapshot(&snap.swarm.swarm_id).await.unwrap().unwrap();
+        let task_id = cur.nodes[0].task_id.clone();
+        // Approve pending git.merge_main gate.
+        for apr in ledger.list_pending_approvals().await.unwrap() {
+            if apr.task_id == task_id && apr.tool_name == "git.merge_main" {
+                ledger
+                    .decide_approval(&apr.approval_id, nexus_protocol::ApprovalDecision::Approved, "test")
+                    .await
+                    .unwrap();
+            }
+        }
+
+        // Dirty main repo -> merge fails with clear dirty-target diagnosis (not misleading rebase prompt).
+        std::fs::write(repo.join("base.txt"), "dirty local edit\n").unwrap();
+        let err = runner
+            .merge_node(&snap.swarm.swarm_id, "feat", &proj)
+            .await
+            .expect_err("dirty target repo should block merge");
+        assert!(err.to_string().to_ascii_lowercase().contains("uncommitted"));
+        let after_dirty = runner.get_snapshot(&snap.swarm.swarm_id).await.unwrap().unwrap();
+        let last_blocker = after_dirty
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.kind == SwarmMessageKind::Blocker)
+            .expect("blocker recorded");
+        assert!(
+            last_blocker.body.contains("dirty target repository"),
+            "unexpected blocker message: {}",
+            last_blocker.body
+        );
+
+        // Simulate legacy bug where task was flipped to FAILED while node stayed awaiting_merge.
+        ledger
+            .update_task_status(&task_id, TaskStatus::Failed)
+            .await
+            .unwrap();
+        // Clean main repo -> merge_node self-heals FAILED -> WAITING_APPROVAL and succeeds!
+        let _ = tokio::process::Command::new("git")
+            .args(["checkout", "--", "base.txt"])
+            .current_dir(&repo)
+            .output()
+            .await
+            .unwrap();
+        let merged = runner
+            .merge_node(&snap.swarm.swarm_id, "feat", &proj)
+            .await
+            .expect("merge_node should self-heal failed task status and merge cleanly");
+        assert!(!merged.is_empty());
+        let done_snap = runner.get_snapshot(&snap.swarm.swarm_id).await.unwrap().unwrap();
+        assert_eq!(done_snap.nodes[0].stage, SwarmNodeStage::Done);
+        assert_eq!(done_snap.swarm.status, SwarmStatus::Done);
     }
 }

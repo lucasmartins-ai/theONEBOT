@@ -622,7 +622,7 @@ pub async fn resume_external_turn(
         }
         return false;
     }
-    let index = crate::sessions::get_workspace_index(&state.projects).await;
+    let index = state.workspace_index().await;
     let disk_claude_profile = if cp.source == "claude-code" {
         crate::sessions::lookup_claude_session_profile(&cp.session_id).await
     } else {
