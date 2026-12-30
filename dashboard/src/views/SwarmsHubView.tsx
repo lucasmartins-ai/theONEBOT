@@ -82,8 +82,18 @@ function statusLabelKey(status: SwarmStatus) {
 
 function needsAttention(s: SwarmListItem): boolean {
   if (s.status === 'DONE' || s.status === 'CANCELLED') return false;
+  if (s.status === 'AWAITING_PLAN') return true;
+  if (s.nodes) {
+    return s.nodes.some(
+      (n) =>
+        n.member_state !== 'killed' &&
+        (n.member_state === 'paused_quota' ||
+          n.stage === 'awaiting_merge' ||
+          n.stage === 'blocked' ||
+          n.stage === 'failed'),
+    );
+  }
   return (
-    s.status === 'AWAITING_PLAN' ||
     s.node_counts.awaiting_merge > 0 ||
     s.node_counts.blocked > 0 ||
     s.node_counts.failed > 0
@@ -610,20 +620,68 @@ export function SwarmsHubView({
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {visibleSwarms.map((sw) => {
-              const mergeCount = sw.node_counts.awaiting_merge;
-              const blockedCount = sw.node_counts.blocked + sw.node_counts.failed;
+              const liveNodes = sw.nodes
+                ? sw.nodes.filter((n) => n.member_state !== 'killed')
+                : null;
+              const mergeCount = liveNodes
+                ? liveNodes.filter((n) => n.stage === 'awaiting_merge').length
+                : sw.node_counts.awaiting_merge;
+              const pausedQuotaCount = liveNodes
+                ? liveNodes.filter((n) => n.member_state === 'paused_quota').length
+                : 0;
+              const blockedCount = liveNodes
+                ? liveNodes.filter(
+                    (n) =>
+                      n.member_state !== 'paused_quota' &&
+                      (n.stage === 'blocked' || n.stage === 'failed'),
+                  ).length
+                : Math.max(
+                    0,
+                    sw.node_counts.blocked + sw.node_counts.failed - pausedQuotaCount,
+                  );
+              const activeCount = liveNodes
+                ? liveNodes.filter(
+                    (n) =>
+                      n.member_state === 'working' ||
+                      (n.member_state !== 'paused_quota' &&
+                        (n.stage === 'coding' ||
+                          n.stage === 'verifying' ||
+                          n.stage === 'reviewing')),
+                  ).length
+                : sw.node_counts.coding + sw.node_counts.verifying + sw.node_counts.reviewing;
+              const isSwarmFinished = sw.status === 'DONE' || sw.status === 'CANCELLED';
+              const waitingCount = liveNodes
+                ? liveNodes.filter(
+                    (n) =>
+                      n.member_state === 'waiting' &&
+                      n.stage !== 'coding' &&
+                      n.stage !== 'verifying' &&
+                      n.stage !== 'reviewing' &&
+                      !(isSwarmFinished && n.stage === 'done'),
+                  ).length
+                : sw.node_counts.queued;
               const isPlanPending = sw.status === 'AWAITING_PLAN';
               const targetNode =
-                sw.nodes?.find(
+                liveNodes?.find((n) => n.stage === 'awaiting_merge') ??
+                liveNodes?.find(
                   (n) =>
-                    n.stage === 'awaiting_merge' ||
+                    n.member_state === 'paused_quota' ||
                     n.stage === 'blocked' ||
-                    n.stage === 'failed' ||
-                    n.stage === 'coding',
-                ) ?? sw.nodes?.[0];
+                    n.stage === 'failed',
+                ) ??
+                liveNodes?.find(
+                  (n) => n.stage === 'coding' || n.member_state === 'working',
+                ) ??
+                liveNodes?.[0] ??
+                sw.nodes?.[0];
+              const doneCount = liveNodes
+                ? liveNodes.filter(
+                    (n) => n.member_state === 'done' || (isSwarmFinished && n.stage === 'done'),
+                  ).length
+                : sw.node_counts.done;
               const progressPct =
                 sw.node_counts.total > 0
-                  ? Math.round((sw.node_counts.done / sw.node_counts.total) * 100)
+                  ? Math.round((doneCount / sw.node_counts.total) * 100)
                   : 0;
 
               return (
@@ -657,7 +715,7 @@ export function SwarmsHubView({
                       <h2 className="mt-0.5 line-clamp-1 text-sm font-semibold lb-text">
                         {sw.title}
                       </h2>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-2xs">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-2xs">
                         <span className="inline-flex items-center gap-1.5 lb-text-muted">
                           <span
                             className={`h-2 w-2 rounded-full ${
@@ -673,12 +731,37 @@ export function SwarmsHubView({
                           <span>{t(statusLabelKey(sw.status))}</span>
                         </span>
                         {sw.node_counts.total > 0 && (
-                          <span className="lb-text-dim tabular-nums">
-                            {t('hubWorkerCount', {
-                              done: sw.node_counts.done,
-                              total: sw.node_counts.total,
-                            })}
-                          </span>
+                          <>
+                            <span className="lb-text-dim" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="lb-text-dim tabular-nums">
+                              {t('hubWorkerCount', {
+                                done: doneCount,
+                                total: sw.node_counts.total,
+                              })}
+                            </span>
+                          </>
+                        )}
+                        {activeCount > 0 && (
+                          <>
+                            <span className="lb-text-dim" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="lb-text-accent tabular-nums">
+                              {t('opsActiveCount', { n: activeCount })}
+                            </span>
+                          </>
+                        )}
+                        {waitingCount > 0 && sw.status === 'RUNNING' && (
+                          <>
+                            <span className="lb-text-dim" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="lb-text-dim tabular-nums">
+                              {waitingCount} {t('membersStateWaiting').toLowerCase()}
+                            </span>
+                          </>
                         )}
                       </div>
                     </div>
@@ -693,7 +776,10 @@ export function SwarmsHubView({
                     </div>
                   )}
 
-                  {(isPlanPending || mergeCount > 0 || blockedCount > 0) && (
+                  {(isPlanPending ||
+                    mergeCount > 0 ||
+                    pausedQuotaCount > 0 ||
+                    blockedCount > 0) && (
                     <div className="flex flex-wrap items-center gap-3 border-t border-[var(--lb-border)] pt-2 font-mono text-2xs">
                       {isPlanPending && (
                         <span className="inline-flex items-center gap-1 font-semibold lb-text-accent">
@@ -705,6 +791,12 @@ export function SwarmsHubView({
                         <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
                           <GitPullRequest className="h-3 w-3" />
                           {t('attentionMerge')} ({mergeCount})
+                        </span>
+                      )}
+                      {pausedQuotaCount > 0 && (
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
+                          <AlertTriangle className="h-3 w-3" />
+                          {t('membersStatePausedQuota')} ({pausedQuotaCount})
                         </span>
                       )}
                       {blockedCount > 0 && (

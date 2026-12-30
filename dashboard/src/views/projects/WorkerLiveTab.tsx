@@ -1,6 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react';
 import { ArrowUp, BookPlus, Check } from 'lucide-react';
-import { swarmApi, type SwarmNode } from '../../api/swarm';
+import { swarmApi, type SwarmMessageKind, type SwarmNode } from '../../api/swarm';
 import { Fellow } from '../../components/Fellow';
 import { MarkdownMessage } from '../../components/MarkdownMessage';
 import { useT } from '../../i18n';
@@ -21,6 +21,23 @@ interface WorkerLiveTabProps {
   steerDraft: string;
   onChangeSteerDraft: (v: string) => void;
   steerInputRef: RefObject<HTMLTextAreaElement | null>;
+}
+
+function kindLabelKey(kind: SwarmMessageKind) {
+  switch (kind) {
+    case 'plan':
+      return 'boardKindPlan' as const;
+    case 'handoff':
+      return 'boardKindHandoff' as const;
+    case 'blocker':
+      return 'boardKindBlocker' as const;
+    case 'review':
+      return 'boardKindReview' as const;
+    case 'summary':
+      return 'boardKindSummary' as const;
+    default:
+      return 'boardKindSteer' as const;
+  }
 }
 
 export function WorkerLiveTab({
@@ -44,8 +61,14 @@ export function WorkerLiveTab({
     setRuleSavedFile(null);
   }, [node.node_key]);
 
+  const lowerNodeKey = node.node_key.toLowerCase();
   const workerMessages = allMessages.filter(
-    (m) => m.from_node === node.node_key || m.to_node === node.node_key || m.to_node === 'all',
+    (m) =>
+      m.from_node === node.node_key ||
+      m.to_node === node.node_key ||
+      m.to_node === 'all' ||
+      (Array.isArray(m.mentions) &&
+        m.mentions.some((tok) => tok.toLowerCase() === lowerNodeKey)),
   );
 
   const submitSteer = async () => {
@@ -81,6 +104,13 @@ export function WorkerLiveTab({
     el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
   }, [steerDraft, steerInputRef]);
 
+  const duplicateCompletedLive = Boolean(
+    live.turn &&
+      live.turn.phase !== 'writing' &&
+      node.summary_md &&
+      live.turn.text.trim() === node.summary_md.trim(),
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="lb-scroll-y flex-1 space-y-4 p-4">
@@ -93,9 +123,9 @@ export function WorkerLiveTab({
               <button
                 type="button"
                 onClick={() => setRuleDraft(`- ${node.summary_md?.split('\n')[0] ?? ''}`.slice(0, 280))}
-                className="inline-flex items-center gap-1 font-mono text-2xs lb-text-muted hover:text-[var(--lb-text)]"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-2xs lb-text-muted hover:text-[var(--lb-text)]"
               >
-                <BookPlus className="h-3 w-3" />
+                <BookPlus className="h-3 w-3 shrink-0" />
                 <span>{t('inspectorMakeRule')}</span>
               </button>
             </div>
@@ -141,7 +171,7 @@ export function WorkerLiveTab({
           </div>
         )}
 
-        {live.turn ? (
+        {live.turn && !duplicateCompletedLive ? (
           <LiveReply
             turn={live.turn}
             steps={[...live.steps]}
@@ -159,7 +189,7 @@ export function WorkerLiveTab({
             }
             bodyClassName="lb-reply neu-well rounded-[var(--lb-radius-card)] p-3.5"
           />
-        ) : live.steps.length > 0 ? (
+        ) : !duplicateCompletedLive && live.steps.length > 0 ? (
           <div className="neu-well rounded-[var(--lb-radius-card)] p-3.5">
             <TurnTrail steps={[...live.steps]} notes={[]} open />
           </div>
@@ -177,29 +207,47 @@ export function WorkerLiveTab({
               {t('inspectorMessagesHeading')}
             </h3>
             <div className="space-y-2">
-              {workerMessages.map((msg) => (
+              {workerMessages.map((msg, idx) => {
+                const postSeq = msg.seq && msg.seq > 0 ? msg.seq : idx + 1;
+                const formatActor = (raw: string) => {
+                  const low = raw.toLowerCase();
+                  if (low === 'coordinator' || low === 'regent') return t('swarmCoordinator');
+                  if (low === 'monitor') return t('membersKindMonitor');
+                  if (low === 'user') return t('boardSenderYou');
+                  return raw;
+                };
+                const isQuotaBlocker =
+                  msg.kind === 'blocker' && /cota|quota/i.test(msg.body);
+                const canMakeRule =
+                  !isQuotaBlocker &&
+                  (msg.kind === 'review' || msg.kind === 'blocker' || msg.kind === 'summary');
+                return (
                 <article
                   key={msg.msg_id}
                   className="neu-well rounded-[var(--lb-radius-btn)] p-2.5 text-xs"
                 >
                   <div className="mb-1 flex items-center justify-between gap-2 font-mono text-2xs">
-                    <span className="lb-text-accent">
-                      {msg.from_node} → {msg.to_node} ({msg.kind})
+                    <span className="flex flex-wrap items-center gap-1.5 lb-text-accent">
+                      <span className="lb-text-dim tabular-nums">#{postSeq}</span>
+                      <span>
+                        {formatActor(msg.from_node)} → @{msg.to_node} · {t(kindLabelKey(msg.kind))}
+                      </span>
                     </span>
-                    {(msg.kind === 'review' || msg.kind === 'blocker' || msg.kind === 'summary') && (
+                    {canMakeRule && (
                       <button
                         type="button"
                         onClick={() => setRuleDraft(`- ${msg.body.split('\n')[0]}`.slice(0, 280))}
-                        className="inline-flex items-center gap-1 lb-text-muted hover:text-[var(--lb-text)]"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap lb-text-muted hover:text-[var(--lb-text)]"
                       >
-                        <BookPlus className="h-3 w-3" />
+                        <BookPlus className="h-3 w-3 shrink-0" />
                         <span>{t('inspectorMakeRule')}</span>
                       </button>
                     )}
                   </div>
                   <p className="whitespace-pre-wrap break-words lb-text">{msg.body}</p>
                 </article>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}

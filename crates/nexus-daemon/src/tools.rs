@@ -15,11 +15,15 @@ use nexus_ledger::{
     NewTrigger, UpsertCronJob,
 };
 use nexus_memory::{content_hash, prune_output, search_memory, write_vault_note};
-use nexus_orchestrator::Schedule;
+use nexus_orchestrator::{
+    PostBoardRequest, RecruitWorkersRequest, Schedule, SwitchModelRequest, infer_member_kind,
+    infer_workspace_mode,
+};
 use nexus_pc::{BrowserAction, OsAction, OsDriver, PcError, RestrictedShell, ShellRequest};
 use nexus_protocol::{
     AutonomyMode, CronKind, EventType, FeedKind, GoalStatus, IdeaStatus, LearningKind, LibraryKind,
-    LibraryStatus, Sensitivity, TriggerKind, new_id,
+    LibraryStatus, Sensitivity, SwarmMemberKind, SwarmMessageKind, SwarmWorkspaceMode, TriggerKind,
+    new_id,
 };
 use nexus_protocol::{lang::pick, os, tr};
 use nexus_security::{PolicyDecision, ScopeGrant, extract_safe_shell_tokens, git_folder_operands};
@@ -173,8 +177,11 @@ pub fn tool_catalog_prompt(mcp_servers: &[String]) -> String {
          - `fs.list` `{{\"path\"?,\"limit\"?}}` — lists files and folders inside $HOME (Tier 0)\n\
          - `code.run_task` `{{\"project_id\",\"objective\",\"require_merge_approval\"?,\"wait\"?}}` — starts a coding agent in an isolated git worktree + 0-token tests + cross-review (Tier 1)\n\
          - `code.task_diff` `{{\"task_id\"}}` — reads a worktree's diff (Tier 0)\n\
-         - `swarm.launch` `{{\"goal\",\"project_id\"?,\"autonomy_mode\"?,\"max_concurrency\"?,\"auto_start\"?,\"source_hint\"?}}` — Regent dispatch: automatically finds the best matching git repository (or creates a managed folderless workspace), recruits domain leaders & 1 focused agent per task using configured routing criteria; plans in `assisted` mode by default (Tier 1; `auto_start:true` is Tier 2)\n\
-         - `swarm.status` `{{\"swarm_id\"?}}` — inspects recent swarms or a specific swarm's workers and blockers (Tier 0)\n\
+         - `swarm.launch` `{{\"goal\",\"project_id\"?,\"autonomy_mode\"?,\"max_concurrency\"?,\"auto_start\"?,\"source_hint\"?}}` — Regent dispatch: automatically finds the best matching git repository (or creates a managed folderless workspace), recruits domain leaders & 1 focused agent per small task (up to 24 workers; `inherit` read-only vs `worktree` edits); plans in `assisted` mode by default (Tier 1; `auto_start:true` is Tier 2)\n\
+         - `swarm.status` `{{\"swarm_id\"?}}` — inspects recent swarms or a specific swarm's workers, board posts and blockers (Tier 0)\n\
+         - `swarm.board_post` `{{\"swarm_id\",\"body\",\"to_node\"?,\"kind\"?}}` — posts a numbered message to a swarm's shared board and wakes `@mentioned` workers (Tier 1)\n\
+         - `swarm.add_worker` `{{\"swarm_id\",\"name\",\"brief\",\"tasks\"?,\"workspace_mode\"?,\"member_kind\"?,\"preferred_source\"?}}` — dynamically recruits 1 worker or a sharded batch (`tasks[]` -> `<name>-1..N`) into an existing swarm (`inherit` read-only: Tier 1; `worktree`: Tier 2)\n\
+         - `swarm.switch_model` `{{\"swarm_id\",\"node_key\",\"preferred_source\",\"model_override\"?,\"wake\"?}}` — switches the provider/model slot of a waiting or quota-paused swarm worker (Tier 1)\n\
          - `shell.exec` `{{\"command\",\"cwd\"?,\"timeout_secs\"?}}` — restricted shell (on macOS Tier 1, autonomous, for reads/queries such as ls/rg/cat/sed/sqlite3 -safe -readonly/git status in a known project, in a sandbox without writing, network or secret files; Tier 2 for writes, scripts, gh, ps and external sends, and for every command on Windows and Linux; catastrophic commands are blocked)\n\
          - `pc.sysinfo` `{{}}` | `pc.screenshot` `{{\"display\"?}}` — diagnostics and a silent screenshot (Tier 0)\n\
          - `pc.os_action` `{{\"action\":\"frontmost_app\"|\"open_app\"|\"notify\"|\"keystroke\"|\"click\",...}}` — native macOS control (Tier 0/2)\n\
@@ -1357,9 +1364,25 @@ pub async fn execute_tool(
                         )];
                         for n in &snap.nodes {
                             lines.push(format!(
-                                "- `{}` [{}] ({}/{}) — {}",
-                                n.node_key, n.stage, n.role, n.preferred_source, n.title
+                                "- `{}` [{}/{}] ({}, {}/{}) — {}",
+                                n.node_key,
+                                n.stage,
+                                n.member_state,
+                                n.workspace_mode,
+                                n.role,
+                                n.preferred_source,
+                                n.title
                             ));
+                        }
+                        if !snap.messages.is_empty() {
+                            if snap.messages.len() >= 500 {
+                                lines.push(format!(
+                                    "Recent board posts: {} (window).",
+                                    snap.messages.len()
+                                ));
+                            } else {
+                                lines.push(format!("Recent board posts: {}.", snap.messages.len()));
+                            }
                         }
                         finalize_output(state, &lines.join("\n"), Vec::new())
                     }
@@ -1454,6 +1477,443 @@ pub async fn execute_tool(
                 }
                 Err((_, msg)) => ToolExecOutcome::Completed {
                     output: format!("error: {msg}"),
+                    artifacts: Vec::new(),
+                },
+            }
+        }
+        "swarm.board_post" => {
+            let swarm_id = arg_str("swarm_id");
+            let body = arg_str("body");
+            if swarm_id.is_empty() || body.is_empty() {
+                return ToolExecOutcome::Completed {
+                    output: "error: `swarm_id` and `body` are required".into(),
+                    artifacts: Vec::new(),
+                };
+            }
+            let to_node = args
+                .get("to_node")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let kind = match args
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match raw.to_ascii_lowercase().parse::<SwarmMessageKind>() {
+                    Ok(k) => k,
+                    Err(_) => {
+                        return ToolExecOutcome::Completed {
+                            output: format!(
+                                "error: invalid `kind` `{raw}` (use plan, handoff, steer, blocker, review or summary)"
+                            ),
+                            artifacts: Vec::new(),
+                        };
+                    }
+                },
+                None => SwarmMessageKind::Steer,
+            };
+            if let Err(out) = eval_policy(
+                state,
+                ctx,
+                &grants,
+                "fs.write_worktree",
+                &format!("swarm.board_post `{swarm_id}`: {}", prune_output(body, 120)),
+                force_approved,
+            ) {
+                return out;
+            }
+            let swarm = match state.ledger.get_swarm(swarm_id).await {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: swarm `{swarm_id}` not found"),
+                        artifacts: Vec::new(),
+                    };
+                }
+                Err(e) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: {e}"),
+                        artifacts: Vec::new(),
+                    };
+                }
+            };
+            let Some(project) = state.resolve_project_spec(&swarm.project_id).await else {
+                return ToolExecOutcome::Completed {
+                    output: format!("error: project `{}` not found", swarm.project_id),
+                    artifacts: Vec::new(),
+                };
+            };
+            if crate::sessions::validate_project_dir(&project.repo_path).is_none() {
+                return ToolExecOutcome::Denied(format!(
+                    "project directory for `{}` is invalid or outside HOME",
+                    swarm.project_id
+                ));
+            }
+            let nodes = match state.ledger.list_swarm_nodes(swarm_id).await {
+                Ok(nodes) => nodes,
+                Err(e) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: {e}"),
+                        artifacts: Vec::new(),
+                    };
+                }
+            };
+            let from_node = if let Some(node) = nodes.into_iter().find(|n| n.task_id == ctx.task_id)
+            {
+                node.node_key
+            } else if ctx.task_id == swarm.root_task_id || ctx.root_task_id == swarm.root_task_id {
+                "coordinator".to_owned()
+            } else {
+                "user".to_owned()
+            };
+            match state
+                .swarm_runner
+                .post_board_message_with_record(
+                    swarm_id,
+                    &project,
+                    PostBoardRequest {
+                        from_node,
+                        to_node,
+                        kind,
+                        body: body.to_owned(),
+                    },
+                )
+                .await
+            {
+                Ok((snap, msg)) => {
+                    let mentions_tag = if msg.mentions.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " mentions=[{}]",
+                            msg.mentions
+                                .iter()
+                                .map(|k| format!("@{k}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    let text = format!(
+                        "Posted #{} to swarm `{}` [{}]{mentions_tag}.",
+                        msg.seq, snap.swarm.swarm_id, snap.swarm.status
+                    );
+                    finalize_output(state, &text, Vec::new())
+                }
+                Err(e) => ToolExecOutcome::Completed {
+                    output: format!("error: {e}"),
+                    artifacts: Vec::new(),
+                },
+            }
+        }
+        "swarm.add_worker" => {
+            let swarm_id = arg_str("swarm_id");
+            let name = arg_str("name");
+            let brief = arg_str("brief");
+            if swarm_id.is_empty() || name.is_empty() || brief.is_empty() {
+                return ToolExecOutcome::Completed {
+                    output: "error: `swarm_id`, `name` and `brief` are required".into(),
+                    artifacts: Vec::new(),
+                };
+            }
+            let tasks: Vec<String> = match args.get("tasks") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect(),
+                Some(_) => {
+                    return ToolExecOutcome::Completed {
+                        output: "error: `tasks` must be an array of strings".into(),
+                        artifacts: Vec::new(),
+                    };
+                }
+            };
+            let owned_paths: Vec<String> = args
+                .get("owned_paths")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let depends_on: Vec<String> = args
+                .get("depends_on")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let workspace_mode = match args
+                .get("workspace_mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match raw.to_ascii_lowercase().parse::<SwarmWorkspaceMode>() {
+                    Ok(mode) => Some(mode),
+                    Err(_) => {
+                        return ToolExecOutcome::Completed {
+                            output: format!(
+                                "error: invalid `workspace_mode` `{raw}` (use inherit or worktree)"
+                            ),
+                            artifacts: Vec::new(),
+                        };
+                    }
+                },
+                None => None,
+            };
+            let member_kind = match args
+                .get("member_kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match raw.to_ascii_lowercase().parse::<SwarmMemberKind>() {
+                    Ok(kind) => Some(kind),
+                    Err(_) => {
+                        return ToolExecOutcome::Completed {
+                            output: format!(
+                                "error: invalid `member_kind` `{raw}` (use coordinator, worker, verifier or monitor)"
+                            ),
+                            artifacts: Vec::new(),
+                        };
+                    }
+                },
+                None => None,
+            };
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let role = args
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let preferred_source = args
+                .get("preferred_source")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+
+            let eff_role = role.as_deref().unwrap_or("coder");
+            let eff_kind = member_kind.unwrap_or_else(|| infer_member_kind(eff_role));
+            let eff_ws = workspace_mode.unwrap_or_else(|| infer_workspace_mode(eff_role, eff_kind));
+            let policy_tool = match eff_ws {
+                SwarmWorkspaceMode::Inherit => "fs.write_worktree",
+                SwarmWorkspaceMode::Worktree => "swarm.add_worker",
+            };
+            let summary = format!(
+                "swarm.add_worker `{swarm_id}` name=`{name}` mode={} count={}: {}{}",
+                eff_ws.as_str(),
+                tasks.len().max(1),
+                prune_output(brief, 120),
+                other_args(args, &["swarm_id", "name", "brief", "workspace_mode"])
+            );
+            if let Err(out) =
+                eval_policy(state, ctx, &grants, policy_tool, &summary, force_approved)
+            {
+                return out;
+            }
+
+            let swarm = match state.ledger.get_swarm(swarm_id).await {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: swarm `{swarm_id}` not found"),
+                        artifacts: Vec::new(),
+                    };
+                }
+                Err(e) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: {e}"),
+                        artifacts: Vec::new(),
+                    };
+                }
+            };
+            let Some(project) = state.resolve_project_spec(&swarm.project_id).await else {
+                return ToolExecOutcome::Completed {
+                    output: format!("error: project `{}` not found", swarm.project_id),
+                    artifacts: Vec::new(),
+                };
+            };
+            if crate::sessions::validate_project_dir(&project.repo_path).is_none() {
+                return ToolExecOutcome::Denied(format!(
+                    "project directory for `{}` is invalid or outside HOME",
+                    swarm.project_id
+                ));
+            }
+            match state
+                .swarm_runner
+                .recruit_workers_with_keys(
+                    swarm_id,
+                    &project,
+                    RecruitWorkersRequest {
+                        name: name.to_owned(),
+                        title,
+                        role,
+                        brief: brief.to_owned(),
+                        tasks,
+                        workspace_mode,
+                        member_kind,
+                        preferred_source,
+                        owned_paths,
+                        depends_on,
+                    },
+                )
+                .await
+            {
+                Ok((snap, recruited_keys)) => {
+                    let added_set: std::collections::HashSet<&str> =
+                        recruited_keys.iter().map(String::as_str).collect();
+                    let added: Vec<String> = snap
+                        .nodes
+                        .iter()
+                        .filter(|n| added_set.contains(n.node_key.as_str()))
+                        .map(|n| {
+                            format!(
+                                "`{}` ({}/{}, {})",
+                                n.node_key, n.workspace_mode, n.member_kind, n.preferred_source
+                            )
+                        })
+                        .collect();
+                    let text = format!(
+                        "Recruited {} worker(s) into swarm `{}` (total={}): [{}].",
+                        recruited_keys.len(),
+                        snap.swarm.swarm_id,
+                        snap.nodes.len(),
+                        added.join(", ")
+                    );
+                    finalize_output(state, &text, Vec::new())
+                }
+                Err(e) => ToolExecOutcome::Completed {
+                    output: format!("error: {e}"),
+                    artifacts: Vec::new(),
+                },
+            }
+        }
+        "swarm.switch_model" => {
+            let swarm_id = arg_str("swarm_id");
+            let node_key = arg_str("node_key");
+            let preferred_source = arg_str("preferred_source");
+            if swarm_id.is_empty() || node_key.is_empty() || preferred_source.is_empty() {
+                return ToolExecOutcome::Completed {
+                    output: "error: `swarm_id`, `node_key` and `preferred_source` are required"
+                        .into(),
+                    artifacts: Vec::new(),
+                };
+            }
+            let model_override = args
+                .get("model_override")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let wake = args.get("wake").and_then(Value::as_bool).unwrap_or(false);
+            let summary = format!(
+                "swarm.switch_model `{swarm_id}`/`{node_key}` -> `{preferred_source}`{}",
+                other_args(args, &["swarm_id", "node_key", "preferred_source"])
+            );
+            if let Err(out) = eval_policy(
+                state,
+                ctx,
+                &grants,
+                "fs.write_worktree",
+                &summary,
+                force_approved,
+            ) {
+                return out;
+            }
+
+            let swarm = match state.ledger.get_swarm(swarm_id).await {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: swarm `{swarm_id}` not found"),
+                        artifacts: Vec::new(),
+                    };
+                }
+                Err(e) => {
+                    return ToolExecOutcome::Completed {
+                        output: format!("error: {e}"),
+                        artifacts: Vec::new(),
+                    };
+                }
+            };
+            let Some(project) = state.resolve_project_spec(&swarm.project_id).await else {
+                return ToolExecOutcome::Completed {
+                    output: format!("error: project `{}` not found", swarm.project_id),
+                    artifacts: Vec::new(),
+                };
+            };
+            if crate::sessions::validate_project_dir(&project.repo_path).is_none() {
+                return ToolExecOutcome::Denied(format!(
+                    "project directory for `{}` is invalid or outside HOME",
+                    swarm.project_id
+                ));
+            }
+            match state
+                .swarm_runner
+                .switch_node_model(
+                    swarm_id,
+                    node_key,
+                    &project,
+                    SwitchModelRequest {
+                        preferred_source: preferred_source.to_owned(),
+                        model_override,
+                        wake,
+                    },
+                )
+                .await
+            {
+                Ok(snap) => {
+                    let target = snap.nodes.iter().find(|n| n.node_key == node_key);
+                    let node_info = target
+                        .map(|n| {
+                            format!(
+                                "source=`{}` override={:?} state={} stage={}",
+                                n.preferred_source, n.model_override, n.member_state, n.stage
+                            )
+                        })
+                        .unwrap_or_else(|| format!("source=`{preferred_source}`"));
+                    let worktree_note = target
+                        .filter(|n| n.workspace_mode == SwarmWorkspaceMode::Worktree)
+                        .and_then(|n| n.model_override.as_deref())
+                        .filter(|ov| {
+                            !ov.is_empty()
+                                && !state.router.config().accounts.slots.contains_key(*ov)
+                        })
+                        .map(|_| {
+                            " (note: worktree workers route by preferred_source or configured slot ID in accounts.slots; arbitrary model_override names apply only to inherit workers)"
+                        })
+                        .unwrap_or("");
+                    let text = format!(
+                        "Switched worker `{node_key}` in swarm `{}`: {node_info}.{worktree_note}",
+                        snap.swarm.swarm_id
+                    );
+                    finalize_output(state, &text, Vec::new())
+                }
+                Err(e) => ToolExecOutcome::Completed {
+                    output: format!("error: {e}"),
                     artifacts: Vec::new(),
                 },
             }
@@ -4369,6 +4829,20 @@ mod tests {
             "ls -la",
         ] {
             assert!(!asks(command, &clean), "`{command}` must stay free");
+        }
+    }
+
+    #[test]
+    fn tool_catalog_prompt_includes_swarm_v2_tools() {
+        let prompt = tool_catalog_prompt(&[]);
+        for name in [
+            "`swarm.launch`",
+            "`swarm.status`",
+            "`swarm.board_post`",
+            "`swarm.add_worker`",
+            "`swarm.switch_model`",
+        ] {
+            assert!(prompt.contains(name), "missing {name} in tool catalog");
         }
     }
 }

@@ -26,6 +26,7 @@ import type {
 } from '../api/swarm';
 import { useT } from '../i18n';
 import { swarmMsg } from '../i18n/messages/swarm';
+import { isStaleApprovalError } from '../utils/useApprovalDecision';
 import { useActiveWritingTaskIds, useLiveTurnForTask, useTaskPlaces, useTurnSteps, type TaskPlace } from '../live/liveTurns';
 import {
   useAllSwarms,
@@ -567,7 +568,11 @@ export function OperationsIsle({
       await api.decideApproval(approvalId, decision, false);
       onRefresh();
     } catch (err) {
-      setApprovalError(err instanceof Error ? err.message : String(err));
+      if (isStaleApprovalError(err)) {
+        setApprovalError(null);
+      } else {
+        setApprovalError(err instanceof Error ? err.message : String(err));
+      }
       onRefresh();
     } finally {
       setBusyApprovalId(null);

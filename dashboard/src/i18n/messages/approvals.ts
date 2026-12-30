@@ -25,6 +25,7 @@ export const approvalsMsg = defineMessages({
     approvedResumed: 'Action approved. theONEBOT has resumed the work.',
     rejectedSafely: 'Action rejected safely.',
     decisionFailed: 'Could not record your decision.',
+    approvalAlreadyResolved: 'This approval was already resolved or superseded. List refreshed.',
   },
   pt: {
     pendingTitle: 'Aprovações pendentes',
@@ -50,5 +51,6 @@ export const approvalsMsg = defineMessages({
     approvedResumed: 'Ação aprovada. O theONEBOT já retomou o trabalho.',
     rejectedSafely: 'Ação recusada com segurança.',
     decisionFailed: 'Não foi possível registrar sua decisão.',
+    approvalAlreadyResolved: 'Esta aprovação já foi resolvida ou substituída. Lista atualizada.',
   },
 });

@@ -350,13 +350,94 @@ impl WorktreeManager {
             )));
         }
 
-        let status = run_git(&repo_canon, &["status", "--porcelain=v1"]).await?;
-        if !status.trim().is_empty() {
+        // 1. Refuse if the index has staged changes (git merge would sweep them into the merge commit).
+        let staged = run_git(&repo_canon, &["diff", "--cached", "--name-only", "-z"]).await?;
+        let staged_files: Vec<&str> = staged.split('\0').filter(|s| !s.is_empty()).collect();
+        if !staged_files.is_empty() {
+            let preview = staged_files
+                .iter()
+                .take(4)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(WorktreeError::Git(format!(
-                "target repository `{}` has uncommitted changes; clean or stash before merging `{branch_name}`",
+                "target repository `{}` has staged uncommitted changes ({preview}); commit or unstage before merging `{branch_name}`",
                 repo_canon.display()
             )));
         }
+
+        // 2. Allow unrelated unstaged/untracked WIP in the target repo, while refusing
+        //    whenever any dirty, untracked, or gitignored local path overlaps with a file
+        //    touched by `branch_name` (Git's default merge can silently overwrite ignored files).
+        let branch_diff_raw = run_git(
+            &repo_canon,
+            &["diff", "--name-only", "-z", &format!("HEAD...{actual_sha}")],
+        )
+        .await?;
+        let branch_files: Vec<String> = branch_diff_raw
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(normalize_git_path)
+            .collect();
+
+        let status_z = run_git(&repo_canon, &["status", "--porcelain=v1", "-uall", "-z"]).await?;
+        let dirty_files = parse_porcelain_z_paths(&status_z);
+        let mut overlapping: Vec<String> = Vec::new();
+        for dirty in &dirty_files {
+            if branch_files.iter().any(|bf| paths_overlap(dirty, bf)) {
+                overlapping.push(dirty.clone());
+            }
+        }
+        // Check gitignored local files at or under any path touched by `branch_name`,
+        // plus non-directory ancestor collisions (e.g. local ignored file `temp` vs `temp/a.json`).
+        if !branch_files.is_empty() {
+            for chunk in branch_files.chunks(200) {
+                let mut args: Vec<&str> = vec![
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                ];
+                args.extend(chunk.iter().map(String::as_str));
+                if let Ok(ignored_z) = run_git(&repo_canon, &args).await {
+                    for p in ignored_z.split('\0').filter(|s| !s.is_empty()) {
+                        overlapping.push(normalize_git_path(p));
+                    }
+                }
+            }
+            for bf in &branch_files {
+                let mut ancestor = Path::new(bf).parent();
+                while let Some(dir) = ancestor {
+                    let s = dir.to_string_lossy();
+                    if s.is_empty() {
+                        break;
+                    }
+                    if let Ok(meta) = std::fs::symlink_metadata(repo_canon.join(dir))
+                        && !meta.is_dir()
+                    {
+                        overlapping.push(normalize_git_path(&s));
+                    }
+                    ancestor = dir.parent();
+                }
+            }
+        }
+        if !overlapping.is_empty() {
+            overlapping.sort();
+            overlapping.dedup();
+            let preview = overlapping
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(WorktreeError::Git(format!(
+                "target repository `{}` has uncommitted changes in overlapping file(s) ({preview}); clean or stash before merging `{branch_name}`",
+                repo_canon.display()
+            )));
+        }
+
         if let Err(err) = run_git(
             &repo_canon,
             &["merge", "--no-ff", "-m", commit_message, "--", &actual_sha],
@@ -812,6 +893,55 @@ fn git_cmd(cwd: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+fn normalize_git_path(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        path.replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_owned()
+    }
+}
+
+fn parse_porcelain_z_paths(status_z: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut iter = status_z.split('\0');
+    while let Some(entry) = iter.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let code = &entry[..2];
+        let path = normalize_git_path(&entry[3..]);
+        if !path.is_empty() {
+            paths.push(path);
+        }
+        // Renames/copies emit an extra NUL-terminated source path right after destination.
+        if (code.starts_with('R')
+            || code.starts_with('C')
+            || code.ends_with('R')
+            || code.ends_with('C'))
+            && let Some(orig) = iter.next()
+        {
+            let orig_norm = normalize_git_path(orig);
+            if !orig_norm.is_empty() {
+                paths.push(orig_norm);
+            }
+        }
+    }
+    paths
+}
+
+fn paths_overlap(a: &str, b: &str) -> bool {
+    let a = a.trim_end_matches('/');
+    let b = b.trim_end_matches('/');
+    if a == b {
+        return true;
+    }
+    a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'))
+        || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('/'))
+}
+
 async fn run_git(cwd: &Path, args: &[&str]) -> Result<String, WorktreeError> {
     let out = git_cmd(cwd, args).output().await?;
     if out.status.success() {
@@ -992,29 +1122,116 @@ mod tests {
                 .is_err()
         );
 
-        // Rejects dirty target repo.
-        std::fs::write(repo.join("untracked.tmp"), "dirty\n").unwrap();
-        assert!(
-            WorktreeManager::merge_branch(&repo, &wt.branch_name, "merge blocked")
-                .await
-                .is_err()
-        );
-        std::fs::remove_file(repo.join("untracked.tmp")).unwrap();
+        // Rejects overlapping uncommitted file in target repo (same path touched by branch).
+        std::fs::write(repo.join("feature.txt"), "local overlapping edit\n").unwrap();
+        let err_overlap = WorktreeManager::merge_branch(&repo, &wt.branch_name, "merge blocked")
+            .await
+            .expect_err("overlapping dirty file must block merge");
+        assert!(err_overlap.to_string().contains("overlapping"));
+        std::fs::remove_file(repo.join("feature.txt")).unwrap();
 
-        // Clean merge succeeds and lands the file in the main repo.
-        let merge_sha = WorktreeManager::merge_branch(&repo, &wt.branch_name, "merge tsk_merge_ok")
+        // Rejects staged changes in index even on an unrelated file.
+        std::fs::write(repo.join("hello.txt"), "staged wip\n").unwrap();
+        run_git(&repo, &["add", "hello.txt"]).await.unwrap();
+        let err_staged = WorktreeManager::merge_branch(&repo, &wt.branch_name, "merge blocked")
+            .await
+            .expect_err("staged changes must block merge");
+        assert!(err_staged.to_string().contains("staged"));
+        run_git(&repo, &["reset", "HEAD", "--", "hello.txt"])
             .await
             .unwrap();
+
+        // Allows unrelated unstaged modification AND unrelated untracked file, preserving both untouched!
+        std::fs::write(repo.join("untracked.tmp"), "keep untracked\n").unwrap();
+        let merge_sha = WorktreeManager::merge_branch(&repo, &wt.branch_name, "merge tsk_merge_ok")
+            .await
+            .expect("merge with only unrelated dirty files should succeed");
         assert!(!merge_sha.is_empty());
         assert_eq!(
             std::fs::read_to_string(repo.join("feature.txt")).unwrap(),
             "autonomous feature\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("hello.txt")).unwrap(),
+            "staged wip\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("untracked.tmp")).unwrap(),
+            "keep untracked\n"
         );
 
         WorktreeManager::remove(&repo, &wt.worktree_path, Some(&wt.branch_name), true)
             .await
             .unwrap();
         assert!(!wt.worktree_path.exists());
+    }
+
+    #[tokio::test]
+    async fn merge_branch_blocks_overlapping_gitignored_file_and_preserves_literal_backslash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo).await;
+        std::fs::write(repo.join(".gitignore"), "ignored_dir/\n").unwrap();
+        run_git(&repo, &["add", ".gitignore"]).await.unwrap();
+        run_git(&repo, &["commit", "-m", "add gitignore"])
+            .await
+            .unwrap();
+
+        let mgr = WorktreeManager::new(tmp.path().join("worktrees"));
+        let wt = mgr.create(&repo, "tsk_ignored_guard").await.unwrap();
+        std::fs::create_dir_all(wt.worktree_path.join("ignored_dir")).unwrap();
+        std::fs::write(
+            wt.worktree_path.join("ignored_dir/report.json"),
+            "{\"from\":\"branch\"}\n",
+        )
+        .unwrap();
+        run_git(
+            &wt.worktree_path,
+            &["add", "-f", "ignored_dir/report.json"],
+        )
+        .await
+        .unwrap();
+        run_git(&wt.worktree_path, &["commit", "-m", "force add ignored"])
+            .await
+            .unwrap();
+
+        // Create BOTH an unrelated sibling ignored file and an overlapping ignored file in main.
+        std::fs::create_dir_all(repo.join("ignored_dir")).unwrap();
+        std::fs::write(repo.join("ignored_dir/keep.json"), "keep-me\n").unwrap();
+        std::fs::write(repo.join("ignored_dir/report.json"), "local-precious\n").unwrap();
+
+        let err = WorktreeManager::merge_branch(&repo, &wt.branch_name, "must reject ignored")
+            .await
+            .expect_err("overlapping ignored file must block merge instead of being overwritten");
+        assert!(err.to_string().contains("overlapping"));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("ignored_dir/report.json")).unwrap(),
+            "local-precious\n"
+        );
+
+        // Removing only the overlapping ignored file allows merge while preserving sibling ignored file.
+        std::fs::remove_file(repo.join("ignored_dir/report.json")).unwrap();
+        let merged = WorktreeManager::merge_branch(&repo, &wt.branch_name, "merge ok")
+            .await
+            .expect("sibling ignored file must not block merge");
+        assert!(!merged.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("ignored_dir/keep.json")).unwrap(),
+            "keep-me\n"
+        );
+
+        // POSIX literal backslash filename does not collide with `a/b`.
+        #[cfg(not(windows))]
+        {
+            let parsed = parse_porcelain_z_paths("?? a\\b\0");
+            assert_eq!(parsed, vec!["a\\b"]);
+            assert!(!paths_overlap(&parsed[0], "a/b"));
+        }
+
+        WorktreeManager::remove(&repo, &wt.worktree_path, Some(&wt.branch_name), true)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

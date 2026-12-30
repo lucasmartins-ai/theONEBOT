@@ -25,6 +25,12 @@ export type SwarmMessageKind = 'plan' | 'handoff' | 'steer' | 'blocker' | 'revie
 
 export type SwarmPreferredSource = 'auto' | 'claude' | 'codex' | 'grok' | 'antigravity';
 
+export type SwarmWorkspaceMode = 'inherit' | 'worktree';
+
+export type SwarmMemberKind = 'coordinator' | 'worker' | 'verifier' | 'monitor';
+
+export type SwarmMemberState = 'working' | 'waiting' | 'paused_quota' | 'done' | 'killed';
+
 export interface SwarmRecord {
   swarm_id: string;
   project_id: string;
@@ -59,6 +65,9 @@ export interface SwarmNodePreview {
   title: string;
   stage: SwarmNodeStage;
   preferred_source: string;
+  workspace_mode?: SwarmWorkspaceMode;
+  member_kind?: SwarmMemberKind;
+  member_state?: SwarmMemberState;
   updated_at: number;
 }
 
@@ -79,6 +88,11 @@ export interface SwarmNode {
   depends_on: string[];
   preferred_source: string;
   stage: SwarmNodeStage;
+  workspace_mode?: SwarmWorkspaceMode;
+  member_kind?: SwarmMemberKind;
+  member_state?: SwarmMemberState;
+  model_override?: string | null;
+  last_read_seq?: number;
   summary_md?: string | null;
   sort_order: number;
   created_at: number;
@@ -92,6 +106,8 @@ export interface SwarmMessage {
   to_node: string;
   kind: SwarmMessageKind;
   body: string;
+  seq?: number;
+  mentions?: string[];
   created_at: number;
 }
 
@@ -129,6 +145,34 @@ export interface PlannedNodeInput {
   owned_paths: string[];
   depends_on: string[];
   preferred_source: string;
+  workspace_mode?: SwarmWorkspaceMode;
+  member_kind?: SwarmMemberKind;
+}
+
+export interface PostBoardMessageInput {
+  body: string;
+  to_node?: string;
+  kind?: SwarmMessageKind;
+  from_node?: string;
+}
+
+export interface RecruitWorkersInput {
+  name: string;
+  title?: string;
+  role?: string;
+  brief: string;
+  tasks?: string[];
+  workspace_mode?: SwarmWorkspaceMode;
+  member_kind?: SwarmMemberKind;
+  preferred_source?: string;
+  owned_paths?: string[];
+  depends_on?: string[];
+}
+
+export interface SwitchNodeModelInput {
+  preferred_source: string;
+  model_override?: string | null;
+  wake?: boolean;
 }
 
 export interface CreateSwarmInput {
@@ -238,6 +282,30 @@ export const swarmApi = {
       method: 'POST',
       body: JSON.stringify({ nodes: nodes ?? null }),
     }),
+
+  postBoardMessage: (swarmId: string, body: PostBoardMessageInput) =>
+    call<SwarmSnapshot>(`/api/v1/swarms/${encodeURIComponent(swarmId)}/board`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  recruitWorkers: (swarmId: string, body: RecruitWorkersInput) =>
+    call<SwarmSnapshot>(`/api/v1/swarms/${encodeURIComponent(swarmId)}/workers`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  switchNodeModel: (swarmId: string, nodeKey: string, body: SwitchNodeModelInput) =>
+    call<SwarmSnapshot>(
+      `/api/v1/swarms/${encodeURIComponent(swarmId)}/nodes/${encodeURIComponent(nodeKey)}/model`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  killNode: (swarmId: string, nodeKey: string) =>
+    call<SwarmSnapshot>(
+      `/api/v1/swarms/${encodeURIComponent(swarmId)}/nodes/${encodeURIComponent(nodeKey)}/kill`,
+      { method: 'POST' },
+    ),
 
   steerNode: (swarmId: string, nodeKey: string, message: string) =>
     call<SwarmSnapshot>(

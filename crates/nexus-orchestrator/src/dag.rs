@@ -628,18 +628,76 @@ impl DagOrchestrator {
                     cb(PipelineStage::Reviewing);
                 }
                 let diff = WorktreeManager::diff(&handle.worktree_path, &cp.base_sha).await?;
+
+                // Deterministic 0-token bounce if worker wrote nothing tracked (e.g. gitignored path),
+                // and fail cleanly on the final round instead of requesting approval for an empty diff.
+                if diff.files_changed.is_empty() {
+                    if cp.round + 1 < max_rounds {
+                        cp.round += 1;
+                        cp.last_feedback = Some(
+                            "No tracked file changes were detected in `git diff` / `git status`. \
+                             Make sure your deliverable files exist inside this worktree and are NOT \
+                             ignored by `.gitignore` (check with `git status`; if your assigned path is \
+                             gitignored, write under a tracked folder or stage it with `git add -f`)."
+                                .to_owned(),
+                        );
+                        cp.stage = PipelineStage::Coding;
+                        if !self
+                            .persist_checkpoint(task_id, TaskStatus::Running, &cp, None)
+                            .await?
+                        {
+                            return Ok(CodeTaskOutcome::Cancelled {
+                                task_id: task_id.to_owned(),
+                            });
+                        }
+                        continue;
+                    }
+                    let reason = format!(
+                        "no tracked file changes were produced after {} round(s) (check `.gitignore` or `owned_paths`)",
+                        cp.round + 1
+                    );
+                    self.fail_task(task_id, &reason).await?;
+                    return Ok(CodeTaskOutcome::Failed {
+                        task_id: task_id.to_owned(),
+                        reason,
+                    });
+                }
+
+                const REVIEW_PATCH_MAX_BYTES: usize = 48_000;
+                let pruned_patch = prune_utf8_bytes(&diff.patch, REVIEW_PATCH_MAX_BYTES);
+                let was_pruned = diff.truncated || pruned_patch.len() < diff.patch.len();
+                let prune_note = if was_pruned {
+                    "\nNote: the diff below was excerpted due to size cap. Do NOT reject solely because lines were pruned; evaluate the visible structure, safety, and whether the deliverable satisfies the objective."
+                } else {
+                    ""
+                };
                 let review_prompt = self
                     .dlp
                     .redact(&format!(
                         "Review the following diff for objective: {}\n\
-                         Start your first line with `APPROVED` or `CHANGES_REQUESTED` followed by concise findings.\n\n\
+                         Start your first line with `APPROVED` or `CHANGES_REQUESTED` followed by concise findings.{}\n\n\
                          Files: {:?}\nTruncated: {}\n```diff\n{}\n```",
                         task.objective,
+                        prune_note,
                         diff.files_changed,
-                        diff.truncated,
-                        prune_output(&diff.patch, 14_000)
+                        was_pruned,
+                        pruned_patch
                     ))?
                     .text;
+
+                // Only use the pragmatic report prompt when EVERY changed file is a strictly
+                // non-executable prose/report file (never config/manifest JSON or source code).
+                let is_report_or_research = !diff.files_changed.is_empty()
+                    && diff
+                        .files_changed
+                        .iter()
+                        .all(|f| is_non_code_report_path(f));
+
+                let reviewer_system = if is_report_or_research {
+                    "You are a pragmatic cross-family reviewer for an audit, research, or documentation task. Approve unless there is a missing deliverable, broken format, fabricated data, or leaked secret. Do NOT reject over optional null fields, size excerpts, or stylistic nitpicks."
+                } else {
+                    "You are a strict cross-family code reviewer. Be concise and objective. Focus on real bugs, security issues, and objective fulfillment; do NOT reject solely because a large diff was excerpted."
+                };
 
                 let reviewer_override = project.role_overrides.get("reviewer").map(Vec::as_slice);
                 let query = RouteQuery {
@@ -651,10 +709,7 @@ impl DagOrchestrator {
                     sensitivity: task.sensitivity,
                 };
                 let req = ChatRequest {
-                    system: Some(
-                        "You are a strict cross-family code reviewer. Be concise and objective."
-                            .to_owned(),
-                    ),
+                    system: Some(reviewer_system.to_owned()),
                     messages: vec![Message::user(review_prompt)],
                     ..ChatRequest::default()
                 };
@@ -923,12 +978,14 @@ impl DagOrchestrator {
         }
         if !self
             .ledger
-            .has_approved_tool(task_id, "git.merge_main")
+            .has_approved_merge_head(task_id, cp.approved_head_sha.as_deref())
             .await?
         {
             return Err(OrchestratorError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                format!("task `{task_id}` has no APPROVED git.merge_main record"),
+                format!(
+                    "task `{task_id}` has no APPROVED git.merge_main record matching current head"
+                ),
             )));
         }
         let branch_name = cp
@@ -1189,10 +1246,15 @@ impl DagOrchestrator {
                     });
                 }
                 Err(e) => {
-                    // Reset any partial edits left by the failed worker so the
-                    // fallback family starts from a clean base and never leaks
-                    // unattributed edits from another model family.
-                    if cp.round == 0 {
+                    // Reset any partial edits left by the failed first-pass worker only when the
+                    // worktree has no prior committed/steered work, so retrying/steering never
+                    // discards earlier worker edits on slot failover.
+                    let fresh_first_attempt = cp.round == 0
+                        && cp.last_feedback.is_none()
+                        && cp.author_family.is_none()
+                        && WorktreeManager::head_sha(wt_path).await.ok().as_deref()
+                            == Some(cp.base_sha.as_str());
+                    if fresh_first_attempt {
                         let _ = WorktreeManager::reset_clean(wt_path, &cp.base_sha).await;
                     }
                     let until = breaker::record_failure(
@@ -1416,8 +1478,77 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> String 
     String::from_utf8_lossy(&kept).into_owned()
 }
 
-/// Fail-closed verdict check: requires an explicit leading `APPROVED` token and
-/// rejects empty responses or any response mentioning `CHANGES_REQUESTED`.
+/// Prunes `text` to stay strictly within `max_bytes` UTF-8 bytes while preserving
+/// the smart head/tail/error lines from [`prune_output`].
+fn prune_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let char_pruned = prune_output(text, max_bytes);
+    if char_pruned.len() <= max_bytes {
+        return char_pruned;
+    }
+    let marker = "\n...[truncated]...\n";
+    if max_bytes <= marker.len() + 8 {
+        let mut end = max_bytes.min(char_pruned.len());
+        while end > 0 && !char_pruned.is_char_boundary(end) {
+            end -= 1;
+        }
+        return char_pruned[..end].to_owned();
+    }
+    let budget = max_bytes - marker.len();
+    let head_budget = (budget * 2) / 3;
+    let tail_budget = budget - head_budget;
+    let mut head_end = head_budget.min(char_pruned.len());
+    while head_end > 0 && !char_pruned.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = char_pruned.len().saturating_sub(tail_budget);
+    while tail_start < char_pruned.len() && !char_pruned.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    format!(
+        "{}{}{}",
+        &char_pruned[..head_end],
+        marker,
+        &char_pruned[tail_start..]
+    )
+}
+
+/// Returns `true` only for clearly non-executable prose or data report files
+/// (excluding hidden/config dirs, manifests, lockfiles, and config/settings JSON).
+fn is_non_code_report_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(&file_name) = segments.last() else {
+        return false;
+    };
+    if segments.iter().any(|seg| {
+        seg.starts_with('.')
+            || matches!(
+                *seg,
+                "config" | "configs" | "scripts" | "src" | "crates" | "migrations"
+            )
+    }) {
+        return false;
+    }
+    if [".md", ".txt", ".csv"]
+        .iter()
+        .any(|ext| file_name.ends_with(ext))
+    {
+        return true;
+    }
+    if file_name.ends_with(".json") {
+        let forbidden_tokens = [
+            "package", "tsconfig", "jsconfig", "config", "settings", "mcp", "manifest", "lock",
+            "policy", "accounts", "routing", "projects", "composer", "vercel", "wrangler",
+            "firebase", "deno", "turbo", "nx", "schema",
+        ];
+        return !forbidden_tokens.iter().any(|tok| file_name.contains(tok));
+    }
+    false
+}
+
 fn is_review_approved(text: &str) -> bool {
     let first = text
         .lines()
@@ -1820,5 +1951,25 @@ chain = ["codex-sub"]
                 .await
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn non_code_report_classifier_and_utf8_byte_pruner_protect_manifests_and_multibyte_caps() {
+        assert!(is_non_code_report_path("reports/mac-checkup/health.json"));
+        assert!(is_non_code_report_path("docs/audit.md"));
+        assert!(is_non_code_report_path("notes/summary.txt"));
+
+        assert!(!is_non_code_report_path("package.json"));
+        assert!(!is_non_code_report_path(".mcp.json"));
+        assert!(!is_non_code_report_path("config/settings.json"));
+        assert!(!is_non_code_report_path(".github/workflows/ci.yml"));
+        assert!(!is_non_code_report_path("Cargo.toml"));
+        assert!(!is_non_code_report_path("src/auth.rs"));
+
+        // 30_000 CJK chars = 90_000 UTF-8 bytes -> must stay strictly <= 48_000 bytes!
+        let cjk = "中".repeat(30_000);
+        let pruned = prune_utf8_bytes(&cjk, 48_000);
+        assert!(pruned.len() <= 48_000, "byte len was {}", pruned.len());
+        assert!(pruned.len() < cjk.len());
     }
 }
