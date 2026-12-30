@@ -1,21 +1,21 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
-  Brain,
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  FileText,
-  Lightbulb,
-  Moon,
-  Pin,
-  RefreshCw,
-  ShieldAlert,
-  Sparkles,
-  Sun,
-  Target,
-  XCircle,
-} from 'lucide-react';
+  ActivityIcon,
+  CheckIcon,
+  CheckRingIcon,
+  ChevronRightIcon,
+  CloseRingIcon,
+  FileTextIcon,
+  GoalsIcon,
+  IdeasIcon,
+  LearningIcon,
+  MoonIcon,
+  PinIcon,
+  RefreshIcon,
+  ShieldAlertIcon,
+  SunIcon,
+  WarningIcon,
+} from '../components/icons/OnebotIcons';
 import { api, type ApprovalItem, type FeedItem } from '../api/client';
 import { MascotBody } from '../components/CompanionMascot';
 import { MarkdownMessage } from '../components/MarkdownMessage';
@@ -44,17 +44,17 @@ type FeedFilter = 'all' | 'recaps' | 'alerts' | 'learnings';
 function kindMeta(kind: FeedItem['kind']) {
   switch (kind) {
     case 'recap_morning':
-      return { label: 'kindMorning' as FeedKey, icon: Sun, tone: 'lb-badge-warn' };
+      return { label: 'kindMorning' as FeedKey, icon: SunIcon, tone: 'lb-badge-warn' };
     case 'recap_evening':
-      return { label: 'kindEvening' as FeedKey, icon: Moon, tone: 'lb-badge-neutral' };
+      return { label: 'kindEvening' as FeedKey, icon: MoonIcon, tone: 'lb-badge-neutral' };
     case 'alert':
-      return { label: 'kindAlert' as FeedKey, icon: AlertTriangle, tone: 'lb-badge-err' };
+      return { label: 'kindAlert' as FeedKey, icon: WarningIcon, tone: 'lb-badge-err' };
     case 'learning':
-      return { label: 'kindLearning' as FeedKey, icon: Brain, tone: 'lb-badge-ok' };
+      return { label: 'kindLearning' as FeedKey, icon: LearningIcon, tone: 'lb-badge-ok' };
     case 'milestone':
-      return { label: 'kindMilestone' as FeedKey, icon: Target, tone: 'lb-badge-ok' };
+      return { label: 'kindMilestone' as FeedKey, icon: GoalsIcon, tone: 'lb-badge-ok' };
     default:
-      return { label: 'kindSignal' as FeedKey, icon: Sparkles, tone: 'lb-badge-neutral' };
+      return { label: 'kindSignal' as FeedKey, icon: ActivityIcon, tone: 'lb-badge-neutral' };
   }
 }
 
@@ -137,20 +137,18 @@ export function FeedView({
     return (
       <li
         key={item.item_id}
-        className={`neu-panel lb-animate-in p-4 transition ${
-          unread ? 'border-amber-400/30' : ''
-        }`}
+        className="neu-panel lb-animate-in p-4"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`lb-tag ${meta.tone}`}
             >
-              <Icon className="h-3 w-3" />
+              <Icon className="h-4 w-4" />
               <span>{t(meta.label)}</span>
             </span>
-            {unread && <span className="h-2 w-2 rounded-full bg-amber-400" title={t('unread')} />}
-            {item.pinned && <span className="text-2xs font-medium lb-text-accent">{t('pinned')}</span>}
+            {unread && <span className="h-2 w-2 rounded-full bg-[var(--lb-accent)]" title={t('unread')} />}
+            {item.pinned && <span className="text-2xs font-medium lb-text-dim">{t('pinned')}</span>}
           </div>
           <span className="shrink-0 text-xs lb-text-dim tabular-nums">
             {fmtRelativePast(item.created_at)}
@@ -163,14 +161,14 @@ export function FeedView({
           <MarkdownMessage content={item.body_md} />
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--lb-border)] pt-2.5">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           {item.linked_library_id && (
             <button
               type="button"
               onClick={() => onOpenLibrary(item.linked_library_id!)}
-              className="neu-btn inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium lb-text-accent"
+              className="lb-quiet-btn -ml-2.5"
             >
-              <FileText className="h-3.5 w-3.5" />
+              <FileTextIcon className="h-4 w-4" />
               <span>{t('openInLibrary')}</span>
             </button>
           )}
@@ -178,9 +176,9 @@ export function FeedView({
             <button
               type="button"
               onClick={() => onOpenIdea(item.linked_idea_id!)}
-              className="neu-btn inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+              className="lb-quiet-btn -ml-2.5"
             >
-              <Lightbulb className="h-3.5 w-3.5 lb-text-accent" />
+              <IdeasIcon className="h-4 w-4 lb-text-dim" />
               <span>{t('viewIdea')}</span>
             </button>
           )}
@@ -188,9 +186,9 @@ export function FeedView({
             <button
               type="button"
               onClick={onOpenGoal}
-              className="neu-btn inline-flex min-h-[38px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
+              className="lb-quiet-btn -ml-2.5"
             >
-              <Target className="h-3.5 w-3.5 lb-text-accent" />
+              <GoalsIcon className="h-4 w-4 lb-text-dim" />
               <span>{t('viewGoal')}</span>
             </button>
           )}
@@ -201,11 +199,10 @@ export function FeedView({
               disabled={busyId === item.item_id}
               onClick={() => void togglePin(item)}
               aria-label={item.pinned ? t('unpin') : t('pin')}
-              className={`neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl ${
-                item.pinned ? 'lb-text-accent' : 'lb-text-dim'
-              }`}
+              aria-pressed={item.pinned}
+              className="lb-icon-btn"
             >
-              <Pin className="h-3.5 w-3.5" />
+              <PinIcon className="h-4 w-4" />
             </button>
             {unread && (
               <button
@@ -213,9 +210,9 @@ export function FeedView({
                 disabled={busyId === item.item_id}
                 onClick={() => void markRead(item.item_id)}
                 aria-label={t('markRead')}
-                className="neu-btn inline-flex h-9 pointer-coarse:h-11 items-center gap-1 px-2.5 text-xs lb-text-muted"
+                className="lb-quiet-btn"
               >
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <CheckIcon className="h-4 w-4" />
                 <span>{t('read')}</span>
               </button>
             )}
@@ -229,21 +226,18 @@ export function FeedView({
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-4">
         <div className="flex items-start justify-between gap-3 px-0.5">
-          <div>
-            <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navFeed')}</h2>
-            <p className="mt-0.5 text-xs lb-text-muted tabular-nums">
+          <p className="self-center text-sm lb-text-muted tabular-nums">
               {lastPulseAt
                 ? t('lastRead', { when: fmtRelativePast(lastPulseAt) })
                 : t('subtitle')}
             </p>
-          </div>
           <button
             type="button"
             disabled={pulsing}
             onClick={() => void onPulseNow()}
-            className="neu-btn-gold inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-60"
+            className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-4 py-2 text-xs font-medium disabled:opacity-60"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${pulsing ? 'animate-spin' : ''}`} />
+            <RefreshIcon className={`h-4 w-4 ${pulsing ? 'animate-spin' : ''}`} />
             <span>{pulsing ? t('refreshing') : t('refresh')}</span>
           </button>
         </div>
@@ -284,11 +278,11 @@ export function FeedView({
               return (
                 <div
                   key={a.approval_id}
-                  className="neu-panel lb-animate-in border-amber-400/40 p-4"
+                  className="neu-well lb-animate-in p-4"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="lb-tag lb-badge-warn">
-                      <ShieldAlert className="h-3.5 w-3.5" />
+                      <ShieldAlertIcon className="h-4 w-4" />
                       <span>{t('approvalLabel', { tool: friendlyToolLabel(a.tool_name) })}</span>
                     </span>
                     <span className="text-xs lb-text-dim tabular-nums">
@@ -305,16 +299,16 @@ export function FeedView({
                       onClick={() => void decideApproval(a.approval_id, 'APPROVED')}
                       className="neu-btn-gold inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-50"
                     >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <CheckRingIcon className="h-4 w-4" />
                       <span>{c('approve')}</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void decideApproval(a.approval_id, 'REJECTED')}
-                      className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-400 disabled:opacity-50"
+                      className="neu-btn inline-flex min-h-[42px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[var(--lb-danger)] disabled:opacity-50"
                     >
-                      <XCircle className="h-3.5 w-3.5" />
+                      <CloseRingIcon className="h-4 w-4" />
                       <span>{c('reject')}</span>
                     </button>
                   </div>
@@ -338,7 +332,7 @@ export function FeedView({
               onClick={() => void onPulseNow()}
               className="neu-btn-gold mt-5 inline-flex min-h-[46px] items-center gap-2 px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
             >
-              <RefreshCw className={`h-4 w-4 ${pulsing ? 'animate-spin' : ''}`} />
+              <RefreshIcon className={`h-4 w-4 ${pulsing ? 'animate-spin' : ''}`} />
               <span>{pulsing ? t('readingSignals') : t('generateFirst')}</span>
             </button>
             )}
@@ -353,10 +347,10 @@ export function FeedView({
               <details className="lb-disclosure">
                 <summary>
                   <span className="inline-flex items-center gap-2">
-                    <ChevronRight className="lb-disclosure-chev h-4 w-4 lb-text-dim" />
+                    <ChevronRightIcon className="lb-disclosure-chev h-4 w-4 lb-text-dim" />
                     <span className="font-medium">{t('readEarlier')}</span>
                   </span>
-                  <span className="font-mono text-xs lb-text-dim tabular-nums">
+                  <span className="text-xs lb-text-dim tabular-nums">
                     {t('itemCount', { n: earlierReadFeed.length })}
                   </span>
                 </summary>

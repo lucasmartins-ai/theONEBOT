@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  CheckCircle2,
-  ChevronDown,
-  ExternalLink,
-  X,
-  XCircle,
-  Zap,
-} from 'lucide-react';
+  BoltIcon,
+  CheckRingIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CloseRingIcon,
+  ExternalIcon,
+} from './icons/OnebotIcons';
 import type { ApprovalItem } from '../api/client';
 import { Fellow } from './Fellow';
 import { approvalLine, approvalReason, fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
@@ -84,10 +84,10 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
         role="dialog"
         tabIndex={-1}
         aria-label={t('pendingTitle')}
-        className="neu-panel lb-animate-in fixed inset-x-0 bottom-0 z-50 flex max-h-[82dvh] flex-col overflow-hidden !rounded-b-none focus:outline-none md:inset-x-auto md:bottom-auto md:right-4 md:top-[4.2rem] md:max-h-[min(78vh,40rem)] md:w-[26rem] md:!rounded-b-[var(--lb-radius-panel)]"
+        className="lb-menu lb-animate-in fixed inset-x-0 bottom-0 z-50 flex max-h-[82dvh] flex-col overflow-hidden !rounded-b-none !p-0 md:inset-x-auto md:bottom-auto md:right-4 md:top-[56px] md:max-h-[min(78vh,40rem)] md:w-[26rem] md:!rounded-b-[12px]"
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
       >
-        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-[var(--lb-border-strong)] md:hidden" />
+        <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-[2px] bg-[var(--lb-border-strong)] md:hidden" />
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--lb-border)] px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
             <Fellow archetype="nib" mood={approvals.length > 0 ? 'waiting' : 'idle'} size={28} className="-my-1" />
@@ -103,17 +103,17 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
               onClick={onOpenFull}
               title={t('openApprovalsPage')}
               aria-label={t('openApprovalsPage')}
-              className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center"
+              className="lb-icon-btn"
             >
-              <ExternalLink aria-hidden="true" className="h-4 w-4 lb-text-muted" />
+              <ExternalIcon aria-hidden="true" className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label={t('closeApprovals')}
-              className="neu-btn flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center"
+              className="lb-icon-btn"
             >
-              <X aria-hidden="true" className="h-4 w-4" />
+              <CloseIcon aria-hidden="true" className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -136,21 +136,21 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
             <p className="mt-3 text-sm lb-text-muted">{t('allClearHere')}</p>
           </div>
         ) : (
-          <ul role="list" className="lb-scroll-y min-h-0 flex-1 space-y-2.5 p-3">
+          <ul role="list" className="lb-scroll-y min-h-0 flex-1 divide-y divide-[var(--lb-border)]">
             {approvals.map((a) => {
               const busy = busyId === a.approval_id;
               // One decision at a time: other items wait instead of failing silently.
               const locked = busyId !== null;
               const isOpen = expanded === a.approval_id;
               return (
-                <li key={a.approval_id} className="neu-card p-3.5">
+                <li key={a.approval_id} className="px-4 py-4">
                   <div className="flex items-center justify-between gap-2">
                     <span className="lb-tag lb-badge-warn min-w-0">
                       <span className="truncate">{friendlyToolLabel(a.tool_name)}</span>
                     </span>
                     <span className="shrink-0 text-2xs lb-text-dim tabular-nums">
                       {fmtRelativePast(a.created_at)}
-                      {a.short_code ? ` · #${a.short_code}` : ''}
+                      {a.short_code ? ` #${a.short_code}` : ''}
                     </span>
                   </div>
 
@@ -180,7 +180,7 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
                       onClick={() => void decide(a.approval_id, 'APPROVED', false)}
                       className="neu-btn-gold inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 px-3 text-sm font-semibold disabled:opacity-50 md:min-h-[38px]"
                     >
-                      <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
+                      <CheckRingIcon aria-hidden="true" className="h-4 w-4" />
                       <span>{busy ? t('confirming') : tc('approve')}</span>
                     </button>
                     {a.thread_id && (
@@ -189,9 +189,9 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
                         disabled={locked}
                         onClick={() => void decide(a.approval_id, 'APPROVED', true)}
                         title={t('approveGrantTitle')}
-                        className="neu-btn inline-flex min-h-[44px] items-center justify-center gap-1 px-3 text-xs font-medium disabled:opacity-50 md:min-h-[38px]"
+                        className="lb-quiet-btn"
                       >
-                        <Zap aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
+                        <BoltIcon aria-hidden="true" className="h-4 w-4 lb-text-dim" />
                         <span>{t('plus30')}</span>
                       </button>
                     )}
@@ -199,9 +199,9 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
                       type="button"
                       disabled={locked}
                       onClick={() => void decide(a.approval_id, 'REJECTED', false)}
-                      className="neu-btn inline-flex min-h-[44px] items-center justify-center gap-1 px-3 text-xs font-medium text-rose-400 disabled:opacity-50 md:min-h-[38px]"
+                      className="lb-quiet-btn hover:!text-[var(--lb-danger)]"
                     >
-                      <XCircle aria-hidden="true" className="h-3.5 w-3.5" />
+                      <CloseRingIcon aria-hidden="true" className="h-4 w-4" />
                       <span>{tc('reject')}</span>
                     </button>
                     <button
@@ -210,9 +210,9 @@ export function ApprovalsTray({ open, approvals, onClose, onRefresh, onOpenFull 
                       aria-expanded={isOpen}
                       aria-label={isOpen ? t('hideDetails') : t('showDetails')}
                       title={isOpen ? t('hideDetails') : t('showDetails')}
-                      className="flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted hover:bg-[var(--lb-surface-hi)]"
+                      className="lb-icon-btn"
                     >
-                      <ChevronDown
+                      <ChevronDownIcon
                         aria-hidden="true"
                         className={`h-4 w-4 transition-transform ${isOpen ? 'rotate-180' : ''}`}
                       />

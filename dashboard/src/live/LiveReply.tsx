@@ -16,7 +16,7 @@ export function LiveReply({
   bodyClassName,
 }: {
   turn: LiveTurn;
-  avatar: ReactNode;
+  avatar?: ReactNode;
   header?: ReactNode;
   steps?: TurnStep[];
   bodyClassName: string;
@@ -27,7 +27,7 @@ export function LiveReply({
   const body = useMemo(() => tidyOpenText(turn.clipped ? `… ${text}` : text), [text, turn.clipped]);
   const hasText = text.trim() !== '';
   return (
-    <article className="flex w-full min-w-0 justify-start gap-2.5 sm:gap-3" aria-busy={writing}>
+    <article className="flex w-full min-w-0 justify-start gap-3" aria-busy={writing}>
       {avatar}
       <div className="min-w-0 flex-1 overflow-hidden">
         {header}

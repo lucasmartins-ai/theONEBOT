@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Gauge, RefreshCw, X } from 'lucide-react';
+import { CloseIcon, RefreshIcon } from './icons/OnebotIcons';
 import { api } from '../api/client';
 import type { DriverQuota, QuotaWindow, SlotStatus } from '../api/client';
 import { getLocale, translate, useT } from '../i18n';
@@ -64,9 +64,9 @@ export function worstLevel(slots: SlotStatus[]): Level {
 }
 
 const DOT: Record<Level, string> = {
-  ok: 'bg-emerald-400',
-  warn: 'bg-amber-400',
-  err: 'bg-rose-400',
+  ok: 'bg-[var(--lb-phosphor)]',
+  warn: 'bg-[var(--lb-accent)]',
+  err: 'bg-[var(--lb-danger)]',
 };
 
 function formatSecs(secs: number): string {
@@ -86,8 +86,8 @@ function cooldownLeft(s: SlotStatus, nowSec: number): number | null {
 function Bar({ value, level }: { value: number; level: Level }) {
   const pct = Math.min(100, Math.max(0, value * 100));
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--lb-surface-hi)]">
-      <div className={`h-full rounded-full ${DOT[level]}`} style={{ width: `${pct}%` }} />
+    <div className="h-1 w-full overflow-hidden rounded-[2px] bg-[var(--lb-press)]">
+      <div className={`h-full rounded-[2px] ${level === 'ok' ? 'bg-[var(--lb-text-muted)]' : DOT[level]}`} style={{ width: `${pct}%` }} />
     </div>
   );
 }
@@ -106,7 +106,7 @@ type CompanyKey = 'anthropic' | 'openai' | 'google' | 'xai' | 'outros';
 
 const COMPANY: Record<CompanyKey, { name: string; plan: string }> = {
   anthropic: { name: 'Anthropic', plan: 'Claude' },
-  openai: { name: 'OpenAI', plan: 'ChatGPT · Codex' },
+  openai: { name: 'OpenAI', plan: 'ChatGPT, Codex' },
   google: { name: 'Google', plan: 'Antigravity' },
   xai: { name: 'xAI', plan: 'Grok' },
   outros: { name: 'Outros', plan: '' },
@@ -176,7 +176,7 @@ function QuotaBars({ title, windows, nowSec }: { title: string; windows: QuotaWi
         <p className="truncate text-[12px] font-medium" title={title}>
           {title}
         </p>
-        <span className="shrink-0 font-mono text-2xs lb-text-dim">
+        <span className="shrink-0 text-2xs lb-text-dim">
           {t('measuredAgo', { age: ageMin < 1 ? '<1' : ageMin })}
         </span>
       </div>
@@ -187,11 +187,11 @@ function QuotaBars({ title, windows, nowSec }: { title: string; windows: QuotaWi
         const stale = resetIn !== null && resetIn <= 0;
         return (
           <div key={w.window} className="grid grid-cols-[3.6rem_minmax(0,1fr)_auto] items-center gap-2">
-            <span className="font-mono text-2xs lb-text-muted">{windowLabel(w.window)}</span>
+            <span className="text-2xs lb-text-muted">{windowLabel(w.window)}</span>
             <Bar value={pct / 100} level={stale ? 'ok' : levelForPercent(w.used_percent)} />
-            <span className="w-[7.5rem] text-right font-mono text-2xs tabular-nums lb-text-muted">
+            <span className="w-[7.5rem] text-right text-2xs tabular-nums lb-text-muted">
               {stale ? t('alreadyReset') : `${shown}%`}
-              {!stale && resetIn !== null ? ` · ${formatSecs(resetIn)}` : ''}
+              {!stale && resetIn !== null ? `, ${formatSecs(resetIn)}` : ''}
             </span>
           </div>
         );
@@ -215,7 +215,7 @@ function rowStatus(r: ModelRow, nowSec: number): string {
   if (worst.circuit_state !== 'CLOSED') {
     const cd = cooldownLeft(worst, nowSec);
     const what = worst.circuit_state === 'OPEN' ? t('blocked') : worst.circuit_state === 'COOLDOWN' ? t('pause') : t('testing');
-    return cd !== null && cd > 0 ? `${what} · ${formatSecs(cd)}` : what;
+    return cd !== null && cd > 0 ? `${what}, ${formatSecs(cd)}` : what;
   }
   const running = r.slots.reduce((n, s) => n + (s.in_flight ?? 0), 0);
   if (running > 0) return t('running', { n: running });
@@ -245,17 +245,21 @@ function ModelLine({ r, nowSec }: { r: ModelRow; nowSec: number }) {
             {r.label}
             {r.slots.length > 1 && <span className="lb-text-dim"> ×{r.slots.length}</span>}
           </p>
-          <p className="truncate font-mono text-2xs lb-text-dim">
-            via {r.via}
-            {r.note ? ` · ${r.note}` : ''}
-            {cap > 0 ? ` · ${t('callsIn5h', { calls, cap })}` : ''}
-            {capUsd > 0 ? ` · ${t('spentToday', { spent: spent.toFixed(2), cap: capUsd.toFixed(2) })}` : ''}
+          <p className="truncate text-2xs lb-text-dim">
+            {[
+              r.via && `via ${r.via}`,
+              r.note,
+              cap > 0 && t('callsIn5h', { calls, cap }),
+              capUsd > 0 && t('spentToday', { spent: spent.toFixed(2), cap: capUsd.toFixed(2) }),
+            ]
+              .filter(Boolean)
+              .join(', ')}
           </p>
         </div>
-        <span className="shrink-0 font-mono text-2xs lb-text-muted">{rowStatus(r, nowSec)}</span>
+        <span className="shrink-0 text-2xs lb-text-muted">{rowStatus(r, nowSec)}</span>
       </div>
       {err && (
-        <p className="ml-3.5 mt-0.5 line-clamp-1 font-mono text-2xs text-rose-300" title={err}>
+        <p className="ml-3.5 mt-0.5 line-clamp-1 text-2xs text-[var(--lb-danger)]" title={err}>
           {err}
         </p>
       )}
@@ -435,30 +439,29 @@ export function ModelLimitsPanel({ open, slots, onClose, onRefresh }: ModelLimit
       role="dialog"
       tabIndex={-1}
       aria-label={t('limitsByCompany')}
-      className="neu-panel fixed right-2 top-[4.2rem] z-50 flex max-h-[min(80vh,44rem)] w-[min(27rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-[var(--lb-border)] shadow-2xl sm:right-4"
+      className="lb-menu fixed right-2 top-[56px] z-50 flex max-h-[min(80vh,44rem)] w-[min(27rem,calc(100vw-1rem))] flex-col overflow-hidden !p-0 sm:right-4"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--lb-border)] px-4 py-3">
         <div className="flex items-center gap-2">
-          <Gauge className="h-4 w-4 lb-text-accent" />
           <h2 className="text-sm font-semibold">{t('title')}</h2>
-          {measuring && <span className="font-mono text-2xs lb-text-dim">{t('measuring')}</span>}
+          {measuring && <span className="text-2xs lb-text-dim">{t('measuring')}</span>}
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={onRefresh}
             aria-label={t('refreshLimits')}
-            className="flex h-8 pointer-coarse:h-11 w-8 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted hover:bg-[var(--lb-surface-hi)]"
+            className="lb-icon-btn"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshIcon className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={onClose}
             aria-label={t('closeLimits')}
-            className="flex h-8 pointer-coarse:h-11 w-8 pointer-coarse:w-11 items-center justify-center rounded-lg lb-text-muted hover:bg-[var(--lb-surface-hi)]"
+            className="lb-icon-btn"
           >
-            <X className="h-4 w-4" />
+            <CloseIcon className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -466,10 +469,10 @@ export function ModelLimitsPanel({ open, slots, onClose, onRefresh }: ModelLimit
       <div
         tabIndex={0}
         aria-label={t('limitsByCompany')}
-        className="min-h-0 flex-1 divide-y divide-[var(--lb-border)] overflow-y-auto focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--lb-border)]"
+        className="min-h-0 flex-1 divide-y divide-[var(--lb-border)] overflow-y-auto focus-visible:ring-1 focus-visible:ring-[var(--lb-border)]"
       >
         {companies.length === 0 && (
-          <p className="py-6 text-center font-mono text-xs lb-text-muted">{t('noModels')}</p>
+          <p className="py-6 text-center text-xs lb-text-muted">{t('noModels')}</p>
         )}
         {companies.map((c) => (
           <section key={c.key} className="space-y-2.5 px-4 py-3">
@@ -482,7 +485,7 @@ export function ModelLimitsPanel({ open, slots, onClose, onRefresh }: ModelLimit
               <QuotaBars key={sub.title} title={sub.title} windows={sub.windows} nowSec={nowSec} />
             ))}
             {c.subs.length === 0 && (
-              <p className="font-mono text-2xs lb-text-dim">
+              <p className="text-2xs lb-text-dim">
                 {c.measurable
                   ? measuring
                     ? t('measuringSub')

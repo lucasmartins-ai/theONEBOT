@@ -1,20 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  Cpu,
-  Gauge,
-  Layers,
-  Pause,
-  Play,
-  Plus,
-  RotateCcw,
-  Search,
-  Smartphone,
-  Target,
-  Zap,
-} from 'lucide-react';
+  BoltIcon,
+  CheckRingIcon,
+  ClockIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RetryIcon,
+  SearchIcon,
+} from '../components/icons/OnebotIcons';
 import {
   api,
   type CronItem,
@@ -29,7 +23,7 @@ import {
 } from '../api/client';
 import { getLocale, useT } from '../i18n';
 import { quotasMsg } from '../i18n/messages/quotas';
-import { categorizeCron } from '../utils/humanize';
+import { categorizeCron, friendlyCronStatus } from '../utils/humanize';
 
 interface Props {
   slots: SlotStatus[];
@@ -52,12 +46,26 @@ const CIRCUIT_STYLE: Record<SlotStatus['circuit_state'], string> = {
   OPEN: 'lb-badge-err',
 };
 
-const CRON_STATUS_STYLE: Record<string, string> = {
-  DONE: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300',
-  RUNNING: 'border-[color:var(--lb-accent)]/40 bg-[color:var(--lb-accent)]/15 text-[color:var(--lb-gold-hi)]',
-  FAILED: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
-  INTERRUPTED: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+const CIRCUIT_LABEL = {
+  CLOSED: 'circuitReady',
+  COOLDOWN: 'circuitPaused',
+  HALF_OPEN: 'circuitTesting',
+  OPEN: 'circuitDown',
+} as const;
+
+const ROUTE_WORDS: Record<string, 'routeSubscriptionFirst' | 'routeRoundRobin'> = {
+  subscription_first: 'routeSubscriptionFirst',
+  round_robin: 'routeRoundRobin',
 };
+const GOAL_LABEL = { ACTIVE: 'goalActive', PAUSED: 'goalPaused', DONE: 'goalDone' } as const;
+
+const RUN_STYLE = {
+  ok: 'lb-badge-ok',
+  running: 'lb-badge-ok',
+  error: 'lb-badge-err',
+  warn: 'lb-badge-warn',
+  idle: 'lb-badge-neutral',
+} as const;
 
 function fmtShortTime(epochSecs?: number | null): string {
   if (!epochSecs) return '-';
@@ -260,27 +268,18 @@ export function QuotasCronsView({
         {telemetry && (
           <section className="neu-panel lb-animate-in p-4 sm:p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Zap className="h-4 w-4 lb-text-accent" />
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em]">
+              <h2 className="lb-section-title">
                   {t('tokenEconomyTitle')}
                 </h2>
-              </div>
-              <span className="font-mono text-2xs text-emerald-400 tabular-nums">
-                {t('lccBadge', {
-                  state: telemetry.cache_policy.lcc_available ? t('lccActiveZero') : t('lccFallback'),
-                  ttl: telemetry.cache_policy.thread_affinity_ttl_secs,
-                })}
-              </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
               <div className="neu-well p-3">
-                <div className="font-mono text-2xs uppercase lb-text-muted">KV-Cache Hit (24h)</div>
-                <div className="mt-1 font-mono text-xl font-bold text-emerald-400 tabular-nums">
+                <div className="text-2xs lb-text-muted">{t('cacheHit')}</div>
+                <div className="mt-1 text-xl font-semibold tabular-nums">
                   {Math.round(telemetry.window_24h.cache_hit_ratio * 100)}%
                 </div>
-                <div className="mt-0.5 font-mono text-2xs lb-text-dim tabular-nums">
+                <div className="mt-0.5 text-2xs lb-text-dim tabular-nums">
                   {t('cachedTok', {
                     k: fmtK(telemetry.window_24h.cache_read_tokens),
                     pct: Math.round(telemetry.window_7d.cache_hit_ratio * 100),
@@ -289,23 +288,24 @@ export function QuotasCronsView({
               </div>
 
               <div className="neu-well p-3">
-                <div className="font-mono text-2xs uppercase lb-text-muted">Volume 24h / 7d</div>
-                <div className="mt-1 font-mono text-xl font-bold tabular-nums">
+                <div className="text-2xs lb-text-muted">{t('volumeDay')}</div>
+                <div className="mt-1 text-xl font-semibold tabular-nums">
                   {fmtK(telemetry.window_24h.tokens_in + telemetry.window_24h.tokens_out)}
                 </div>
-                <div className="mt-0.5 font-mono text-2xs lb-text-dim tabular-nums">
-                  {telemetry.window_24h.calls} calls · 7d:{' '}
-                  {fmtK(telemetry.window_7d.tokens_in + telemetry.window_7d.tokens_out)} (
-                  {telemetry.window_7d.calls})
+                <div className="mt-0.5 text-2xs lb-text-dim tabular-nums">
+                  {t('volumeWeek', {
+                    calls: telemetry.window_24h.calls,
+                    k: fmtK(telemetry.window_7d.tokens_in + telemetry.window_7d.tokens_out),
+                  })}
                 </div>
               </div>
 
               <div className="neu-well p-3">
-                <div className="font-mono text-2xs uppercase lb-text-muted">Crons 0-Token (24h)</div>
-                <div className="mt-1 font-mono text-xl font-bold lb-text-accent tabular-nums">
+                <div className="text-2xs lb-text-muted">{t('zeroTokenRuns')}</div>
+                <div className="mt-1 text-xl font-semibold tabular-nums">
                   {telemetry.crons_summary.zero_token_runs_24h}
                 </div>
-                <div className="mt-0.5 font-mono text-2xs lb-text-dim tabular-nums">
+                <div className="mt-0.5 text-2xs lb-text-dim tabular-nums">
                   {t('scriptsAgents', {
                     scripts: telemetry.crons_summary.script_enabled,
                     agents: telemetry.crons_summary.agent_enabled,
@@ -314,11 +314,11 @@ export function QuotasCronsView({
               </div>
 
               <div className="neu-well p-3">
-                <div className="font-mono text-2xs uppercase lb-text-muted">{t('apiSpend')}</div>
-                <div className="mt-1 font-mono text-xl font-bold text-emerald-400 tabular-nums">
+                <div className="text-2xs lb-text-muted">{t('apiSpend')}</div>
+                <div className="mt-1 text-xl font-semibold tabular-nums">
                   ${telemetry.window_7d.cost_usd.toFixed(2)}
                 </div>
-                <div className="mt-0.5 font-mono text-2xs lb-text-dim">
+                <div className="mt-0.5 text-2xs lb-text-dim">
                   {t('poolSubscriptions')}
                 </div>
               </div>
@@ -330,36 +330,22 @@ export function QuotasCronsView({
         {harness && (
           <section className="neu-panel rounded-2xl p-4 sm:p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Layers className="h-4 w-4 text-[color:var(--lb-accent)]" />
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
-                  Harness Local, Skills & Cache
+              <h2 className="lb-section-title">
+                  {t('harnessTitle')}
                 </h2>
-              </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-2xs">
-                <span className="text-emerald-300">
-                  Prefix Cache: ON
-                </span>
-                <span className="text-[var(--lb-text)] tabular-nums">
-                  {t('harnessAffinity', { ttl: harness.cache_policy.thread_affinity_ttl_secs })}
-                </span>
-                <span className="text-[color:var(--lb-gold-hi)]">
-                  LCC: {harness.cache_policy.lcc_enabled ? t('activeUpper') : 'OFF'}
-                </span>
-              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
               {harness.tools.map((t) => (
                 <div
                   key={t.name}
-                  className="flex items-center gap-2 py-1 font-mono text-2xs"
+                  className="flex items-center gap-2 py-1 text-2xs"
                 >
                   <span className="truncate text-[var(--lb-text)]">{t.name}</span>
                   <span
                     className={`h-2 w-2 shrink-0 rounded-full ${
                       t.available
-                        ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]'
+                        ? 'bg-[var(--lb-phosphor)]'
                         : 'bg-[var(--lb-border-strong)]'
                     }`}
                   />
@@ -367,10 +353,11 @@ export function QuotasCronsView({
               ))}
             </div>
 
-            <p className="mt-3 font-mono text-2xs text-[var(--lb-text-dim)]">
-              {t('harnessMdState', { state: harness.harness_md_present ? t('harnessLoaded') : t('harnessMissing') })}{' '}
-              <span className="text-[color:var(--lb-gold-hi)]">{harness.skills_count} skills</span>{' '}
-              {t('skillsAvailableIn')} ~/.agents/skills
+            <p className="mt-3 text-2xs text-[var(--lb-text-dim)]">
+              {t(harness.harness_md_present ? 'harnessLoaded' : 'harnessMissing')}{' '}
+              {t('harnessSkills', { n: harness.skills_count })}{' '}
+              {t('harnessAffinity', { ttl: harness.cache_policy.thread_affinity_ttl_secs })}{' '}
+              {t(harness.cache_policy.lcc_enabled ? 'harnessLccOn' : 'harnessLccOff')}
             </p>
           </section>
         )}
@@ -379,31 +366,27 @@ export function QuotasCronsView({
         {pools.length > 0 && (
           <section className="neu-panel rounded-2xl p-4 sm:p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Gauge className="h-4 w-4 text-[color:var(--lb-accent)]" />
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
+              <h2 className="lb-section-title">
                   {t('poolsTitle')}
                 </h2>
-              </div>
-              <span className="font-mono text-2xs text-[var(--lb-text-dim)]">
+              <span className="text-2xs text-[var(--lb-text-dim)]">
                 {t(pools.length === 1 ? 'poolsActiveOne' : 'poolsActive', { n: pools.length })}
               </span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {pools.map((p) => (
-                <div key={p.quota_pool} className="neu-well rounded-xl p-3 font-mono text-2xs">
+                <div key={p.quota_pool} className="neu-well rounded-xl p-3 text-2xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-semibold text-[color:var(--lb-gold-hi)]">{p.quota_pool}</span>
+                    <span className="truncate font-semibold text-[var(--lb-text)]">{p.quota_pool}</span>
                     <span className="shrink-0 text-2xs text-[var(--lb-text-dim)] tabular-nums">
-                      {t('slotCount', { n: p.slot_count })}
-                      {p.in_flight > 0 ? ` · ${t('inFlight', { n: p.in_flight })}` : ''}
+                      {p.in_flight > 0 ? t('inFlight', { n: p.in_flight }) : t('slotCount', { n: p.slot_count })}
                     </span>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-2xs text-[var(--lb-text-muted)] tabular-nums">
-                    <span>5h: {p.calls_5h} calls</span>
-                    <span>24h: {p.calls_24h} calls</span>
-                    <span>{Math.round(p.tokens_24h / 1000)}k tok</span>
-                    <span className="text-emerald-300">${p.cost_24h_usd.toFixed(2)}</span>
+                    <span>{t('callsIn', { n: p.calls_5h, h: 5 })}</span>
+                    <span>{t('callsIn', { n: p.calls_24h, h: 24 })}</span>
+                    <span>{t('tokensK', { k: fmtK(p.tokens_24h) })}</span>
+                    <span className="text-[var(--lb-text-muted)]">${p.cost_24h_usd.toFixed(2)}</span>
                   </div>
                 </div>
               ))}
@@ -414,19 +397,16 @@ export function QuotasCronsView({
         {/* Subscription Pool & Circuit Breakers */}
         <section>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-[color:var(--lb-accent)]" />
-              <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
+            <h2 className="lb-section-title">
                 {t('circuitsTitle')}
               </h2>
-            </div>
             {onOpenSetup && (
               <button
                 type="button"
                 onClick={onOpenSetup}
-                className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs text-[var(--lb-text)]"
+                className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-[var(--lb-text)]"
               >
-                <Plus className="h-3.5 w-3.5 text-[color:var(--lb-accent)]" />
+                <PlusIcon className="h-4 w-4 text-[var(--lb-text-dim)]" />
                 {t('addAccount')}
               </button>
             )}
@@ -436,40 +416,41 @@ export function QuotasCronsView({
               <div key={s.slot_id} className="neu-card rounded-2xl p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <h3 className="truncate font-mono text-sm font-semibold text-[var(--lb-text)]">
+                    <h3 className="truncate text-sm font-semibold text-[var(--lb-text)]">
                       {s.slot_id}
                     </h3>
-                    <p className="mt-0.5 truncate font-mono text-2xs text-[var(--lb-text-dim)]">
-                      {s.driver ?? s.provider_kind} · {s.model_family} · {s.model}
+                    <p className="mt-0.5 truncate text-2xs text-[var(--lb-text-dim)]">
+                      {s.driver ?? s.provider_kind}, {s.model}
                     </p>
                   </div>
                   <span
-                    className={`lb-tag shrink-0 font-mono !text-2xs ${CIRCUIT_STYLE[s.circuit_state]}`}
+                    className={`lb-tag shrink-0 !text-2xs ${CIRCUIT_STYLE[s.circuit_state]}`}
                   >
-                    {s.circuit_state}
+                    {t(CIRCUIT_LABEL[s.circuit_state])}
                   </span>
                 </div>
 
-                <div className="neu-well mt-3 flex flex-wrap items-center justify-between gap-1.5 rounded-xl px-3 py-1.5 font-mono text-2xs text-[var(--lb-text-muted)] tabular-nums">
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs lb-text-muted tabular-nums">
                   <span>
-                    5h: {s.calls_5h ?? 0}
-                    {s.window_5h_call_cap ? `/${s.window_5h_call_cap}` : ''} · 24h:{' '}
-                    {s.calls_24h ?? 0}
+                    {t('callsIn', {
+                      n: s.window_5h_call_cap
+                        ? `${s.calls_5h ?? 0}/${s.window_5h_call_cap}`
+                        : (s.calls_5h ?? 0),
+                      h: 5,
+                    })}
                   </span>
-                  <span>
-                    conc: {s.in_flight ?? 0}/{s.max_concurrency ?? 2}
-                  </span>
+                  <span>{t('callsIn', { n: s.calls_24h ?? 0, h: 24 })}</span>
                   {s.cooldown_remaining_secs ? (
-                    <span className="text-amber-300">cooldown: {s.cooldown_remaining_secs}s</span>
-                  ) : (
-                    <span className="text-emerald-300">
-                      {s.quota_pool ? s.quota_pool : t('healthy')}
+                    <span className="text-[var(--lb-accent-text)]">
+                      {t('backIn', { s: s.cooldown_remaining_secs })}
                     </span>
+                  ) : (
+                    <span>{t('atOnce', { n: s.in_flight ?? 0, max: s.max_concurrency ?? 2 })}</span>
                   )}
                 </div>
 
                 {s.last_error && (
-                  <p className="neu-well mt-2 line-clamp-2 rounded-lg p-2 font-mono text-2xs text-rose-300">
+                  <p className="mt-2 line-clamp-2 text-2xs text-[var(--lb-danger)]">
                     {s.last_error}
                   </p>
                 )}
@@ -479,9 +460,9 @@ export function QuotasCronsView({
                     type="button"
                     disabled={busyId === s.slot_id}
                     onClick={() => void reset(s.slot_id)}
-                    className="neu-btn mt-3 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-mono text-xs text-[color:var(--lb-gold-hi)] disabled:opacity-50"
+                    className="neu-btn mt-3 inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-text)] disabled:opacity-50"
                   >
-                    <RotateCcw className="h-3 w-3" />
+                    <RetryIcon className="h-4 w-4" />
                     {t('resetCircuit')}
                   </button>
                 )}
@@ -492,17 +473,17 @@ export function QuotasCronsView({
 
         {/* Routing Chains */}
         <section className="neu-card rounded-2xl p-4">
-          <h2 className="mb-3 font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
+          <h2 className="mb-3 lb-section-title">
             {t('routingTitle')}
           </h2>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {roles.map((r) => (
               <div key={r.role} className="neu-well min-w-0 rounded-xl p-3 [overflow-wrap:anywhere]">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-                  <span className="font-mono text-xs font-semibold text-[var(--lb-text)]">{r.role}</span>
-                  <span className="font-mono text-2xs text-[color:var(--lb-accent)]">{r.strategy}</span>
+                  <span className="text-xs font-semibold text-[var(--lb-text)]">{r.role}</span>
+                  <span className="text-2xs text-[var(--lb-text-dim)]">{ROUTE_WORDS[r.strategy] ? t(ROUTE_WORDS[r.strategy]) : r.strategy}</span>
                 </div>
-                <p className="mt-1.5 font-mono text-2xs leading-relaxed text-[var(--lb-text-dim)]">
+                <p className="mt-1.5 text-2xs leading-relaxed text-[var(--lb-text-dim)]">
                   {r.chain.join(' → ')}
                 </p>
               </div>
@@ -515,12 +496,9 @@ export function QuotasCronsView({
           {/* Persistent Goals */}
           <div className="neu-card min-w-0 overflow-hidden rounded-2xl p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Target className="h-4 w-4 text-[color:var(--lb-accent)]" />
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
+              <h2 className="lb-section-title">
                   {t('goalsTitle', { n: goals.length })}
                 </h2>
-              </div>
             </div>
 
             <form onSubmit={handleCreateGoal} className="mb-3 space-y-2">
@@ -528,14 +506,14 @@ export function QuotasCronsView({
                 value={goalTitle}
                 onChange={(e) => setGoalTitle(e.target.value)}
                 placeholder={t('goalPlaceholder')}
-                className="neu-well w-full rounded-xl px-3 py-2 text-xs text-[var(--lb-text)] placeholder-[#676660] focus:border-[color:var(--lb-accent)]/40 focus:outline-none"
+                className="neu-well w-full rounded-xl px-3 py-2 text-xs text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)]"
               />
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   value={goalDesc}
                   onChange={(e) => setGoalDesc(e.target.value)}
                   placeholder={t('goalDescPlaceholder')}
-                  className="neu-well min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-text)] placeholder-[#676660] focus:outline-none"
+                  className="neu-well min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)]"
                 />
                 <input
                   type="number"
@@ -544,22 +522,22 @@ export function QuotasCronsView({
                   value={goalIntervalMins}
                   onChange={(e) => setGoalIntervalMins(Number(e.target.value) || 30)}
                   aria-label={t('intervalAria')}
-                  className="neu-well w-20 rounded-xl px-2.5 py-1.5 font-mono text-xs text-[color:var(--lb-gold-hi)] tabular-nums focus:outline-none"
+                  className="neu-well w-20 rounded-xl px-2.5 py-1.5 text-xs text-[var(--lb-text)] tabular-nums"
                 />
-                <span className="font-mono text-2xs text-[var(--lb-text-dim)]">min</span>
+                <span className="text-2xs text-[var(--lb-text-dim)]">min</span>
                 <button
                   type="submit"
                   disabled={goalBusy || !goalTitle.trim()}
                   className="neu-btn-gold inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-45"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <PlusIcon className="h-4 w-4" />
                   {t('create')}
                 </button>
               </div>
             </form>
 
             {autonomyError && (
-              <p className="mb-2 font-mono text-2xs text-rose-300">{autonomyError}</p>
+              <p className="mb-2 text-2xs text-[var(--lb-danger)]">{autonomyError}</p>
             )}
 
             <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
@@ -573,16 +551,15 @@ export function QuotasCronsView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="truncate text-xs font-semibold text-[var(--lb-text)]">{g.title}</p>
-                        <p className="mt-0.5 font-mono text-2xs text-[var(--lb-text-dim)]">
+                        <p className="mt-0.5 text-2xs text-[var(--lb-text-dim)]">
                           {t('goalMeta', {
-                            id: g.goal_id,
                             m: Math.round(g.check_interval_secs / 60),
                             time: fmtShortTime(g.next_check_at),
                           })}
                         </p>
                       </div>
                       <span
-                        className={`lb-tag shrink-0 font-mono !text-2xs ${
+                        className={`lb-tag shrink-0 !text-2xs ${
                           g.status === 'ACTIVE'
                             ? 'lb-badge-ok'
                             : g.status === 'DONE'
@@ -590,11 +567,11 @@ export function QuotasCronsView({
                               : 'lb-badge-warn'
                         }`}
                       >
-                        {g.status}
+                        {GOAL_LABEL[g.status as keyof typeof GOAL_LABEL] ? t(GOAL_LABEL[g.status as keyof typeof GOAL_LABEL]) : g.status}
                       </span>
                     </div>
                     {g.last_summary && (
-                      <p className="mt-1.5 line-clamp-2 font-mono text-2xs text-[var(--lb-text-muted)]">
+                      <p className="mt-1.5 line-clamp-2 text-2xs text-[var(--lb-text-muted)]">
                         {g.last_summary}
                       </p>
                     )}
@@ -605,18 +582,18 @@ export function QuotasCronsView({
                             type="button"
                             disabled={busyId === g.goal_id}
                             onClick={() => void updateGoal(g.goal_id, { run_now: true })}
-                            className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-2xs text-[color:var(--lb-gold-hi)]"
+                            className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 text-2xs text-[var(--lb-text)]"
                           >
-                            <Play className="h-3 w-3" />
+                            <PlayIcon className="h-4 w-4" />
                             {t('checkNow')}
                           </button>
                           <button
                             type="button"
                             disabled={busyId === g.goal_id}
                             onClick={() => void updateGoal(g.goal_id, { status: 'PAUSED' })}
-                            className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-2xs text-[var(--lb-text-muted)]"
+                            className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 text-2xs text-[var(--lb-text-muted)]"
                           >
-                            <Pause className="h-3 w-3" />
+                            <PauseIcon className="h-4 w-4" />
                             {t('pause')}
                           </button>
                         </>
@@ -627,9 +604,9 @@ export function QuotasCronsView({
                           onClick={() =>
                             void updateGoal(g.goal_id, { status: 'ACTIVE', run_now: true })
                           }
-                          className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-2xs text-emerald-300"
+                          className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 text-2xs text-[var(--lb-text-muted)]"
                         >
-                          <Play className="h-3 w-3" />
+                          <PlayIcon className="h-4 w-4" />
                           {t('resume')}
                         </button>
                       ) : null}
@@ -638,9 +615,9 @@ export function QuotasCronsView({
                           type="button"
                           disabled={busyId === g.goal_id}
                           onClick={() => void updateGoal(g.goal_id, { status: 'DONE' })}
-                          className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-2xs text-emerald-300"
+                          className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 text-2xs text-[var(--lb-text-muted)]"
                         >
-                          <CheckCircle2 className="h-3 w-3" />
+                          <CheckRingIcon className="h-4 w-4" />
                           {t('complete')}
                         </button>
                       )}
@@ -654,15 +631,9 @@ export function QuotasCronsView({
           {/* Event Triggers */}
           <div className="neu-card min-w-0 overflow-hidden rounded-2xl p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Zap className="h-4 w-4 text-[color:var(--lb-accent)]" />
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
+              <h2 className="lb-section-title">
                   {t('triggersTitle', { n: triggers.length })}
                 </h2>
-              </div>
-              <span className="font-mono text-2xs text-[var(--lb-text-dim)]">
-                webhook · command_watch 0-token
-              </span>
             </div>
 
             <form onSubmit={handleCreateTrigger} className="mb-3 space-y-2">
@@ -671,16 +642,16 @@ export function QuotasCronsView({
                   value={trgName}
                   onChange={(e) => setTrgName(e.target.value)}
                   placeholder={t('triggerNamePlaceholder')}
-                  className="neu-well min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-text)] placeholder-[#676660] focus:outline-none"
+                  className="neu-well min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)]"
                 />
                 <select
                   value={trgKind}
                   onChange={(e) => setTrgKind(e.target.value as 'webhook' | 'command_watch')}
                   aria-label={t('triggerKindAria')}
-                  className="neu-well min-w-0 max-w-full rounded-xl px-2.5 py-1.5 font-mono text-xs text-[color:var(--lb-gold-hi)] focus:outline-none"
+                  className="neu-well min-w-0 max-w-full rounded-xl px-2.5 py-1.5 text-xs text-[var(--lb-text)]"
                 >
-                  <option value="webhook">webhook</option>
-                  <option value="command_watch">command_watch</option>
+                  <option value="webhook">{t('triggerWebhook')}</option>
+                  <option value="command_watch">{t('triggerCommand')}</option>
                 </select>
               </div>
               {trgKind === 'command_watch' && (
@@ -688,7 +659,7 @@ export function QuotasCronsView({
                   value={trgCommand}
                   onChange={(e) => setTrgCommand(e.target.value)}
                   placeholder={t('triggerCommandPlaceholder')}
-                  className="neu-well w-full rounded-xl px-3 py-1.5 font-mono text-xs text-[var(--lb-text)] placeholder-[#676660] focus:outline-none"
+                  className="neu-well w-full rounded-xl px-3 py-1.5 font-mono text-xs text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)]"
                 />
               )}
               <div className="flex gap-2">
@@ -696,7 +667,7 @@ export function QuotasCronsView({
                   value={trgPrompt}
                   onChange={(e) => setTrgPrompt(e.target.value)}
                   placeholder={t('triggerActionPlaceholder')}
-                  className="neu-well min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-text)] placeholder-[#676660] focus:outline-none"
+                  className="neu-well min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)]"
                 />
                 <button
                   type="submit"
@@ -708,7 +679,7 @@ export function QuotasCronsView({
                   }
                   className="neu-btn-gold inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-45"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <PlusIcon className="h-4 w-4" />
                   {t('create')}
                 </button>
               </div>
@@ -725,22 +696,24 @@ export function QuotasCronsView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="truncate text-xs font-semibold text-[var(--lb-text)]">{trg.name}</p>
-                        <p className="mt-0.5 font-mono text-2xs text-[var(--lb-text-dim)]">
-                          {trg.kind} · {trg.trigger_id} · cooldown {trg.cooldown_secs}s
-                          {trg.last_fired_at ? ` · ${t('lastFired', { time: fmtShortTime(trg.last_fired_at) })}` : ''}
+                        <p className="mt-0.5 text-2xs text-[var(--lb-text-dim)]">
+                          {t(trg.kind === 'webhook' ? 'triggerWebhook' : 'triggerCommand')}
+                          {trg.last_fired_at
+                            ? `, ${t('lastFired', { time: fmtShortTime(trg.last_fired_at) })}`
+                            : ''}
                         </p>
                       </div>
                       <span
-                        className={`lb-tag shrink-0 font-mono !text-2xs ${
+                        className={`lb-tag shrink-0 !text-2xs ${
                           trg.enabled
                             ? 'lb-badge-ok'
-                            : 'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]'
+                            : 'lb-badge-neutral'
                         }`}
                       >
-                        {trg.enabled ? t('enabledUpper') : 'OFF'}
+                        {t(trg.enabled ? 'triggerOn' : 'triggerOff')}
                       </span>
                     </div>
-                    <p className="mt-1 line-clamp-2 font-mono text-2xs text-[var(--lb-text-muted)]">
+                    <p className="mt-1 line-clamp-2 text-2xs text-[var(--lb-text-muted)]">
                       {trg.action_prompt}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
@@ -748,16 +721,16 @@ export function QuotasCronsView({
                         type="button"
                         disabled={busyId === trg.trigger_id || !trg.enabled}
                         onClick={() => void fireTriggerNow(trg.trigger_id)}
-                        className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-2xs text-[color:var(--lb-gold-hi)] disabled:opacity-45"
+                        className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1 text-2xs text-[var(--lb-text)] disabled:opacity-45"
                       >
-                        <Zap className="h-3 w-3" />
+                        <BoltIcon className="h-4 w-4" />
                         {t('fire')}
                       </button>
                       <button
                         type="button"
                         disabled={busyId === trg.trigger_id}
                         onClick={() => void toggleTrigger(trg)}
-                        className="neu-btn rounded-lg px-2 py-1 font-mono text-2xs text-[var(--lb-text-muted)]"
+                        className="neu-btn rounded-lg px-2 py-1 text-2xs text-[var(--lb-text-muted)]"
                       >
                         {trg.enabled ? t('disable') : t('enable')}
                       </button>
@@ -773,76 +746,42 @@ export function QuotasCronsView({
         <section className="neu-card rounded-2xl p-4">
           <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex flex-wrap items-center gap-2">
-              <Clock className="h-4 w-4 text-[color:var(--lb-accent)]" />
-              <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
+              <ClockIcon className="h-4 w-4 text-[var(--lb-text-dim)]" />
+              <h2 className="lb-section-title">
                 {t('cronsTitle', { n: visibleCrons.length })}
               </h2>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-2xs">
-                <span className="inline-flex items-center gap-1 text-emerald-300 tabular-nums">
-                  <CheckCircle2 className="h-3 w-3" />
-                  {cronStats.ok} OK
-                </span>
-                <span className="inline-flex items-center gap-1 text-emerald-200 tabular-nums">
-                  <Smartphone className="h-3 w-3" />
-                  {cronStats.wa} WhatsApp
-                </span>
-                {cronStats.issues > 0 && (
-                  <span className="inline-flex items-center gap-1 text-rose-300 tabular-nums">
-                    <AlertTriangle className="h-3 w-3" />
-                    {t('attentionCount', { n: cronStats.issues })}
-                  </span>
-                )}
-              </div>
-            </div>
+                          </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 sm:w-52 sm:flex-none">
-                <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[var(--lb-text-dim)]" />
+                <SearchIcon className="pointer-events-none absolute top-2.5 left-2.5 h-4 w-4 text-[var(--lb-text-dim)]" />
                 <input
                   value={cronQuery}
                   onChange={(e) => setCronQuery(e.target.value)}
                   placeholder={t('filterCrons')}
-                  className="neu-well w-full rounded-xl py-1.5 pr-2.5 pl-8 text-xs text-[var(--lb-text)] placeholder-[#676660] focus:border-[color:var(--lb-accent)]/40 focus:outline-none"
+                  className="neu-well w-full rounded-xl py-1.5 pr-2.5 pl-8 text-xs text-[var(--lb-text)] placeholder:text-[var(--lb-text-dim)]"
                 />
               </div>
 
-              <div className="neu-well flex flex-wrap gap-1 rounded-xl p-1 font-mono text-2xs">
-                <button
-                  type="button"
-                  onClick={() => setCronFilter('enabled')}
-                  className={`rounded-lg px-2.5 py-1 ${
-                    cronFilter === 'enabled' ? 'neu-active text-[color:var(--lb-gold-hi)]' : 'text-[var(--lb-text-dim)]'
-                  }`}
-                >
-                  {t('filterActive', { n: cronStats.enabled })}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCronFilter('whatsapp')}
-                  className={`rounded-lg px-2.5 py-1 ${
-                    cronFilter === 'whatsapp' ? 'neu-active text-emerald-300' : 'text-[var(--lb-text-dim)]'
-                  }`}
-                >
-                  WhatsApp ({cronStats.wa})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCronFilter('issues')}
-                  className={`rounded-lg px-2.5 py-1 ${
-                    cronFilter === 'issues' ? 'neu-active text-rose-300' : 'text-[var(--lb-text-dim)]'
-                  }`}
-                >
-                  {t('filterFailures', { n: cronStats.issues })}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCronFilter('all')}
-                  className={`rounded-lg px-2.5 py-1 ${
-                    cronFilter === 'all' ? 'neu-active text-[color:var(--lb-gold-hi)]' : 'text-[var(--lb-text-dim)]'
-                  }`}
-                >
-                  {t('filterAll', { n: crons.length })}
-                </button>
+              <div className="lb-tabs lb-tabs-tight">
+                {(
+                  [
+                    ['enabled', t('filterActive', { n: cronStats.enabled })],
+                    ['whatsapp', `WhatsApp ${cronStats.wa}`],
+                    ['issues', t('filterFailures', { n: cronStats.issues })],
+                    ['all', t('filterAll', { n: crons.length })],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={cronFilter === key}
+                    onClick={() => setCronFilter(key)}
+                    className="lb-tab tabular-nums"
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
           </div>
@@ -860,31 +799,30 @@ export function QuotasCronsView({
                       className="min-w-0 flex-1 text-left"
                     >
                       <p className="truncate text-xs font-semibold text-[var(--lb-text)]">{c.name}</p>
-                      <p className="mt-0.5 font-mono text-2xs text-[var(--lb-text-dim)]">
-                        {c.schedule_expr} · {t('nextShort', { time: fmtShortTime(c.next_run_at) })}
+                      <p className="mt-0.5 text-2xs text-[var(--lb-text-dim)]">
+                        {t('nextShort', { time: fmtShortTime(c.next_run_at) })}
                       </p>
                     </button>
                     <button
                       type="button"
                       disabled={busyId === c.cron_id}
                       onClick={() => void runCron(c.cron_id)}
-                      className="neu-btn inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-mono text-2xs text-[color:var(--lb-gold-hi)] disabled:opacity-50"
+                      className="neu-btn inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-2xs text-[var(--lb-text)] disabled:opacity-50"
                     >
-                      <Play className="h-3 w-3" />
+                      <PlayIcon className="h-4 w-4" />
                       {t('run')}
                     </button>
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-2xs">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-2xs">
                     <span
                       className={`lb-tag !text-2xs ${
-                        CRON_STATUS_STYLE[c.last_status ?? ''] ??
-                        'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]'
+                        RUN_STYLE[friendlyCronStatus(c.last_status).tone]
                       }`}
                     >
-                      {c.last_status ?? t('scheduled')}
+                      {friendlyCronStatus(c.last_status).label}
                     </span>
-                    <span className={c.kind === 'agent' ? 'text-[color:var(--lb-gold-hi)]' : 'text-[var(--lb-text-dim)]'}>
-                      {c.kind}
+                    <span className={'text-[var(--lb-text-dim)]'}>
+                      {t(c.kind === 'agent' ? 'kindAgent' : 'kindScript')}
                     </span>
                     {c.last_run_at && (
                       <span className="text-[var(--lb-text-dim)]">{t('lastFired', { time: fmtShortTime(c.last_run_at) })}</span>
@@ -903,7 +841,7 @@ export function QuotasCronsView({
           {/* Desktop Table */}
           <div className="neu-well hidden max-h-[52vh] overflow-auto rounded-xl p-2 sm:block">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-[var(--lb-border)] font-mono text-2xs uppercase text-[var(--lb-text-dim)]">
+              <thead className="border-b border-[var(--lb-border)] text-2xs text-[var(--lb-text-dim)]">
                 <tr>
                   <th className="py-2 pr-3 pl-2">{t('colName')}</th>
                   <th className="py-2 pr-3">{t('colSchedule')}</th>
@@ -925,16 +863,16 @@ export function QuotasCronsView({
                         <div className="flex items-center gap-2">
                           <span className="font-medium text-[var(--lb-text)]">{c.name}</span>
                           <span
-                            className={`font-mono text-2xs ${
-                              c.kind === 'agent' ? 'text-[color:var(--lb-gold-hi)]' : 'text-[var(--lb-text-dim)]'
+                            className={`text-2xs ${
+                              'text-[var(--lb-text-dim)]'
                             }`}
                           >
-                            {c.kind}
+                            {t(c.kind === 'agent' ? 'kindAgent' : 'kindScript')}
                           </span>
                         </div>
                         {c.last_output_preview && (
                           <p
-                            className={`mt-1 font-mono text-2xs text-[var(--lb-text-dim)] ${
+                            className={`mt-1 text-2xs text-[var(--lb-text-dim)] ${
                               expanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-1'
                             }`}
                           >
@@ -942,20 +880,19 @@ export function QuotasCronsView({
                           </p>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-2xs text-[var(--lb-text-dim)]">
+                      <td className="py-2.5 pr-3 text-2xs text-[var(--lb-text-dim)]">
                         {c.schedule_expr}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">
+                      <td className="py-2.5 pr-3 text-2xs text-[var(--lb-text-dim)] tabular-nums">
                         {fmtShortTime(c.next_run_at)}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-2xs">
+                      <td className="py-2.5 pr-3 text-2xs">
                         <span
                           className={`lb-tag !text-2xs ${
-                            CRON_STATUS_STYLE[c.last_status ?? ''] ??
-                            'border-[var(--lb-border)] bg-[var(--lb-surface-hi)] text-[var(--lb-text-dim)]'
+                            RUN_STYLE[friendlyCronStatus(c.last_status).tone]
                           }`}
                         >
-                          {c.last_status ?? t('scheduled')}
+                          {friendlyCronStatus(c.last_status).label}
                         </span>
                       </td>
                       <td
@@ -966,9 +903,9 @@ export function QuotasCronsView({
                           type="button"
                           disabled={busyId === c.cron_id}
                           onClick={() => void runCron(c.cron_id)}
-                          className="neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-2xs text-[color:var(--lb-gold-hi)] disabled:opacity-50"
+                          className="neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-2xs text-[var(--lb-text)] disabled:opacity-50"
                         >
-                          <Play className="h-3 w-3" />
+                          <PlayIcon className="h-4 w-4" />
                           {t('run')}
                         </button>
                       </td>
@@ -984,21 +921,18 @@ export function QuotasCronsView({
         {mcp && (mcp.servers.length > 0 || mcp.tools.length > 0) && (
           <section className="neu-panel p-4 sm:p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Layers className="h-4 w-4 lb-text-accent" />
-                <h2 className="font-mono text-2xs font-semibold uppercase tracking-[0.12em]">
+              <h2 className="lb-section-title">
                   {t('mcpTitle')}
                 </h2>
-              </div>
-              <span className="font-mono text-2xs lb-text-muted tabular-nums">
+              <span className="text-2xs lb-text-muted tabular-nums">
                 {t('mcpCounts', { servers: mcp.servers.length, tools: mcp.tools.length })}
               </span>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {mcp.tools.slice(0, 24).map((t, idx) => (
                 <div key={`${t.server ?? 'mcp'}-${t.name}-${idx}`} className="neu-well p-2.5">
-                  <div className="flex items-center justify-between gap-2 font-mono text-2xs">
-                    <span className="truncate font-semibold lb-text-accent">{t.name}</span>
+                  <div className="flex items-center justify-between gap-2 text-2xs">
+                    <span className="truncate font-semibold lb-text-dim">{t.name}</span>
                     {t.server && <span className="shrink-0 text-2xs lb-text-dim">{t.server}</span>}
                   </div>
                   {t.description && (

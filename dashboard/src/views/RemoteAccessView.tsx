@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Circle, QrCode, Wifi } from 'lucide-react';
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Circle,
-  ExternalLink,
-  Loader2,
-  QrCode,
-  RefreshCw,
-  ShieldCheck,
-  Smartphone,
-  Trash2,
-  Wifi,
-} from 'lucide-react';
+  CheckRingIcon,
+  ExternalIcon,
+  LoaderIcon,
+  PhoneIcon,
+  RefreshIcon,
+  TrashIcon,
+  WarningIcon,
+} from '../components/icons/OnebotIcons';
 import {
   ApiError,
   api,
@@ -51,9 +48,9 @@ function Step({
   return (
     <li className="flex gap-3">
       {done ? (
-        <CheckCircle2 aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+        <CheckRingIcon aria-hidden="true" className="mt-0.5 h-[18px] w-[18px] shrink-0 text-[var(--lb-text-muted)]" />
       ) : (
-        <Circle aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 lb-text-dim" />
+        <Circle aria-hidden="true" className="mt-0.5 h-[18px] w-[18px] shrink-0 lb-text-dim" />
       )}
       <div className="min-w-0 flex-1 space-y-2">
         <p className={`text-sm font-medium ${done ? 'lb-text-muted' : ''}`}>
@@ -75,7 +72,7 @@ function LinkButton({ href, children }: { href: string; children: React.ReactNod
       className="neu-btn inline-flex min-h-[40px] items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
     >
       {children}
-      <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
+      <ExternalIcon aria-hidden="true" className="h-4 w-4 lb-text-dim" />
     </a>
   );
 }
@@ -107,7 +104,7 @@ function PairCard({ pair, onRenew, busy }: { pair: PairResponse; onRenew: () => 
         <p className="font-medium">{t('pointCamera')}</p>
         <p className="text-xs lb-text-muted">
           {t('codeExpiresIn')}{' '}
-          <span role="timer" className="font-mono">
+          <span role="timer" className="tabular-nums">
             {expired ? t('expired') : `${mm}:${ss}`}
           </span>
           {'. '}
@@ -121,7 +118,7 @@ function PairCard({ pair, onRenew, busy }: { pair: PairResponse; onRenew: () => 
             disabled={busy}
             className="neu-btn inline-flex min-h-[36px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-1.5 text-xs font-medium"
           >
-            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
+            <RefreshIcon aria-hidden="true" className="h-4 w-4 lb-text-dim" />
             {t('newCode')}
           </button>
         </div>
@@ -226,22 +223,16 @@ export function RemoteAccessView() {
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-3xl space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 px-0.5">
-          <div className="min-w-0">
-            <h2 className="flex items-center gap-2 text-lg font-semibold tracking-[-0.015em] sm:text-xl">
-              <Smartphone aria-hidden="true" className="h-5 w-5 lb-text-accent" />
-              {t('title')}
-            </h2>
-            <p className="mt-1 text-sm lb-text-muted">
+          <p className="min-w-0 flex-1 self-center text-sm lb-text-muted">
               {t('intro')}
             </p>
-          </div>
           <button
             type="button"
             onClick={() => void load()}
             disabled={busy !== null}
             className="neu-btn inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm font-medium"
           >
-            <RefreshCw
+            <RefreshIcon
               aria-hidden="true"
               className={`h-4 w-4 ${busy === 'status' ? 'animate-spin' : ''}`}
             />
@@ -271,7 +262,7 @@ export function RemoteAccessView() {
 
         {!status && busy === 'status' && !forbidden && (
           <p role="status" className="neu-card flex items-center gap-2 p-4 text-sm lb-text-muted">
-            <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+            <LoaderIcon aria-hidden="true" className="h-4 w-4 animate-spin" />
             {t('checkingTailscale')}
           </p>
         )}
@@ -279,8 +270,7 @@ export function RemoteAccessView() {
         {ts && (
           <section aria-labelledby="ts-steps" className="neu-card space-y-4 p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2">
-              <h3 id="ts-steps" className="flex items-center gap-2 text-sm font-semibold">
-                <ShieldCheck aria-hidden="true" className="h-4 w-4 lb-text-accent" />
+              <h3 id="ts-steps" className="lb-section-title">
                 {t('tailscaleRecommended')}
               </h3>
               <span
@@ -324,7 +314,7 @@ export function RemoteAccessView() {
 
             {ts.funnel_warning && (
               <p role="alert" className="lb-badge-err flex gap-2 rounded-xl border px-3.5 py-2.5 text-sm">
-                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                <WarningIcon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
                 {t('funnelWarning')}
               </p>
             )}
@@ -386,9 +376,9 @@ export function RemoteAccessView() {
                 className="neu-btn-gold inline-flex min-h-[48px] w-full items-center justify-center gap-2 px-4 py-3 text-sm font-semibold sm:w-auto"
               >
                 {busy === 'enable' ? (
-                  <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                  <LoaderIcon aria-hidden="true" className="h-4 w-4 animate-spin" />
                 ) : (
-                  <Smartphone aria-hidden="true" className="h-4 w-4" />
+                  <PhoneIcon aria-hidden="true" className="h-4 w-4" />
                 )}
                 {t('enableAccess')}
               </button>
@@ -398,7 +388,7 @@ export function RemoteAccessView() {
 
         {status && (
           <section aria-labelledby="home-screen" className="neu-card space-y-2 p-4 sm:p-5">
-            <h3 id="home-screen" className="text-sm font-semibold">
+            <h3 id="home-screen" className="lb-section-title">
               {t('homeScreenTitle')}
             </h3>
             <ul className="space-y-1.5 text-sm lb-text-muted">
@@ -414,7 +404,7 @@ export function RemoteAccessView() {
 
         {status && status.devices.length > 0 && (
           <section aria-labelledby="devices" className="neu-card space-y-3 p-4 sm:p-5">
-            <h3 id="devices" className="text-sm font-semibold">
+            <h3 id="devices" className="lb-section-title">
               {t('devicesTitle')}
             </h3>
             <ul className="space-y-2">
@@ -423,7 +413,7 @@ export function RemoteAccessView() {
                   <span className="min-w-0 truncate">
                     {d.label}{' '}
                     <span className="text-xs lb-text-dim">
-                      · {d.via === 'lan' ? t('wifi') : t('tailscale')} · {t('since')}{' '}
+                      {d.via === 'lan' ? t('wifi') : t('tailscale')}, {t('since')}{' '}
                       {new Date(d.created_at * 1000).toLocaleDateString(getLocale())}
                     </span>
                   </span>
@@ -434,7 +424,7 @@ export function RemoteAccessView() {
                     aria-label={t('disconnectDevice', { label: d.label })}
                     className="neu-btn inline-flex min-h-[36px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 py-1.5 text-xs"
                   >
-                    <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                    <TrashIcon aria-hidden="true" className="h-4 w-4" />
                     {t('disconnect')}
                   </button>
                 </li>
@@ -451,7 +441,7 @@ export function RemoteAccessView() {
             </summary>
             <div className="lb-details-body space-y-3 pt-3">
               <p className="lb-badge-warn flex gap-2 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed">
-                <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                <WarningIcon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>
                   {t('lanWarning')}
                 </span>

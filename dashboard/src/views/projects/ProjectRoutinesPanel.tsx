@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Clock, Play, RefreshCw } from 'lucide-react';
+import { ClockIcon, PlayIcon, RefreshIcon } from '../../components/icons/OnebotIcons';
 import { api, type CronItem, type ProjectInfo } from '../../api/client';
 import { getLocale, useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
@@ -86,7 +86,7 @@ export function ProjectRoutinesPanel({ project, liveEventVersion }: ProjectRouti
               aria-label={t('routinesTitle')}
               className="neu-btn inline-flex h-8 w-8 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
@@ -99,7 +99,7 @@ export function ProjectRoutinesPanel({ project, liveEventVersion }: ProjectRouti
 
         {visible.length === 0 ? (
           <div className="neu-panel rounded-[var(--lb-radius-card)] p-8 text-center">
-            <Clock className="mx-auto h-7 w-7 lb-text-dim" />
+            <ClockIcon className="mx-auto h-7 w-7 lb-text-dim" />
             <p className="mt-2 text-xs lb-text-muted">
               {t('routinesEmpty', { project: project.name || project.project_id })}
             </p>
@@ -112,9 +112,9 @@ export function ProjectRoutinesPanel({ project, liveEventVersion }: ProjectRouti
               const dotClass = !c.enabled
                 ? 'bg-[var(--lb-text-dim)]'
                 : failed
-                  ? 'bg-rose-400'
+                  ? 'bg-[var(--lb-danger)]'
                   : ok
-                    ? 'bg-emerald-400'
+                    ? 'bg-[var(--lb-phosphor)]'
                     : 'bg-[color:var(--lb-accent)]';
               return (
                 <article
@@ -125,18 +125,18 @@ export function ProjectRoutinesPanel({ project, liveEventVersion }: ProjectRouti
                     <div className="flex flex-wrap items-center gap-2">
                       <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
                       <h3 className="truncate text-sm font-semibold">{c.name}</h3>
-                      <span className="font-mono text-2xs lb-text-dim">{c.kind}</span>
-                      <span className="font-mono text-2xs lb-text-accent">{c.schedule_expr}</span>
+                      <span className="text-2xs lb-text-dim">{c.kind}</span>
+                      <span className="text-2xs lb-text-dim">{c.schedule_expr}</span>
                       {c.project_id && (
-                        <span className="font-mono text-2xs lb-text-muted">{c.project_id}</span>
+                        <span className="text-2xs lb-text-muted">{c.project_id}</span>
                       )}
                     </div>
                     {c.last_output_preview && (
-                      <p className="mt-1 line-clamp-2 font-mono text-2xs lb-text-muted">
+                      <p className="mt-1 line-clamp-2 text-2xs lb-text-muted">
                         {c.last_output_preview}
                       </p>
                     )}
-                    <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 font-mono text-2xs lb-text-dim tabular-nums">
+                    <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-2xs lb-text-dim tabular-nums">
                       <span>
                         {t('routinesLastStatus')}: {c.last_status ?? '-'} ({formatEpoch(c.last_run_at)})
                       </span>
@@ -149,9 +149,9 @@ export function ProjectRoutinesPanel({ project, liveEventVersion }: ProjectRouti
                     type="button"
                     disabled={runningId === c.cron_id}
                     onClick={() => void runNow(c.cron_id)}
-                    className="neu-btn inline-flex shrink-0 items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1.5 font-mono text-xs lb-text-accent disabled:opacity-45"
+                    className="neu-btn inline-flex shrink-0 items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1.5 text-xs lb-text-dim disabled:opacity-45"
                   >
-                    <Play className="h-3.5 w-3.5" />
+                    <PlayIcon className="h-4 w-4" />
                     <span>{runningId === c.cron_id ? t('routinesRunning') : t('routinesRunNow')}</span>
                   </button>
                 </article>

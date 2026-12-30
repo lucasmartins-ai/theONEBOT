@@ -17,6 +17,7 @@ import { mascotStore, useMascot } from '../mascot/mascotStore';
 import { approvalLine, fmtRelativePast, friendlyToolLabel } from '../utils/humanize';
 import { formatElapsed, verbFor } from './AgentWatch';
 import { MascotBody, MascotCaption } from './CompanionMascot';
+import { ChevronRightIcon } from './icons/OnebotIcons';
 
 /**
  * The ring as a control: it shows what the agents are doing, and a click opens the list
@@ -218,7 +219,7 @@ export function MascotHub({
           mascotStore.poke();
           setOpen((v) => !v);
         }}
-        className={`lb-hub ${className}`}
+        className={`lb-hub lb-tap ${className}`}
       >
         {face ?? <MascotBody state={live.state} size={size} text={live.detail} quotaLeft={live.quotaLeft} />}
         {caption && live.state !== 'idle' && (
@@ -374,6 +375,7 @@ export function MascotLine({ here }: { here: string | null }) {
         {t(first.tone === 'ask' ? 'lineAsk' : 'lineBusy', { title: first.title })}
         {rows.length > 1 && ` ${t('lineMore', { n: rows.length - 1 })}`}
       </span>
+      <ChevronRightIcon size={14} className="shrink-0" />
     </button>
   );
 }

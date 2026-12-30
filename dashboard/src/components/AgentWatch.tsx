@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDownIcon } from './icons/OnebotIcons';
 import type { TurnStep } from '../api/client';
 import type { RingEyeState } from './RingEye';
 import { getLang, translate, useT } from '../i18n';
@@ -225,7 +225,7 @@ export function AgentWatch({
               <span
                 role="timer"
                 aria-live="off"
-                className="shrink-0 font-mono text-[11.5px] tabular-nums"
+                className="shrink-0 text-[11.5px] tabular-nums"
                 style={{ color: state === 'approval' ? undefined : 'rgb(var(--st))' }}
               >
                 {timeLabel}
@@ -233,7 +233,7 @@ export function AgentWatch({
             )}
             {queuedCount > 0 && (
               <span className="lb-text-muted shrink-0 text-[11.5px]">
-                · {t('queued', { n: queuedCount })}
+                {t('queued', { n: queuedCount })}
               </span>
             )}
           </div>
@@ -251,7 +251,7 @@ export function AgentWatch({
           >
             <span className="tabular-nums">{totalSteps}</span>
             <span className="hidden @lg:inline">{totalSteps === 1 ? t('step') : t('steps')}</span>
-            <ChevronDown className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+            <ChevronDownIcon className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} />
           </button>
         )}
         {onStop && (
@@ -286,10 +286,10 @@ export function AgentWatch({
                 {active ? runGlyph : doneGlyph}
                 <span className="min-w-0 truncate">
                   <span className={active ? 'font-medium' : ''}>{st.held ? t(st.held) : active ? verb.now : verb.past}</span>
-                  {st.target && <span className="font-mono text-[12px]"> {st.target}</span>}
+                  {st.target && <span className="text-[12px]"> {st.target}</span>}
                 </span>
                 <span
-                  className="lb-text-dim font-mono text-2xs tabular-nums"
+                  className="lb-text-dim text-2xs tabular-nums"
                   style={active ? { color: 'rgb(var(--st))' } : undefined}
                 >
                   {dur !== null ? formatStepMs(dur) : ''}

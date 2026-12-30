@@ -1,5 +1,5 @@
 import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { CheckIcon, CopyIcon } from './icons/OnebotIcons';
 import { useT } from '../i18n';
 import { common } from '../i18n/messages/common';
 
@@ -51,7 +51,7 @@ function renderInline(text: string): ReactNode[] {
       out.push(
         <code
           key={idx++}
-          className="break-all font-mono text-[0.9em] lb-text-accent"
+          className="lb-inline-code"
         >
           {token.slice(1, -1)}
         </code>,
@@ -64,7 +64,7 @@ function renderInline(text: string): ReactNode[] {
       );
     } else if (token.startsWith('*')) {
       out.push(
-        <em key={idx++} className="italic lb-text-muted">
+        <em key={idx++} className="italic">
           {token.slice(1, -1)}
         </em>,
       );
@@ -75,7 +75,7 @@ function renderInline(text: string): ReactNode[] {
           href={m[3]}
           target="_blank"
           rel="noreferrer noopener"
-          className="break-all underline underline-offset-2 lb-text-accent"
+          className="break-all underline decoration-[var(--lb-text-dim)] underline-offset-[3px] hover:decoration-current"
         >
           {m[2]}
         </a>,
@@ -105,19 +105,19 @@ function CodeBlock({ lang, content }: { lang?: string; content: string }) {
   };
 
   return (
-    <div className="neu-well my-2.5 w-full max-w-full overflow-hidden rounded-xl">
-      <div className="flex items-center justify-between border-b border-[var(--lb-border)] bg-[var(--lb-well)] px-3 py-1.5 font-mono text-2xs lb-text-muted">
-        <span className="truncate uppercase tracking-wider">{lang || 'code'}</span>
+    <div className="my-3.5 w-full max-w-full overflow-hidden rounded-[10px] bg-[var(--lb-code-bg)]">
+      <div className="flex items-center justify-between pt-1 pr-1 pl-3.5 text-2xs lb-text-dim">
+        <span className="truncate">{lang || 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-2xs transition hover:bg-[var(--lb-surface-hi)]"
+          className="lb-quiet-btn !min-h-[28px] !text-2xs pointer-coarse:!min-h-[44px]"
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          {copied ? <CheckIcon className="h-4 w-4" /> : <CopyIcon className="h-4 w-4" />}
           <span>{copied ? t('copied') : t('copy')}</span>
         </button>
       </div>
-      <pre className="max-w-full overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed [overscroll-behavior-x:contain]">
+      <pre className="max-w-full overflow-x-auto px-3.5 pt-1 pb-3.5 font-mono text-[13px] leading-relaxed [overscroll-behavior-x:contain]">
         <code>{content}</code>
       </pre>
     </div>
@@ -156,10 +156,10 @@ function TextBlock({ content }: { content: string }) {
       const level = heading[1].length;
       const cls =
         level === 1
-          ? 'mt-3 mb-1.5 text-base font-semibold text-[var(--lb-text)]'
+          ? 'mt-5 mb-1.5 text-lg font-semibold text-[var(--lb-text)]'
           : level === 2
-            ? 'mt-2.5 mb-1 text-[15px] font-semibold text-[var(--lb-text)]'
-            : 'mt-2 mb-1 text-sm font-semibold text-[color:var(--lb-gold-hi)]';
+            ? 'mt-4 mb-1 text-base font-semibold text-[var(--lb-text)]'
+            : 'mt-3 mb-1 text-[15px] font-semibold text-[var(--lb-text)]';
       nodes.push(
         <div key={`h-${i}`} className={cls}>
           {renderInline(heading[2])}
@@ -179,7 +179,7 @@ function TextBlock({ content }: { content: string }) {
       nodes.push(
         <blockquote
           key={`q-${i}`}
-          className="my-2 border-l-2 border-[color:var(--lb-accent)]/50 pl-3 text-[13.5px] italic text-[var(--lb-text-muted)]"
+          className="my-3 border-l-2 border-[var(--lb-border-strong)] pl-3.5 text-[var(--lb-text-muted)]"
         >
           {quoteLines.map((ql, qi) => (
             <Fragment key={qi}>
@@ -234,9 +234,9 @@ function TextBlock({ content }: { content: string }) {
         i++;
       }
       nodes.push(
-        <ul key={`ul-${i}`} className="my-1.5 list-disc space-y-1 pl-5 text-[14.5px] leading-relaxed">
+        <ul key={`ul-${i}`} className="my-3 list-disc space-y-1.5 pl-5">
           {items.map((item, idx) => (
-            <li key={idx} className="marker:text-[color:var(--lb-accent)]/70">
+            <li key={idx} className="pl-0.5 marker:text-[color:var(--lb-text-dim)]">
               {renderInline(item)}
             </li>
           ))}
@@ -255,10 +255,10 @@ function TextBlock({ content }: { content: string }) {
       nodes.push(
         <ol
           key={`ol-${i}`}
-          className="my-1.5 list-decimal space-y-1 pl-5 text-[14.5px] leading-relaxed"
+          className="my-3 list-decimal space-y-1.5 pl-6"
         >
           {items.map((item, idx) => (
-            <li key={idx} className="marker:font-mono marker:text-xs marker:text-[color:var(--lb-accent)]/70">
+            <li key={idx} className="pl-0.5 marker:text-[color:var(--lb-text-dim)]">
               {renderInline(item)}
             </li>
           ))}
@@ -282,7 +282,7 @@ function TextBlock({ content }: { content: string }) {
       i++;
     }
     nodes.push(
-      <p key={`p-${i}`} className="my-1.5 break-words [overflow-wrap:anywhere] text-[14.5px] leading-relaxed">
+      <p key={`p-${i}`} className="my-3 break-words [overflow-wrap:anywhere] first:mt-0 last:mb-0">
         {para.map((pl, pi) => (
           <Fragment key={pi}>
             {pi > 0 && <br />}
@@ -299,7 +299,7 @@ function TextBlock({ content }: { content: string }) {
 export const MarkdownMessage = memo(function MarkdownMessage({ content }: { content: string }) {
   const blocks = useMemo(() => splitCodeFences(content), [content]);
   return (
-    <div className="min-w-0 max-w-full overflow-x-hidden break-words [overflow-wrap:anywhere]">
+    <div className="min-w-0 max-w-full overflow-x-hidden break-words text-[15px] leading-[1.6] [overflow-wrap:anywhere]">
       {blocks.map((block, idx) =>
         block.type === 'code' ? (
           <CodeBlock key={idx} lang={block.lang} content={block.content} />

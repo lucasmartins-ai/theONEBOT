@@ -1,20 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  Cpu,
-  HeartPulse,
-  Play,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  Smartphone,
-  Sparkles,
-  Wrench,
-} from 'lucide-react';
+  ApprovalsIcon,
+  CheckRingIcon,
+  HealthIcon,
+  PlayIcon,
+  PoolIcon,
+  RefreshIcon,
+  SearchIcon,
+  ShieldAlertIcon,
+  ToolIcon,
+  WarningIcon,
+} from '../components/icons/OnebotIcons';
 import {
   api,
   type ApprovalItem,
@@ -262,14 +258,14 @@ export function HealthHubView({
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3.5">
               <div
-                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${heroMeta.iconClass}`}
+                className={`mt-0.5 shrink-0 ${heroMeta.iconClass}`}
               >
                 {overall === 'healthy' ? (
-                  <ShieldCheck aria-hidden="true" className="h-6 w-6" />
+                  <ApprovalsIcon aria-hidden="true" className="h-6 w-6" />
                 ) : overall === 'degraded' ? (
-                  <AlertTriangle aria-hidden="true" className="h-6 w-6" />
+                  <WarningIcon aria-hidden="true" className="h-6 w-6" />
                 ) : (
-                  <HeartPulse aria-hidden="true" className="h-6 w-6" />
+                  <HealthIcon aria-hidden="true" className="h-6 w-6" />
                 )}
               </div>
               <div className="min-w-0">
@@ -285,18 +281,18 @@ export function HealthHubView({
                 type="button"
                 disabled={healing}
                 onClick={() => void handleTriggerHeal()}
-                className="neu-btn-gold inline-flex min-h-[46px] items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold disabled:opacity-55"
+                className="neu-btn inline-flex min-h-[36px] items-center justify-center gap-2 px-3.5 text-xs font-medium disabled:opacity-55 pointer-coarse:min-h-[44px]"
               >
-                <Wrench aria-hidden="true" className={`h-4 w-4 ${healing ? 'animate-spin' : ''}`} />
+                <ToolIcon aria-hidden="true" className={`h-4 w-4 ${healing ? 'animate-spin' : ''}`} />
                 <span>{healing ? t('checking') : t('checkAndFix')}</span>
               </button>
               {uiMode === 'advanced' && onOpenAdvancedPool && (
                 <button
                   type="button"
                   onClick={onOpenAdvancedPool}
-                  className="neu-btn inline-flex min-h-[46px] items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-medium"
+                  className="lb-quiet-btn"
                 >
-                  <Cpu aria-hidden="true" className="h-4 w-4 lb-text-accent" />
+                  <PoolIcon aria-hidden="true" className="h-4 w-4 lb-text-dim" />
                   <span>{t('techPool')}</span>
                 </button>
               )}
@@ -322,10 +318,7 @@ export function HealthHubView({
           {/* 4 Scannable Status Tiles */}
           <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="neu-well p-3.5">
-              <div className="flex items-center justify-between gap-1 text-xs font-medium lb-text-muted">
-                <span>{t('tileOrchestrator')}</span>
-                <Activity aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
-              </div>
+              <div className="text-xs lb-text-muted"><span>{t('tileOrchestrator')}</span></div>
               <p className="mt-1.5 text-base font-semibold tabular-nums">
                 {sseConnected ? t('online') : t('offline')}
               </p>
@@ -339,10 +332,7 @@ export function HealthHubView({
             </div>
 
             <div className="neu-well p-3.5">
-              <div className="flex items-center justify-between gap-1 text-xs font-medium lb-text-muted">
-                <span>{t('tileRoutines')}</span>
-                <Clock aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
-              </div>
+              <div className="text-xs lb-text-muted"><span>{t('tileRoutines')}</span></div>
               <p className="mt-1.5 text-base font-semibold tabular-nums">
                 {health
                   ? `${health.scheduler.enabled - health.scheduler.failing}/${health.scheduler.enabled}`
@@ -359,10 +349,7 @@ export function HealthHubView({
             </div>
 
             <div className="neu-well p-3.5">
-              <div className="flex items-center justify-between gap-1 text-xs font-medium lb-text-muted">
-                <span>WhatsApp</span>
-                <Smartphone aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
-              </div>
+              <div className="text-xs lb-text-muted"><span>WhatsApp</span></div>
               <p className="mt-1.5 text-base font-semibold">
                 {!health
                   ? '—'
@@ -382,10 +369,7 @@ export function HealthHubView({
             </div>
 
             <div className="neu-well p-3.5">
-              <div className="flex items-center justify-between gap-1 text-xs font-medium lb-text-muted">
-                <span>{t('tileAis')}</span>
-                <Sparkles aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
-              </div>
+              <div className="text-xs lb-text-muted"><span>{t('tileAis')}</span></div>
               <p className="mt-1.5 text-base font-semibold tabular-nums">
                 {health
                   ? `${health.slots_summary.ready}/${health.slots_summary.total}`
@@ -404,7 +388,7 @@ export function HealthHubView({
         {totalAttention > 0 && (
           <section className="space-y-3">
             <div className="flex items-center justify-between px-0.5">
-              <h2 className="text-sm font-semibold tracking-[-0.01em]">
+              <h2 className="lb-section-title">
                 {t('needsAttentionNow', { n: totalAttention })}
               </h2>
             </div>
@@ -413,11 +397,11 @@ export function HealthHubView({
               <button
                 type="button"
                 onClick={onOpenApprovals}
-                className="neu-card flex min-h-[60px] w-full items-center justify-between gap-3 border-amber-400/40 p-4 text-left transition"
+                className="neu-card flex min-h-[60px] w-full items-center justify-between gap-3 p-4 text-left transition"
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <span className="lb-status-icon-warn flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
-                    <ShieldAlert aria-hidden="true" className="h-5 w-5" />
+                  <span className="lb-status-icon-warn shrink-0">
+                    <ShieldAlertIcon aria-hidden="true" className="h-[18px] w-[18px]" />
                   </span>
                   <div className="min-w-0">
                     <p className="text-sm font-semibold">
@@ -472,7 +456,7 @@ export function HealthHubView({
                       onClick={() => void handleRunCron(issue.cron_id, issue.name)}
                       className="neu-btn inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
                     >
-                      <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+                      <RefreshIcon aria-hidden="true" className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
                       <span>{busy ? t('running2') : t('tryAgain')}</span>
                     </button>
                   </div>
@@ -483,7 +467,7 @@ export function HealthHubView({
                         {t('technicalDetails')}
                       </summary>
                       <div className="lb-details-body">
-                        <p className="mb-1.5 font-mono text-2xs lb-text-dim">
+                        <p className="mb-1.5 text-2xs lb-text-dim">
                           {t('idLastAttempt', { name: issue.name, when: fmtRelativePast(issue.last_run_at) })}
                         </p>
                         <pre className="neu-well max-h-36 overflow-auto whitespace-pre-wrap break-words p-2.5 font-mono text-2xs lb-text-muted">
@@ -515,7 +499,7 @@ export function HealthHubView({
         <section className="neu-panel p-4 sm:p-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-base font-semibold tracking-[-0.01em]">
+              <h2 className="lb-section-title">
                 {t('autoRoutines', { n: visibleCrons.length })}
               </h2>
               <p className="mt-0.5 text-xs lb-text-muted">
@@ -527,7 +511,7 @@ export function HealthHubView({
               <label htmlFor="health-routine-search" className="visually-hidden">
                 {t('searchRoutine')}
               </label>
-              <Search
+              <SearchIcon
                 aria-hidden="true"
                 className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 lb-text-dim"
               />
@@ -537,7 +521,7 @@ export function HealthHubView({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={t('searchRoutinePlaceholder')}
-                className="neu-well min-h-[44px] w-full py-2 pr-3 pl-10 text-sm focus:outline-none"
+                className="neu-well min-h-[44px] w-full py-2 pr-3 pl-10 text-sm"
               />
             </div>
           </div>
@@ -555,7 +539,7 @@ export function HealthHubView({
                   className="lb-tab"
                 >
                   <span>{chip.label}</span>
-                  <span className="font-mono text-2xs opacity-80 tabular-nums">{chip.count}</span>
+                  <span className="text-2xs opacity-80 tabular-nums">{chip.count}</span>
                 </button>
               );
             })}
@@ -563,7 +547,7 @@ export function HealthHubView({
 
           {visibleCrons.length === 0 ? (
             <div className="neu-well mt-4 px-4 py-8 text-center">
-              <CheckCircle2 aria-hidden="true" className="mx-auto h-7 w-7 text-emerald-400" />
+              <CheckRingIcon aria-hidden="true" className="mx-auto h-6 w-6 lb-text-dim" />
               <p className="mt-2 text-sm font-medium">{t('noRoutinesInFilter')}</p>
               <p className="mt-0.5 text-xs lb-text-muted">
                 {filter === 'issues'
@@ -604,7 +588,7 @@ export function HealthHubView({
                         onClick={() => void handleRunCron(c.cron_id, c.name)}
                         className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1 px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                       >
-                        <Play aria-hidden="true" className="h-3.5 w-3.5 lb-text-accent" />
+                        <PlayIcon aria-hidden="true" className="h-4 w-4 lb-text-dim" />
                         <span>{busy ? '…' : t('run')}</span>
                       </button>
                     </div>
@@ -618,7 +602,7 @@ export function HealthHubView({
                       <details className="lb-details mt-2.5">
                         <summary className="text-xs lb-text-dim">{t('details')}</summary>
                         <div className="lb-details-body space-y-1">
-                          <p className="font-mono text-2xs lb-text-dim">
+                          <p className="text-2xs lb-text-dim">
                             {t('scheduleExpr', { name: c.name, expr: c.schedule_expr })}
                           </p>
                           {c.last_output_preview && (
@@ -640,7 +624,7 @@ export function HealthHubView({
         <section className="neu-panel p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold tracking-[-0.01em]">
+              <h2 className="lb-section-title">
                 {t('healHistory')}
               </h2>
               <p className="mt-0.5 text-xs lb-text-muted">
@@ -651,9 +635,9 @@ export function HealthHubView({
               type="button"
               onClick={onRefresh}
               aria-label={t('refreshHealthAria')}
-              className="neu-btn flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center lb-text-muted"
+              className="lb-icon-btn"
             >
-              <RefreshCw aria-hidden="true" className="h-4 w-4" />
+              <RefreshIcon aria-hidden="true" className="h-4 w-4" />
             </button>
           </div>
 
@@ -670,18 +654,19 @@ export function HealthHubView({
                 >
                   <span
                     aria-hidden="true"
-                    className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                    className="lb-dot mt-1.5"
+                    data-tone={
                       ev.outcome === 'healed'
-                        ? 'bg-emerald-400'
+                        ? 'ok'
                         : ev.outcome === 'failed' || ev.outcome === 'alert'
-                          ? 'bg-rose-400'
-                          : 'bg-amber-400'
-                    }`}
+                          ? 'bad'
+                          : 'ask'
+                    }
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-sm leading-snug">{ev.message}</p>
                     <p className="mt-1 text-xs lb-text-dim tabular-nums">
-                      {friendlyHealSource(ev.source)} · {fmtRelativePast(ev.ts)}
+                      {friendlyHealSource(ev.source)}, {fmtRelativePast(ev.ts)}
                     </p>
                   </div>
                 </li>

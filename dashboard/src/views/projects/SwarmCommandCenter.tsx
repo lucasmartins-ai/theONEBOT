@@ -1,21 +1,21 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  GitFork,
-  MessageSquare,
-  Network,
-  Pause,
-  Play,
-  Plus,
-  RotateCcw,
-  Sparkles,
-  Square,
-  Trash2,
-  UserPlus,
-  Users,
-} from 'lucide-react';
+  CheckRingIcon,
+  ProjectsIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RetryIcon,
+  StopIcon,
+  SwarmsIcon,
+  TrashIcon,
+  UserPlusIcon,
+} from '../../components/icons/OnebotIcons';
 import type { ProjectInfo } from '../../api/client';
 import type { PlannedNodeInput, SwarmStatus } from '../../api/swarm';
 import { swarmApi } from '../../api/swarm';
+import { QuietMenu, type QuietMenuGroup } from '../../components/QuietMenu';
+import { TopBarContent, useOperationsItem } from '../../components/TopBar';
 import { useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
 import {
@@ -35,6 +35,7 @@ import { SwarmMembersPanel } from './SwarmMembersPanel';
 import { SwarmPlanEditor } from './SwarmPlanEditor';
 import { SwarmRecruitModal } from './SwarmRecruitModal';
 import { WorkerInspector, type InspectorTab } from './WorkerInspector';
+import { memberTone, swarmStatusTone } from './swarmTone';
 
 type LeftWorkspaceView = 'board' | 'members' | 'graph';
 type MobilePane = 'workspace' | 'worker';
@@ -68,7 +69,13 @@ interface SwarmCommandCenterProps {
   onSelectSwarm: (swarmId: string) => void;
   onSelectNode: (nodeKey: string | null) => void;
   onChangeInspectorTab: (tab: InspectorTab) => void;
+  /** Set when the swarm is the whole page: its title and actions go to the app bar. */
+  onBack?: () => void;
+  onOpenProject?: () => void;
 }
+
+/** Below this the board and the worker take turns instead of sitting side by side. */
+const SPLIT_MIN_WIDTH = 820;
 
 export function SwarmCommandCenter({
   project,
@@ -80,9 +87,12 @@ export function SwarmCommandCenter({
   onSelectSwarm,
   onSelectNode,
   onChangeInspectorTab,
+  onBack,
+  onOpenProject,
 }: SwarmCommandCenterProps) {
   const t = useT(swarmMsg);
   const baseId = useId();
+  const operationsItem = useOperationsItem();
   const projectSwarms = useProjectSwarms(project.project_id);
   const activeSwarmId = selectedSwarmId ?? projectSwarms[0]?.swarm_id ?? null;
 
@@ -103,18 +113,22 @@ export function SwarmCommandCenter({
     inspectorTab === 'diff' ? 'worker' : 'workspace',
   );
   const [isNarrow, setIsNarrow] = useState<boolean>(
-    () => typeof window !== 'undefined' && window.innerWidth < 820,
+    () => typeof window !== 'undefined' && window.innerWidth < SPLIT_MIN_WIDTH,
   );
+  const [toolsSlot, setToolsSlot] = useState<HTMLElement | null>(null);
   const [recruitOpen, setRecruitOpen] = useState(false);
   const steerInputRef = useRef<HTMLTextAreaElement | null>(null);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(max-width: 819px)');
-    const sync = () => setIsNarrow(mql.matches);
+  // Follows the pane, not the window: with the sidebar open a wide window can still be narrow here.
+  const splitObserver = useRef<ResizeObserver | null>(null);
+  const measureSplit = useCallback((el: HTMLDivElement | null) => {
+    splitObserver.current?.disconnect();
+    splitObserver.current = null;
+    if (!el || typeof ResizeObserver !== 'function') return;
+    const sync = () => setIsNarrow(el.clientWidth < SPLIT_MIN_WIDTH);
     sync();
-    mql.addEventListener('change', sync);
-    return () => mql.removeEventListener('change', sync);
+    splitObserver.current = new ResizeObserver(sync);
+    splitObserver.current.observe(el);
   }, []);
 
   useEffect(() => {
@@ -146,23 +160,10 @@ export function SwarmCommandCenter({
     }
   }, [nodeKeys, selectedNodeKey, onSelectNode]);
 
-  const isSwarmFinished = swarm?.status === 'DONE' || swarm?.status === 'CANCELLED';
-
-  const memberStats = useMemo(() => {
-    let working = 0;
-    let waiting = 0;
-    let pausedQuota = 0;
-    let done = 0;
-    for (const n of planNodes) {
-      const st = effectiveMemberState(n);
-      if (st === 'killed') continue;
-      if (st === 'working') working += 1;
-      else if (st === 'paused_quota') pausedQuota += 1;
-      else if (st === 'done' || (isSwarmFinished && n.stage === 'done')) done += 1;
-      else if (st === 'waiting') waiting += 1;
-    }
-    return { working, waiting, pausedQuota, done, total: planNodes.length };
-  }, [planNodes, isSwarmFinished]);
+  const hasPausedMember = useMemo(
+    () => planNodes.some((n) => effectiveMemberState(n) === 'paused_quota'),
+    [planNodes],
+  );
 
   // Desktop keyboard triage shortcuts.
   useEffect(() => {
@@ -223,9 +224,9 @@ export function SwarmCommandCenter({
   if (!activeSwarmId || !swarm) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-        <GitFork className="h-9 w-9 lb-text-accent opacity-75" />
-        <h2 className="mt-3 text-sm font-semibold lb-text">{t('swarmEmptyTitle')}</h2>
-        <p className="mt-1 max-w-md text-xs lb-text-muted">{t('swarmEmptyHint')}</p>
+        <SwarmsIcon size={28} className="lb-text-dim" />
+        <h2 className="mt-4 text-base font-semibold lb-text">{t('swarmEmptyTitle')}</h2>
+        <p className="mt-1.5 max-w-md text-sm leading-relaxed lb-text-muted">{t('swarmEmptyHint')}</p>
       </div>
     );
   }
@@ -281,7 +282,7 @@ export function SwarmCommandCenter({
         }
       }
       if (failures.length > 0) {
-        setActionError({ swarmId: targetSwarmId, text: failures.join(' · ') });
+        setActionError({ swarmId: targetSwarmId, text: failures.join('; ') });
       }
     } finally {
       setRetryingSwarmId((prev) => (prev === targetSwarmId ? null : prev));
@@ -321,150 +322,208 @@ export function SwarmCommandCenter({
   const isModeTabSelected = (view: LeftWorkspaceView) =>
     leftView === view && (!isNarrow || mobilePane === 'workspace');
 
+  // On a phone the worker is one step deeper than the board, so it gets the bar to itself.
+  const workerFocus = Boolean(onBack) && isNarrow && mobilePane === 'worker';
+  const focusedNode = workerFocus
+    ? planNodes.find((n) => n.node_key === selectedNodeKey) ?? null
+    : null;
+
+  const menuGroups: QuietMenuGroup[] = [
+    {
+      items: [
+        // On a phone the bar belongs to the title, so these two live here.
+        ...(isNarrow && canResume
+          ? [
+              {
+                key: 'resume',
+                label: t('swarmResume'),
+                icon: PlayIcon,
+                run: () => void swarmStore.resumeSwarm(swarm.swarm_id),
+              },
+            ]
+          : []),
+        ...(isNarrow && canRecruit
+          ? [
+              {
+                key: 'recruit',
+                label: t('membersRecruitButton'),
+                icon: UserPlusIcon,
+                run: () => setRecruitOpen(true),
+              },
+            ]
+          : []),
+        ...(canRetryFailed
+          ? [
+              {
+                key: 'retry',
+                label: t('swarmRetryFailed', { n: failedCount }),
+                icon: RetryIcon,
+                disabled: isRetryingFailed,
+                run: () => void handleRetryFailed(),
+              },
+            ]
+          : []),
+        ...(canPause
+          ? [
+              {
+                key: 'pause',
+                label: t('swarmPause'),
+                icon: PauseIcon,
+                run: () => void swarmStore.pauseSwarm(swarm.swarm_id),
+              },
+            ]
+          : []),
+        ...(onToggleComposer
+          ? [
+              {
+                key: 'new',
+                label: composerOpen ? t('swarmHideComposer') : t('swarmNew'),
+                icon: PlusIcon,
+                run: onToggleComposer,
+              },
+            ]
+          : []),
+        ...(onOpenProject
+          ? [
+              {
+                key: 'project',
+                label: t('hubOpenProject'),
+                icon: ProjectsIcon,
+                run: onOpenProject,
+              },
+            ]
+          : []),
+        ...(canCleanup
+          ? [
+              {
+                key: 'cleanup',
+                label: t('swarmCleanup'),
+                icon: TrashIcon,
+                run: () => void handleCleanupWorktrees(),
+              },
+            ]
+          : []),
+        ...(canCancel
+          ? [
+              {
+                key: 'cancel',
+                label: t('swarmCancel'),
+                icon: StopIcon,
+                danger: true,
+                run: () => void swarmStore.cancelSwarm(swarm.swarm_id),
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      label: t('swarmSwitcher'),
+      items:
+        projectSwarms.length > 1
+          ? projectSwarms.map((item) => ({
+              key: item.swarm_id,
+              label: item.title,
+              checked: item.swarm_id === activeSwarmId,
+              run: () => onSelectSwarm(item.swarm_id),
+            }))
+          : [],
+    },
+    // Inside a project the bar belongs to the project, and its menu has this line.
+    { items: onBack ? operationsItem : [] },
+  ];
+
+  // What people do most sits at the end of the tab row; the bar above keeps to the menu.
+  const tabRowActions = !isNarrow && (
+    <>
+      {canResume && (
+        <button
+          type="button"
+          onClick={() => void swarmStore.resumeSwarm(swarm.swarm_id)}
+          className="lb-quiet-btn"
+        >
+          <PlayIcon size={18} />
+          <span>{t('swarmResume')}</span>
+        </button>
+      )}
+      {canRecruit && (
+        <button
+          type="button"
+          data-testid="swarm-recruit-open"
+          onClick={() => setRecruitOpen(true)}
+          aria-label={t('membersRecruitButton')}
+          className="lb-quiet-btn"
+        >
+          <UserPlusIcon size={18} />
+          <span>{t('membersRecruitButton')}</span>
+        </button>
+      )}
+    </>
+  );
+
+  const menu = (
+    <QuietMenu
+      label={t('swarmMore')}
+      testId="swarm-more"
+      groups={menuGroups}
+      footer={swarm.status === 'AWAITING_PLAN' || isNarrow ? undefined : t('shortcutsHint')}
+    />
+  );
+
+  const status = (
+    <span className="inline-flex shrink-0 items-center gap-2 text-xs lb-text-muted">
+      <span aria-hidden="true" className="lb-dot" data-tone={swarmStatusTone(swarm.status)} />
+      <span className={onBack ? 'max-sm:sr-only' : swarm.status === 'AWAITING_PLAN' ? '' : 'max-md:sr-only'}>{t(statusLabelKey(swarm.status))}</span>
+    </span>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 sm:px-5">
-        <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-1">
-          {projectSwarms.length > 1 ? (
-            <select
-              aria-label={t('swarmSwitcher')}
-              value={activeSwarmId}
-              onChange={(e) => onSelectSwarm(e.target.value)}
-              className="neu-well min-w-0 flex-1 truncate rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-sans text-xs focus:outline-none sm:max-w-[280px] sm:flex-none sm:font-mono"
-            >
-              {projectSwarms.map((item) => (
-                <option key={item.swarm_id} value={item.swarm_id}>
-                  {item.title}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="truncate text-xs font-semibold lb-text">{swarm.title}</span>
-          )}
-
-          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs lb-text-muted">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                swarm.status === 'RUNNING'
-                  ? 'animate-pulse bg-[color:var(--lb-accent)]'
-                  : swarm.status === 'DONE'
-                    ? 'bg-emerald-400'
-                    : swarm.status === 'FAILED'
-                      ? 'bg-rose-400'
-                      : 'bg-amber-400'
-              }`}
-            />
-            <span>{t(statusLabelKey(swarm.status))}</span>
-          </span>
-
-          {memberStats.total > 0 && (
-            <span className="hidden shrink-0 items-center gap-1.5 font-mono text-2xs lb-text-dim tabular-nums md:inline-flex">
-              <span>{t('opsActiveCount', { n: memberStats.working })}</span>
-              <span>·</span>
-              <span>
-                {memberStats.waiting} {t('membersStateWaiting').toLowerCase()}
-              </span>
-              <span>·</span>
-              <span>
-                {t('hubWorkerCount', { done: memberStats.done, total: memberStats.total })}
-              </span>
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {canRecruit && (
-            <button
-              type="button"
-              data-testid="swarm-recruit-open"
-              onClick={() => setRecruitOpen(true)}
-              className="neu-btn-gold inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold"
-            >
-              <UserPlus className="h-3 w-3" />
-              <span>{t('membersRecruitButton')}</span>
-            </button>
-          )}
-          {onToggleComposer && (
-            <button
-              type="button"
-              aria-pressed={composerOpen}
-              onClick={onToggleComposer}
-              className={`inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs ${
-                composerOpen ? 'neu-active lb-text-accent' : 'neu-btn lb-text'
-              }`}
-            >
-              <Plus className="h-3 w-3" />
-              <span>{t('swarmNew')}</span>
-            </button>
-          )}
-          {canRetryFailed && (
-            <button
-              type="button"
-              disabled={isRetryingFailed}
-              onClick={() => void handleRetryFailed()}
-              className="neu-btn-gold inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold disabled:opacity-45"
-            >
-              <RotateCcw className={`h-3 w-3 ${isRetryingFailed ? 'animate-spin' : ''}`} />
-              <span>{t('swarmRetryFailed', { n: failedCount })}</span>
-            </button>
-          )}
-          {canPause && (
-            <button
-              type="button"
-              onClick={() => void swarmStore.pauseSwarm(swarm.swarm_id)}
-              className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs lb-text"
-            >
-              <Pause className="h-3 w-3" />
-              <span>{t('swarmPause')}</span>
-            </button>
-          )}
-          {canResume && (
-            <button
-              type="button"
-              onClick={() => void swarmStore.resumeSwarm(swarm.swarm_id)}
-              className="neu-btn-gold inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs font-semibold"
-            >
-              <Play className="h-3 w-3" />
-              <span>{t('swarmResume')}</span>
-            </button>
-          )}
-          {canCancel && (
-            <button
-              type="button"
-              onClick={() => void swarmStore.cancelSwarm(swarm.swarm_id)}
-              className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs text-rose-300"
-            >
-              <Square className="h-3 w-3" />
-              <span>{t('swarmCancel')}</span>
-            </button>
-          )}
-          {canCleanup && (
-            <button
-              type="button"
-              onClick={() => void handleCleanupWorktrees()}
-              className="neu-btn inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono text-2xs lb-text-muted"
-            >
-              <Trash2 className="h-3 w-3" />
-              <span>{t('swarmCleanup')}</span>
-            </button>
-          )}
-        </div>
-      </div>
+      {onBack && (
+        <TopBarContent
+          onBack={workerFocus ? () => setMobilePane('workspace') : onBack}
+          backLabel={workerFocus ? t('swarmBackToBoard') : t('hubBackToAll')}
+          actions={menu}
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <h1 className="min-w-0 truncate text-[15px] font-semibold lb-text">
+              {focusedNode?.title ?? swarm.title}
+            </h1>
+            {focusedNode ? (
+              <span className="lb-dot" data-tone={memberTone(effectiveMemberState(focusedNode), focusedNode.stage)} aria-hidden="true" />
+            ) : (
+              status
+            )}
+          </div>
+        </TopBarContent>
+      )}
 
       {(error || visibleActionError) && (
-        <div className="lb-badge-err border-b px-4 py-2 text-xs">{visibleActionError || error}</div>
+        <p role="alert" className="border-b border-[var(--lb-border)] px-4 py-2.5 text-sm text-[var(--lb-danger)] sm:px-6">
+          {visibleActionError || error}
+        </p>
       )}
       {visibleCleanupNotice && (
-        <div className="lb-badge-ok border-b px-4 py-1.5 font-mono text-2xs">{visibleCleanupNotice}</div>
+        <p role="status" className="border-b border-[var(--lb-border)] px-4 py-2.5 text-sm lb-text-muted sm:px-6">
+          {visibleCleanupNotice}
+        </p>
       )}
 
       {swarm.summary_md && swarm.status === 'DONE' && (
-        <div className="border-b border-[var(--lb-border)] bg-[color:rgba(16,185,129,0.06)] px-4 py-2 text-xs">
-          <div className="flex items-center gap-1.5 font-mono text-2xs font-semibold text-emerald-300">
-            <Sparkles className="h-3.5 w-3.5" />
+        <details className="border-b border-[var(--lb-border)] px-4 py-2.5 sm:px-6">
+          <summary className="flex cursor-pointer items-center gap-2 text-sm font-medium lb-text">
+            <CheckRingIcon size={18} className="lb-status-icon-ok" />
             <span>{t('inspectorSummaryHeading')}</span>
-          </div>
-          <p className="mt-1 whitespace-pre-wrap lb-text">{swarm.summary_md}</p>
+          </summary>
+          <p className="mt-2 max-w-[46rem] whitespace-pre-wrap text-sm leading-relaxed lb-text-muted">
+            {swarm.summary_md}
+          </p>
+        </details>
+      )}
+
+      {!onBack && swarm.status === 'AWAITING_PLAN' && (
+        <div className="flex min-h-[44px] shrink-0 items-center justify-between gap-3 border-b border-[var(--lb-border)] pr-2.5 pl-4 sm:pr-4.5 sm:pl-6">
+          {status}
+          {menu}
         </div>
       )}
 
@@ -477,83 +536,78 @@ export function SwarmCommandCenter({
           approving={approving}
         />
       ) : (
-        <div className="lb-swarm-container">
-          <div className="lb-swarm-split" data-mobile-pane={mobilePane}>
-            {/* Single-row Mode Tab Bar (Board | Members | Graph + Mobile Worker tab) */}
-            <div
-              role="tablist"
-              aria-label={swarm.title}
-              className="lb-swarm-mode-bar lb-tab-rail flex items-center gap-5 overflow-x-auto border-b border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 sm:px-4"
-            >
-              <button
-                id={`${baseId}-view-board`}
-                type="button"
-                role="tab"
-                data-testid="swarm-view-board"
-                aria-selected={isModeTabSelected('board')}
-                onClick={() => selectLeftView('board')}
-                className="lb-tab-underline shrink-0 whitespace-nowrap"
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>{t('viewBoard')}</span>
-                {messages.length > 0 && (
-                  <span className="font-mono text-2xs lb-text-dim tabular-nums">
-                    {messages.length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                id={`${baseId}-view-members`}
-                type="button"
-                role="tab"
-                data-testid="swarm-view-members"
-                aria-selected={isModeTabSelected('members')}
-                onClick={() => selectLeftView('members')}
-                className="lb-tab-underline shrink-0 whitespace-nowrap"
-              >
-                <Users className="h-3.5 w-3.5" />
-                <span>{t('viewMembers')}</span>
-                <span className="font-mono text-2xs lb-text-dim tabular-nums">
-                  {planNodes.length}
-                </span>
-                {memberStats.pausedQuota > 0 && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
-                )}
-              </button>
-
-              <button
-                id={`${baseId}-view-graph`}
-                type="button"
-                role="tab"
-                data-testid="swarm-view-graph"
-                aria-selected={isModeTabSelected('graph')}
-                onClick={() => selectLeftView('graph')}
-                className="lb-tab-underline shrink-0 whitespace-nowrap"
-              >
-                <Network className="h-3.5 w-3.5" />
-                <span>{t('viewGraph')}</span>
-              </button>
-
-              <button
-                id={`${baseId}-view-worker`}
-                type="button"
-                role="tab"
-                aria-selected={isNarrow && mobilePane === 'worker'}
-                onClick={() => setMobilePane('worker')}
-                className="lb-tab-underline lb-swarm-mobile-worker-tab shrink-0 whitespace-nowrap"
-              >
-                <span>{t('membersKindWorker')}</span>
-              </button>
-            </div>
+        <div ref={measureSplit} className="lb-swarm-container">
+          <div className="lb-swarm-split" data-mobile-pane={mobilePane} data-view={leftView}>
+            {!workerFocus && (
+              <div className="lb-swarm-mode-bar flex items-center gap-2 border-b border-[var(--lb-border)] px-4 sm:px-6">
+                <div
+                  role="tablist"
+                  aria-label={swarm.title}
+                  className="lb-tab-rail flex min-w-0 flex-1 items-center gap-5 overflow-x-auto sm:gap-6"
+                >
+                  {(
+                    [
+                      ['board', t('viewBoard'), messages.length],
+                      ['members', t('viewMembers'), planNodes.length],
+                      ['graph', t('viewGraph'), 0],
+                    ] as const
+                  ).map(([view, label, count]) => (
+                    <button
+                      key={view}
+                      id={`${baseId}-view-${view}`}
+                      type="button"
+                      role="tab"
+                      data-testid={`swarm-view-${view}`}
+                      aria-selected={isModeTabSelected(view)}
+                      onClick={() => selectLeftView(view)}
+                      className="lb-tab-underline shrink-0 whitespace-nowrap"
+                    >
+                      <span>{label}</span>
+                      {count > 0 && (
+                        <span className="text-2xs font-normal tabular-nums lb-text-dim max-sm:hidden">
+                          {count}
+                        </span>
+                      )}
+                      {view === 'members' && hasPausedMember && (
+                        <span
+                          className="lb-dot"
+                          data-tone="ask"
+                          role="img"
+                          aria-label={t('membersStatePausedQuota')}
+                        />
+                      )}
+                    </button>
+                  ))}
+                  <button
+                    id={`${baseId}-view-worker`}
+                    type="button"
+                    role="tab"
+                    data-testid="swarm-view-worker"
+                    aria-selected={isNarrow && mobilePane === 'worker'}
+                    onClick={() => setMobilePane('worker')}
+                    className="lb-tab-underline lb-swarm-mobile-worker-tab shrink-0 whitespace-nowrap"
+                  >
+                    <span>{t('membersKindWorker')}</span>
+                  </button>
+                </div>
+                <div className="-mr-1.5 flex shrink-0 items-center gap-0.5">
+                  <div ref={setToolsSlot} className="contents" />
+                  {!onBack && status}
+                  {tabRowActions}
+                  {!onBack && menu}
+                </div>
+              </div>
+            )}
 
             {/* Left Workspace Body: Board / Members / Graph */}
             <div className="lb-swarm-left-body">
               {leftView === 'board' && (
                 <SwarmBoardPanel
+                  key={swarm.swarm_id}
                   swarmId={swarm.swarm_id}
                   selectedNodeKey={selectedNodeKey}
                   onSelectNode={handleSelectWorker}
+                  toolsSlot={toolsSlot}
                 />
               )}
               {leftView === 'members' && (
@@ -565,6 +619,7 @@ export function SwarmCommandCenter({
               )}
               {leftView === 'graph' && (
                 <SwarmGraph
+                  key={swarm.swarm_id}
                   swarmId={swarm.swarm_id}
                   selectedNodeKey={selectedNodeKey}
                   onSelectNode={handleSelectWorker}
@@ -581,18 +636,14 @@ export function SwarmCommandCenter({
                 activeTab={inspectorTab}
                 onChangeTab={onChangeInspectorTab}
                 onOpenBoard={() => selectLeftView('board')}
+                onOpenMembers={() => selectLeftView('members')}
                 steerDraft={steerDraft}
                 onChangeSteerDraft={setSteerDraft}
                 steerInputRef={steerInputRef}
+                titleInBar={workerFocus}
               />
             </div>
           </div>
-        </div>
-      )}
-
-      {swarm.status !== 'AWAITING_PLAN' && (
-        <div className="hidden lg:flex items-center justify-end border-t border-[var(--lb-border)] bg-[var(--lb-surface)] px-4 py-1 font-mono text-2xs lb-text-dim">
-          {t('shortcutsHint')}
         </div>
       )}
 

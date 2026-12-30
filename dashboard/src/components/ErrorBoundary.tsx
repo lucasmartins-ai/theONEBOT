@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { RefreshIcon, WarningIcon } from './icons/OnebotIcons';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -44,12 +44,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <div className="flex h-full min-h-[240px] w-full items-center justify-center p-5">
         <div className="neu-panel w-full max-w-md space-y-3 rounded-[var(--lb-radius-card)] border border-rose-400/35 p-5">
           <div className="flex items-center gap-2.5 text-rose-300">
-            <AlertTriangle className="h-5 w-5 shrink-0" />
+            <WarningIcon className="h-[18px] w-[18px] shrink-0" />
             <h2 className="text-sm font-semibold lb-text">
               {this.props.fallbackTitle ?? 'Algo saiu do esperado nesta tela'}
             </h2>
           </div>
-          <p className="neu-well max-h-28 overflow-auto rounded-[var(--lb-radius-btn)] p-2.5 font-mono text-2xs lb-text-muted">
+          <p className="neu-well max-h-28 overflow-auto rounded-[var(--lb-radius-btn)] p-2.5 text-2xs lb-text-muted">
             {msg}
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -58,7 +58,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               onClick={this.handleRecover}
               className="neu-btn-gold inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3.5 py-2 text-xs font-semibold"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshIcon className="h-4 w-4" />
               <span>Tentar novamente</span>
             </button>
             <button

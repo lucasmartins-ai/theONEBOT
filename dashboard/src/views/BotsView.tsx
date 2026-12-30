@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { Bot as BotIcon, CalendarClock, Pencil, Play, Plus, Trash2, X } from 'lucide-react';
+import { CalendarClock } from 'lucide-react';
+import {
+  CloseIcon,
+  EditIcon,
+  PlayIcon,
+  PlusIcon,
+  TrashIcon,
+} from '../components/icons/OnebotIcons';
 import { api, ApiError, type RoleRoute } from '../api/client';
 import { botsApi, type Bot, type BotInput, type BotKind, type BotLook } from '../api/bots';
 import { BotAvatar, archetypeOf } from '../components/BotAvatar';
@@ -187,21 +194,15 @@ export function BotsView() {
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-6xl space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 px-0.5">
-          <div className="min-w-0">
-            <h2 className="flex items-center gap-2 text-lg font-semibold tracking-[-0.015em] sm:text-xl">
-              <BotIcon aria-hidden="true" className="h-5 w-5 lb-text-accent" />
-              Bots
-            </h2>
-            <p className="mt-1 text-sm lb-text-muted">
+          <p className="min-w-0 flex-1 self-center text-sm lb-text-muted">
               {t('intro')}
             </p>
-          </div>
           <button
             type="button"
             onClick={() => openNew()}
-            className="neu-btn-gold inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm font-semibold"
+            className="neu-btn inline-flex min-h-[36px] pointer-coarse:min-h-[44px] shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
           >
-            <Plus aria-hidden="true" className="h-4 w-4" />
+            <PlusIcon aria-hidden="true" className="h-4 w-4" />
             {t('newBot')}
           </button>
         </div>
@@ -220,7 +221,7 @@ export function BotsView() {
               aria-label={t('dismissNotice')}
               className="shrink-0 opacity-70 hover:opacity-100"
             >
-              <X className="h-4 w-4" />
+              <CloseIcon className="h-4 w-4" />
             </button>
           </div>
         )}
@@ -257,13 +258,8 @@ export function BotsView() {
                   <BotAvatar look={b.look} kind={b.kind} hue={b.hue} size={56} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[15px] font-semibold">{b.name}</p>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs lb-text-muted">
-                      <span className="lb-tag lb-badge-neutral">
-                        {t(KINDS.find((k) => k.id === b.kind)?.label ?? 'kindCustom')}
-                      </span>
-                      <span translate="no" className="font-mono text-2xs">
-                        {b.role}
-                      </span>
+                    <p className="mt-0.5 text-xs lb-text-muted">
+                      {t(KINDS.find((k) => k.id === b.kind)?.label ?? 'kindCustom')}
                     </p>
                   </div>
                 </div>
@@ -274,12 +270,12 @@ export function BotsView() {
                       b.schedule && b.schedule_enabled ? 'lb-badge-ok' : 'lb-badge-neutral'
                     }`}
                   >
-                    <CalendarClock aria-hidden="true" className="h-3 w-3" />
+                    <CalendarClock aria-hidden="true" className="h-4 w-4" />
                     {scheduleLabel(b.schedule)}
                     {b.schedule && !b.schedule_enabled ? t('scheduleOff') : ''}
                   </span>
                   {b.tools.slice(0, 3).map((t) => (
-                    <span key={t} translate="no" className="lb-tag lb-tag-bare font-mono lb-text-dim">
+                    <span key={t} translate="no" className="lb-tag lb-tag-bare lb-text-dim">
                       {t}
                     </span>
                   ))}
@@ -293,7 +289,7 @@ export function BotsView() {
                         type="button"
                         disabled={busy !== null}
                         onClick={() => void remove(b)}
-                        className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center px-3 text-sm font-semibold text-rose-300"
+                        className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center px-3 text-sm font-semibold text-[var(--lb-danger)]"
                       >
                         {t('deleteConfirm')}
                       </button>
@@ -313,7 +309,7 @@ export function BotsView() {
                         onClick={() => void run(b)}
                         className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 text-sm font-medium disabled:opacity-60"
                       >
-                        <Play aria-hidden="true" className="h-3.5 w-3.5" />
+                        <PlayIcon aria-hidden="true" className="h-4 w-4" />
                         {busy === `run:${b.id}` ? t('starting') : t('runNow')}
                       </button>
                       <button
@@ -321,16 +317,16 @@ export function BotsView() {
                         onClick={() => openEdit(b)}
                         className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-3 text-sm"
                       >
-                        <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+                        <EditIcon aria-hidden="true" className="h-4 w-4" />
                         {tc('edit')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDelete(b.id)}
                         aria-label={t('deleteAria', { name: b.name })}
-                        className="neu-btn inline-flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center lb-text-muted"
+                        className="lb-icon-btn"
                       >
-                        <Trash2 aria-hidden="true" className="h-4 w-4" />
+                        <TrashIcon aria-hidden="true" className="h-4 w-4" />
                       </button>
                     </>
                   )}
@@ -366,7 +362,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   );
 }
 
-const inputCls = 'neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm focus:outline-none';
+const inputCls = 'neu-well w-full rounded-xl px-3.5 py-2.5 text-base sm:text-sm';
 
 function BotEditor({
   editing,
@@ -440,7 +436,7 @@ function BotEditor({
         aria-modal="true"
         aria-label={editing.id ? t('editBot') : t('newBot')}
         onClick={(e) => e.stopPropagation()}
-        className="neu-panel lb-scroll-y h-full w-full max-w-xl rounded-none sm:rounded-l-3xl"
+        className="neu-panel lb-scroll-y h-full w-full max-w-xl !rounded-none"
       >
         <form
           onSubmit={(e) => {
@@ -455,9 +451,9 @@ function BotEditor({
               type="button"
               onClick={onCancel}
               aria-label={tc('close')}
-              className="neu-btn inline-flex h-10 pointer-coarse:h-11 w-10 pointer-coarse:w-11 items-center justify-center rounded-xl"
+              className="lb-icon-btn"
             >
-              <X className="h-4 w-4" />
+              <CloseIcon className="h-4 w-4" />
             </button>
           </div>
 
@@ -575,7 +571,7 @@ function BotEditor({
             <span className="block text-sm font-medium">{t('toolsLabel')}</span>
             <div className="flex flex-wrap gap-x-4 gap-y-1.5">
               {d.tools.map((tool) => (
-                <span key={tool} className="inline-flex items-center gap-1 font-mono text-xs">
+                <span key={tool} className="inline-flex items-center gap-1 text-xs">
                   <span translate="no">{tool}</span>
                   <button
                     type="button"
@@ -583,7 +579,7 @@ function BotEditor({
                     onClick={() => set('tools', d.tools.filter((x) => x !== tool))}
                     className="opacity-70 hover:opacity-100"
                   >
-                    <X className="h-3 w-3" />
+                    <CloseIcon className="h-4 w-4" />
                   </button>
                 </span>
               ))}
@@ -608,7 +604,7 @@ function BotEditor({
                   key={t}
                   type="button"
                   onClick={() => addTool(t)}
-                  className="rounded-md border border-dashed px-2 py-1 font-mono text-2xs lb-text-dim hover:lb-text"
+                  className="rounded-md border border-dashed px-2 py-1 text-2xs lb-text-dim hover:lb-text"
                 >
                   + {t}
                 </button>
@@ -666,7 +662,7 @@ function BotEditor({
                   onChange={(e) => set('schedule', e.target.value)}
                   placeholder="every day at 9am · every 30m · 0 9 * * 1-5"
                   aria-label={t('scheduleExprAria')}
-                  className={`${inputCls} font-mono`}
+                  className={`${inputCls}`}
                 />
                 <label className="flex items-center gap-2.5 text-sm">
                   <input
@@ -679,7 +675,7 @@ function BotEditor({
                   <span className="text-xs lb-text-dim">{t('scheduleOnNote')}</span>
                 </label>
                 {d.schedule_enabled && !d.task_prompt.trim() && (
-                  <p className="text-xs text-amber-300">{t('needsTask')}</p>
+                  <p className="text-xs text-[var(--lb-accent-text)]">{t('needsTask')}</p>
                 )}
               </div>
             )}

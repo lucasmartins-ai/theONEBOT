@@ -1,8 +1,10 @@
 import { useEffect, useState, type RefObject } from 'react';
-import { ArrowUp, BookPlus, Check } from 'lucide-react';
+import { CheckIcon, RuleAddIcon, SendIcon } from '../../components/icons/OnebotIcons';
 import { swarmApi, type SwarmMessageKind, type SwarmNode } from '../../api/swarm';
 import { Fellow } from '../../components/Fellow';
 import { MarkdownMessage } from '../../components/MarkdownMessage';
+import { HandleText } from './HandleText';
+import { repeatsSummary } from './projectHelpers';
 import { useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
 import { LiveReply } from '../../live/LiveReply';
@@ -64,11 +66,13 @@ export function WorkerLiveTab({
   const lowerNodeKey = node.node_key.toLowerCase();
   const workerMessages = allMessages.filter(
     (m) =>
-      m.from_node === node.node_key ||
-      m.to_node === node.node_key ||
-      m.to_node === 'all' ||
-      (Array.isArray(m.mentions) &&
-        m.mentions.some((tok) => tok.toLowerCase() === lowerNodeKey)),
+      (m.from_node === node.node_key ||
+        m.to_node === node.node_key ||
+        m.to_node === 'all' ||
+        (Array.isArray(m.mentions) &&
+          m.mentions.some((tok) => tok.toLowerCase() === lowerNodeKey))) &&
+      // Already at the top as the summary.
+      !repeatsSummary(m.body, node.summary_md),
   );
 
   const submitSteer = async () => {
@@ -113,19 +117,18 @@ export function WorkerLiveTab({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="lb-scroll-y flex-1 space-y-4 p-4">
+      <div className="lb-scroll-y flex-1">
+        <div className="mx-auto w-full max-w-[46rem] space-y-6 px-4 py-5 sm:px-5">
         {node.summary_md && (
-          <section className="neu-card rounded-[var(--lb-radius-card)] p-3.5">
+          <section>
             <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="font-mono text-2xs font-semibold uppercase tracking-[0.08em] lb-text-accent">
-                {t('inspectorSummaryHeading')}
-              </span>
+              <h3 className="text-sm font-semibold lb-text">{t('inspectorSummaryHeading')}</h3>
               <button
                 type="button"
                 onClick={() => setRuleDraft(`- ${node.summary_md?.split('\n')[0] ?? ''}`.slice(0, 280))}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-2xs lb-text-muted hover:text-[var(--lb-text)]"
+                className="lb-quiet-btn !text-xs"
               >
-                <BookPlus className="h-3 w-3 shrink-0" />
+                <RuleAddIcon size={16} />
                 <span>{t('inspectorMakeRule')}</span>
               </button>
             </div>
@@ -134,28 +137,27 @@ export function WorkerLiveTab({
         )}
 
         {ruleSavedFile && (
-          <div className="lb-badge-ok flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] border px-3 py-1.5 font-mono text-2xs">
-            <Check className="h-3.5 w-3.5" />
+          <p role="status" className="flex items-center gap-2 text-sm lb-text-muted">
+            <CheckIcon size={16} className="lb-status-icon-ok" />
             <span>{t('inspectorRuleSaved', { file: ruleSavedFile })}</span>
-          </div>
+          </p>
         )}
 
         {ruleDraft !== null && (
-          <div className="neu-well space-y-2 rounded-[var(--lb-radius-card)] p-3">
-            <label className="block font-mono text-2xs lb-text-muted">
-              {t('rulesAddLabel')}
-            </label>
+          <div className="space-y-2">
+            <label className="block text-xs lb-text-muted">{t('rulesAddLabel')}</label>
             <textarea
               rows={2}
               value={ruleDraft}
               onChange={(e) => setRuleDraft(e.target.value)}
-              className="neu-card w-full resize-none rounded-[var(--lb-radius-btn)] p-2 font-mono text-xs focus:outline-none"
+              aria-label={t('rulesAddLabel')}
+              className="neu-well w-full resize-none rounded-[var(--lb-radius-btn)] p-2.5 text-sm focus:outline-none"
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setRuleDraft(null)}
-                className="neu-btn rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-xs lb-text-muted"
+                className="lb-quiet-btn"
               >
                 {t('swarmCancel')}
               </button>
@@ -163,7 +165,7 @@ export function WorkerLiveTab({
                 type="button"
                 disabled={savingRule || !ruleDraft.trim()}
                 onClick={() => void saveRule()}
-                className="neu-btn-gold rounded-[var(--lb-radius-btn)] px-3 py-1 text-xs font-semibold"
+                className="neu-btn-gold min-h-[32px] rounded-[var(--lb-radius-btn)] px-3 text-xs font-semibold"
               >
                 {savingRule ? t('rulesSaving') : t('rulesAddButton')}
               </button>
@@ -187,26 +189,22 @@ export function WorkerLiveTab({
                 className="mt-0.5 shrink-0"
               />
             }
-            bodyClassName="lb-reply neu-well rounded-[var(--lb-radius-card)] p-3.5"
+            bodyClassName="lb-reply"
           />
         ) : !duplicateCompletedLive && live.steps.length > 0 ? (
-          <div className="neu-well rounded-[var(--lb-radius-card)] p-3.5">
-            <TurnTrail steps={[...live.steps]} notes={[]} open />
-          </div>
+          <TurnTrail steps={[...live.steps]} notes={[]} open />
         ) : (
           !node.summary_md && (
-            <p className="neu-well rounded-[var(--lb-radius-card)] py-8 text-center text-xs lb-text-dim">
+            <p className="py-10 text-center text-sm lb-text-muted">
               {t('inspectorNoStreamYet')}
             </p>
           )
         )}
 
         {workerMessages.length > 0 && (
-          <section className="space-y-2">
-            <h3 className="font-mono text-2xs font-semibold uppercase tracking-[0.08em] lb-text-dim">
-              {t('inspectorMessagesHeading')}
-            </h3>
-            <div className="space-y-2">
+          <section>
+            <h3 className="text-xs font-medium lb-text-muted">{t('inspectorMessagesHeading')}</h3>
+            <div className="mt-3 space-y-5">
               {workerMessages.map((msg, idx) => {
                 const postSeq = msg.seq && msg.seq > 0 ? msg.seq : idx + 1;
                 const formatActor = (raw: string) => {
@@ -214,43 +212,54 @@ export function WorkerLiveTab({
                   if (low === 'coordinator' || low === 'regent') return t('swarmCoordinator');
                   if (low === 'monitor') return t('membersKindMonitor');
                   if (low === 'user') return t('boardSenderYou');
+                  if (low === lowerNodeKey) return node.title;
                   return raw;
                 };
-                const isQuotaBlocker =
-                  msg.kind === 'blocker' && /cota|quota/i.test(msg.body);
+                const isQuotaBlocker = msg.kind === 'blocker' && /cota|quota/i.test(msg.body);
                 const canMakeRule =
                   !isQuotaBlocker &&
                   (msg.kind === 'review' || msg.kind === 'blocker' || msg.kind === 'summary');
                 return (
-                <article
-                  key={msg.msg_id}
-                  className="neu-well rounded-[var(--lb-radius-btn)] p-2.5 text-xs"
-                >
-                  <div className="mb-1 flex items-center justify-between gap-2 font-mono text-2xs">
-                    <span className="flex flex-wrap items-center gap-1.5 lb-text-accent">
-                      <span className="lb-text-dim tabular-nums">#{postSeq}</span>
-                      <span>
-                        {formatActor(msg.from_node)} → @{msg.to_node} · {t(kindLabelKey(msg.kind))}
+                  <article key={msg.msg_id} className="group text-sm">
+                    <div className="flex items-baseline gap-2.5">
+                      <span className="min-w-0 truncate font-semibold lb-text">
+                        {formatActor(msg.from_node)}
                       </span>
-                    </span>
+                      {msg.kind !== 'steer' && (
+                        <span className="shrink-0 text-xs lb-text-dim">
+                          {t(kindLabelKey(msg.kind))}
+                        </span>
+                      )}
+                      <span className="ml-auto shrink-0 text-xs tabular-nums lb-text-dim">
+                        #{postSeq}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 whitespace-pre-wrap break-words leading-[1.6] lb-text">
+                      <HandleText text={msg.body} />
+                    </p>
+                    {msg.to_node.trim() &&
+                      !msg.body.toLowerCase().includes(`@${msg.to_node.toLowerCase()}`) && (
+                        <p className="mt-1 text-xs lb-text-dim">
+                          {t('boardTo')} <span className="lb-code">@{msg.to_node}</span>
+                        </p>
+                      )}
                     {canMakeRule && (
                       <button
                         type="button"
                         onClick={() => setRuleDraft(`- ${msg.body.split('\n')[0]}`.slice(0, 280))}
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap lb-text-muted hover:text-[var(--lb-text)]"
+                        className="lb-quiet-btn -ml-2.5 !text-xs"
                       >
-                        <BookPlus className="h-3 w-3 shrink-0" />
+                        <RuleAddIcon size={16} />
                         <span>{t('inspectorMakeRule')}</span>
                       </button>
                     )}
-                  </div>
-                  <p className="whitespace-pre-wrap break-words lb-text">{msg.body}</p>
-                </article>
+                  </article>
                 );
               })}
             </div>
           </section>
         )}
+        </div>
       </div>
 
       <form
@@ -258,9 +267,9 @@ export function WorkerLiveTab({
           e.preventDefault();
           void submitSteer();
         }}
-        className="lb-header-surface shrink-0 border-t p-3"
+        className="lb-composer-dock mx-auto w-full max-w-[46rem] shrink-0 px-4 sm:px-5"
       >
-        <div className="neu-composer flex items-end gap-2 rounded-[var(--lb-radius-card)] p-2">
+        <div className="neu-composer flex items-end gap-2 rounded-[12px] p-2">
           <textarea
             ref={steerInputRef}
             rows={1}
@@ -273,15 +282,17 @@ export function WorkerLiveTab({
               }
             }}
             placeholder={t('inspectorSteerPlaceholder')}
-            className="max-h-28 min-h-[36px] flex-1 resize-none overflow-y-hidden bg-transparent px-2 py-1 text-xs leading-snug focus:outline-none"
+            aria-label={t('inspectorSteerPlaceholder')}
+            className="max-h-28 min-h-[34px] min-w-0 flex-1 resize-none overflow-y-hidden bg-transparent px-2 py-1.5 text-[16px] leading-[1.5] focus:outline-none sm:text-sm"
           />
           <button
             type="submit"
             disabled={!steerDraft.trim() || sendingSteer}
-            className="neu-btn-gold inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[var(--lb-radius-btn)] px-3 text-xs font-semibold disabled:opacity-40"
+            aria-label={t('inspectorSteerSend')}
+            title={t('inspectorSteerSend')}
+            className="lb-send"
           >
-            <ArrowUp className="h-3.5 w-3.5" />
-            <span>{t('inspectorSteerSend')}</span>
+            <SendIcon size={18} />
           </button>
         </div>
       </form>

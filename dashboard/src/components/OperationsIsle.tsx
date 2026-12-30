@@ -1,15 +1,5 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Bot,
-  Check,
-  CheckCircle2,
-  Cpu,
-  GitFork,
-  GitPullRequest,
-  Plus,
-  X,
-} from 'lucide-react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CloseIcon, PlusIcon } from './icons/OnebotIcons';
 import {
   api,
   type ApprovalItem,
@@ -35,9 +25,9 @@ import {
 } from '../live/swarmStore';
 import type { Archetype, Mood } from '../mascot/crew';
 import { approvalLine, friendlyCronName, friendlyToolLabel } from '../utils/humanize';
+import { oneLine } from '../views/projects/projectHelpers';
 import { formatElapsed, verbFor } from './AgentWatch';
 import { Fellow } from './Fellow';
-import { RingEmblem } from './RingEmblem';
 
 type IsleFilter = 'all' | 'active' | 'needs';
 
@@ -111,6 +101,42 @@ function cleanTaskObjective(obj: string): string {
   return first.length > 84 ? `${first.slice(0, 84)}…` : first;
 }
 
+/** One line of work: who, what, and how long. Every section of the panel uses it. */
+function OpsRow({
+  face,
+  title,
+  detail,
+  meta,
+  onOpen,
+}: {
+  face: ReactNode;
+  title: string;
+  detail?: string | null;
+  meta?: string | null;
+  onOpen?: () => void;
+}) {
+  return (
+    <button type="button" disabled={!onOpen} onClick={onOpen} className="lb-row !items-start px-3 py-2">
+      <span className="flex h-5 w-5 shrink-0 items-center justify-center">{face}</span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="truncate text-xs lb-text">{title}</span>
+          {meta && <span className="shrink-0 text-2xs lb-text-dim tabular-nums">{meta}</span>}
+        </span>
+        {detail && (
+          <span className="mt-0.5 block truncate text-2xs lb-text-muted" title={detail}>
+            {detail}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
+const Dot = ({ tone }: { tone?: 'busy' | 'ok' | 'ask' | 'bad' }) => (
+  <span aria-hidden="true" className="lb-dot" data-tone={tone} />
+);
+
 function SwarmWorkerLiveRow({
   swarm,
   node,
@@ -130,38 +156,15 @@ function SwarmWorkerLiveRow({
     : live.turn?.text
       ? live.turn.text.trim().split('\n').at(-1)?.slice(-68) || null
       : null;
-  const elapsed = formatElapsed(Math.max(0, nowSec - (node.updated_at || swarm.updated_at)));
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className="neu-card group flex w-full items-start gap-2.5 rounded-[var(--lb-radius-btn)] p-2.5 text-left transition hover:border-[color:var(--lb-accent)]/45"
-    >
-      <Fellow
-        archetype={safeArchetype(node.fellow)}
-        mood={moodForStage(node.stage)}
-        size={30}
-        className="mt-0.5 shrink-0"
-      />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-xs font-semibold lb-text">{node.title}</span>
-          <span className="shrink-0 font-mono text-2xs lb-text-accent tabular-nums">{elapsed}</span>
-        </div>
-        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-2xs lb-text-muted">
-          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[color:var(--lb-accent)]" />
-          <span className="truncate">
-            {swarm.project_id} · {t(stageLabelKey(node.stage))} · {node.preferred_source}
-          </span>
-        </div>
-        {activity && (
-          <p className="mt-1 truncate font-mono text-2xs lb-text-dim" title={activity}>
-            {activity}
-          </p>
-        )}
-      </div>
-    </button>
+    <OpsRow
+      face={<Fellow archetype={safeArchetype(node.fellow)} mood={moodForStage(node.stage)} size={24} />}
+      title={node.title}
+      detail={activity ?? `${swarm.project_id}, ${t(stageLabelKey(node.stage)).toLocaleLowerCase()}`}
+      meta={formatElapsed(Math.max(0, nowSec - (node.updated_at || swarm.updated_at)))}
+      onOpen={onSelect}
+    />
   );
 }
 
@@ -196,7 +199,7 @@ function mapDirectTask(
     task_id: tk.task_id,
     title: thTitle || cleanTaskObjective(tk.objective),
     detail:
-      sourceHint && !baseDetail.includes(sourceHint) ? `${sourceHint} · ${baseDetail}` : baseDetail,
+      sourceHint && !baseDetail.includes(sourceHint) ? `${sourceHint}, ${baseDetail}` : baseDetail,
     project_id: tk.project_id ?? pl?.projectId ?? null,
     thread_id: pl?.threadId ?? null,
     source: pl?.source ?? tk.assigned_slot ?? 'agent',
@@ -221,35 +224,19 @@ function DirectTaskRow({
   onOpenSession: (projectId: string, source: string, sessionId: string) => void;
   onOpenProject: (projectId: string) => void;
 }) {
+  const elapsed = formatElapsed(Math.max(0, nowSec - tk.started_at));
   return (
-    <button
-      type="button"
-      onClick={() => {
+    <OpsRow
+      face={<Dot tone={tk.queued ? undefined : 'busy'} />}
+      title={tk.title}
+      detail={tk.detail}
+      meta={tk.queued ? queuedBadgeLabel : elapsed}
+      onOpen={() => {
         if (tk.thread_id) onOpenThread(tk.thread_id);
-        else if (tk.project_id && tk.session_id)
-          onOpenSession(tk.project_id, tk.source, tk.session_id);
+        else if (tk.project_id && tk.session_id) onOpenSession(tk.project_id, tk.source, tk.session_id);
         else if (tk.project_id) onOpenProject(tk.project_id);
       }}
-      className="neu-card flex w-full items-start gap-2.5 rounded-[var(--lb-radius-btn)] p-2.5 text-left transition hover:border-[color:var(--lb-accent)]/45"
-    >
-      <RingEmblem className="mt-0.5 h-6 w-6 shrink-0" state={tk.queued ? 'idle' : 'thinking'} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-xs font-semibold lb-text">{tk.title}</span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            {tk.queued && (
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
-                {queuedBadgeLabel}
-              </span>
-            )}
-            <span className="font-mono text-2xs lb-text-accent tabular-nums">
-              {formatElapsed(Math.max(0, nowSec - tk.started_at))}
-            </span>
-          </span>
-        </div>
-        <p className="mt-0.5 truncate font-mono text-2xs lb-text-muted">{tk.detail}</p>
-      </div>
-    </button>
+    />
   );
 }
 
@@ -285,26 +272,17 @@ const LiveOnlyDirectTaskRow = memo(function LiveOnlyDirectTaskRow({
   const startedAt = Math.floor((lt?.textAt ?? Date.now()) / 1000);
 
   return (
-    <button
-      type="button"
-      onClick={() => {
+    <OpsRow
+      face={<Dot tone="busy" />}
+      title={title}
+      detail={detail}
+      meta={formatElapsed(Math.max(0, nowSec - startedAt))}
+      onOpen={() => {
         if (threadId) onOpenThread(threadId);
         else if (projectId && sessionId) onOpenSession(projectId, source, sessionId);
         else if (projectId) onOpenProject(projectId);
       }}
-      className="neu-card flex w-full items-start gap-2.5 rounded-[var(--lb-radius-btn)] p-2.5 text-left transition hover:border-[color:var(--lb-accent)]/45"
-    >
-      <RingEmblem className="mt-0.5 h-6 w-6 shrink-0" state="thinking" />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-xs font-semibold lb-text">{title}</span>
-          <span className="shrink-0 font-mono text-2xs lb-text-accent tabular-nums">
-            {formatElapsed(Math.max(0, nowSec - startedAt))}
-          </span>
-        </div>
-        <p className="mt-0.5 truncate font-mono text-2xs lb-text-muted">{detail}</p>
-      </div>
-    </button>
+    />
   );
 });
 
@@ -478,7 +456,7 @@ export function OperationsIsle({
         out.push({
           id: `sw_${sw.swarm_id}`,
           title: sw.title,
-          meta: `${sw.project_id} · Swarm`,
+          meta: sw.project_id,
           ok: sw.status === 'DONE',
           ts: sw.updated_at,
           onOpen: () => onOpenSwarm(sw.swarm_id, sw.project_id, null, 'live'),
@@ -589,6 +567,7 @@ export function OperationsIsle({
     if (next >= 0) {
       e.preventDefault();
       setFilter(order[next]);
+      document.getElementById(`${baseId}-ops-${order[next]}`)?.focus();
     }
   };
 
@@ -596,48 +575,33 @@ export function OperationsIsle({
   const showActive = filter === 'all' || filter === 'active';
   const showRecent = filter === 'all';
 
+  const sectionTitle = (label: string, n?: number) => (
+    <h3 className="flex items-baseline gap-2 px-3 pb-1 text-2xs font-medium lb-text-dim">
+      {label}
+      {n !== undefined && <span className="tabular-nums">{n}</span>}
+    </h3>
+  );
+
   const body = (
     <div
-      className="lb-sidebar-surface flex h-full w-full flex-col overflow-hidden"
+      className="flex h-full w-full flex-col overflow-hidden"
       style={{
-        paddingTop: isXl ? '0.6rem' : 'max(0.75rem, env(safe-area-inset-top))',
-        paddingBottom: isXl ? '0.5rem' : 'max(0.75rem, env(safe-area-inset-bottom))',
+        paddingTop: isXl ? undefined : 'env(safe-area-inset-top)',
+        paddingBottom: isXl ? undefined : 'env(safe-area-inset-bottom)',
       }}
     >
-      <div className="shrink-0 border-b border-[var(--lb-border)] px-3.5 pb-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  needsCount > 0
-                    ? 'bg-amber-400 shadow-[0_0_8px_#f59e0b]'
-                    : activeCount > 0
-                      ? 'animate-pulse bg-[color:var(--lb-accent)] shadow-[0_0_8px_var(--lb-accent)]'
-                      : 'bg-emerald-400'
-                }`}
-              />
-              <h2 className="truncate text-sm font-semibold lb-text">{t('opsTitle')}</h2>
-            </div>
-            <p className="mt-0.5 truncate font-mono text-2xs lb-text-dim" aria-live="polite">
-              {activeCount > 0
-                ? `${t('opsActiveCount', { n: activeCount })}${queuedCount > 0 ? ` · ${t('opsQueuedCount', { n: queuedCount })}` : ''}`
-                : queuedCount > 0
-                  ? t('opsQueuedCount', { n: queuedCount })
-                  : t('opsIdle')}{' '}
-              · {t('opsSubtitle')}
-            </p>
-          </div>
+      <div className="shrink-0 border-b border-[var(--lb-border)] px-5">
+        <div className="flex min-h-[48px] items-center justify-between gap-2">
+          <h2 className="truncate text-sm font-medium lb-text">{t('opsTitle')}</h2>
           <button
             ref={closeBtnRef}
             type="button"
             onClick={onClose}
             aria-label={t('opsClose')}
             title={t('opsClose')}
-            className="neu-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--lb-radius-btn)] lb-text-muted pointer-coarse:h-11 pointer-coarse:w-11"
+            className="lb-icon-btn -mr-2"
           >
-            <X className="h-4 w-4" />
+            <CloseIcon size={18} />
           </button>
         </div>
 
@@ -645,15 +609,15 @@ export function OperationsIsle({
           role="tablist"
           aria-label={t('opsTitle')}
           onKeyDown={handleTabKeyDown}
-          className="lb-tab-rail mt-2 flex items-center gap-4 overflow-x-auto"
+          className="lb-tab-rail flex items-center gap-5 overflow-x-auto"
         >
           {(
             [
-              ['all', t('opsTabAll')],
-              ['active', t('opsTabActive', { n: totalInFlight })],
-              ['needs', t('opsTabNeedsYou', { n: needsCount })],
+              ['all', t('opsTabAll'), 0],
+              ['active', t('opsTabActive'), totalInFlight],
+              ['needs', t('opsTabNeedsYou'), needsCount],
             ] as const
-          ).map(([key, label]) => (
+          ).map(([key, label, n]) => (
             <button
               key={key}
               id={`${baseId}-ops-${key}`}
@@ -661,30 +625,30 @@ export function OperationsIsle({
               role="tab"
               aria-selected={filter === key}
               onClick={() => setFilter(key)}
-              className="lb-tab-underline shrink-0 whitespace-nowrap text-xs"
+              className="lb-tab-underline shrink-0 whitespace-nowrap"
             >
               {label}
+              {n > 0 && <span className="text-2xs lb-text-dim tabular-nums">{n}</span>}
             </button>
           ))}
         </div>
       </div>
 
-      <div className="lb-ops-scroll flex-1 space-y-4 px-3 py-3">
-        {needsCount === 0 && totalInFlight === 0 && recentOps.length === 0 && (
-          <div className="neu-well rounded-[var(--lb-radius-card)] p-4 text-center">
-            <Bot className="mx-auto h-6 w-6 lb-text-accent opacity-75" />
-            <p className="mt-2 text-xs leading-relaxed lb-text-muted">{t('opsEmpty')}</p>
-          </div>
+      <div className="lb-ops-scroll flex-1 space-y-6 px-2 py-4">
+        {!(showNeeds && needsCount > 0) && !(showActive && totalInFlight > 0) && (
+          <p className="px-3 text-sm leading-relaxed lb-text-muted">
+            {t(
+              needsCount > 0 ? 'opsEmptyActive' : totalInFlight > 0 ? 'opsEmptyNeeds' : 'opsEmpty',
+            )}
+          </p>
         )}
 
         {showNeeds && needsCount > 0 && (
-          <section className="space-y-2">
-            <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.12em] lb-text-accent">
-              {t('opsSectionNeedsYou')} ({needsCount})
-            </h3>
+          <section>
+            {sectionTitle(t('opsSectionNeedsYou'), needsCount)}
 
             {approvalError && (
-              <p className="lb-badge-err rounded-[var(--lb-radius-btn)] border px-2.5 py-1.5 font-mono text-2xs">
+              <p role="alert" className="px-3 pb-2 text-xs text-[var(--lb-danger)]">
                 {approvalError}
               </p>
             )}
@@ -699,56 +663,32 @@ export function OperationsIsle({
                   ? () => onOpenThread(pl.threadId as string)
                   : tk?.project_id && pl?.source && pl?.sessionId
                     ? () =>
-                        onOpenSession(
-                          tk.project_id as string,
-                          pl.source as string,
-                          pl.sessionId as string,
-                        )
+                        onOpenSession(tk.project_id as string, pl.source as string, pl.sessionId as string)
                     : tk?.project_id
                       ? () => onOpenProject(tk.project_id as string)
-                      : null;
-              const aprBody = (
-                <>
-                  <div className="flex items-center gap-1.5 font-mono text-2xs text-amber-300">
-                    <AlertTriangle className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{friendlyToolLabel(apr.tool_name)}</span>
-                  </div>
-                  <p className="mt-1 line-clamp-2 text-xs lb-text">
-                    {approvalLine(apr.action_summary)}
-                  </p>
-                </>
-              );
+                      : undefined;
               return (
-                <div
-                  key={apr.approval_id}
-                  className="neu-card space-y-2 rounded-[var(--lb-radius-btn)] border-[color:var(--lb-accent)]/35 p-2.5"
-                >
-                  {openTarget ? (
-                    <button
-                      type="button"
-                      onClick={openTarget}
-                      className="block w-full text-left"
-                    >
-                      {aprBody}
-                    </button>
-                  ) : (
-                    <div className="block w-full text-left">{aprBody}</div>
-                  )}
-                  <div className="flex items-center gap-1.5">
+                <div key={apr.approval_id} className="pb-2">
+                  <OpsRow
+                    face={<Dot tone="ask" />}
+                    title={friendlyToolLabel(apr.tool_name)}
+                    detail={approvalLine(apr.action_summary)}
+                    onOpen={openTarget}
+                  />
+                  <div className="flex items-center gap-1 pl-[2.75rem]">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleApproval(apr.approval_id, 'APPROVED')}
-                      className="neu-btn-gold inline-flex flex-1 items-center justify-center gap-1 rounded-[var(--lb-radius-btn)] px-2 py-1 text-2xs font-semibold disabled:opacity-50"
+                      className="lb-quiet-btn -ml-2.5 !text-[var(--lb-accent-text)]"
                     >
-                      <Check className="h-3 w-3" />
-                      <span>{t('opsApprove')}</span>
+                      {t('opsApprove')}
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleApproval(apr.approval_id, 'REJECTED')}
-                      className="neu-btn inline-flex items-center justify-center rounded-[var(--lb-radius-btn)] px-2.5 py-1 text-2xs text-rose-300 disabled:opacity-50"
+                      className="lb-quiet-btn"
                     >
                       {t('opsReject')}
                     </button>
@@ -758,13 +698,19 @@ export function OperationsIsle({
             })}
 
             {swarmAttention.map((item, idx) => {
-              const parentSwarm = swarms.find((s) => s.swarm_id === item.swarm_id);
-              const projectId = parentSwarm?.project_id ?? '';
+              const projectId = swarms.find((s) => s.swarm_id === item.swarm_id)?.project_id ?? '';
               return (
-                <button
+                <OpsRow
                   key={`${item.swarm_id}-${item.node_key ?? 'root'}-${item.kind}-${idx}`}
-                  type="button"
-                  onClick={() =>
+                  face={<Dot tone={item.kind === 'failed' ? 'bad' : 'ask'} />}
+                  title={item.title}
+                  detail={
+                    item.kind === 'awaiting_plan' || !item.detail
+                      ? t(attentionLabelKey(item.kind))
+                      : `${t(attentionLabelKey(item.kind))}: ${oneLine(item.detail)}`
+                  }
+                  meta={projectId}
+                  onOpen={() =>
                     onOpenSwarm(
                       item.swarm_id,
                       projectId,
@@ -772,163 +718,101 @@ export function OperationsIsle({
                       item.kind === 'awaiting_merge' ? 'diff' : 'live',
                     )
                   }
-                  className="neu-card flex w-full items-start gap-2 rounded-[var(--lb-radius-btn)] p-2.5 text-left transition hover:border-[color:var(--lb-accent)]/50"
-                >
-                  {item.kind === 'awaiting_merge' ? (
-                    <GitPullRequest className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  ) : (
-                    <GitFork className="mt-0.5 h-3.5 w-3.5 shrink-0 lb-text-accent" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5 font-mono text-2xs">
-                      <span className="truncate font-semibold lb-text-accent">
-                        {t(attentionLabelKey(item.kind))}
-                      </span>
-                      <span className="inline-flex shrink-0 items-center gap-1.5">
-                        {projectId && <span className="lb-text-dim">{projectId}</span>}
-                        <span className="font-semibold lb-text-accent">{t('attentionFocus')} →</span>
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate text-xs font-medium lb-text">{item.title}</p>
-                    <p className="mt-0.5 truncate text-2xs lb-text-muted">{item.detail}</p>
-                  </div>
-                </button>
+                />
               );
             })}
           </section>
         )}
 
-        {showActive && (
-          <>
-            <section className="space-y-2">
-              <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.12em] lb-text-dim">
-                {t('opsSectionWorking')} ({activeCount})
-              </h3>
+        {showActive && activeCount > 0 && (
+          <section>
+            {sectionTitle(t('opsSectionWorking'), activeCount)}
+            {activeSwarmWorkers.map(({ swarm, node }) => (
+              <SwarmWorkerLiveRow
+                key={`${swarm.swarm_id}:${node.node_key}`}
+                swarm={swarm}
+                node={node}
+                nowSec={nowSec}
+                onSelect={() => onOpenSwarm(swarm.swarm_id, swarm.project_id, node.node_key, 'live')}
+              />
+            ))}
+            {activeDirectTasks.map((tk) => (
+              <DirectTaskRow
+                key={tk.task_id}
+                tk={tk}
+                nowSec={nowSec}
+                queuedBadgeLabel={t('opsQueuedBadge')}
+                onOpenThread={onOpenThread}
+                onOpenSession={onOpenSession}
+                onOpenProject={onOpenProject}
+              />
+            ))}
+            {liveOnlyIds.map((taskId) => (
+              <LiveOnlyDirectTaskRow
+                key={taskId}
+                taskId={taskId}
+                place={places[taskId]}
+                threads={threads}
+                nowSec={nowSec}
+                directChatLabel={t('opsDirectChat')}
+                onOpenThread={onOpenThread}
+                onOpenSession={onOpenSession}
+                onOpenProject={onOpenProject}
+              />
+            ))}
+          </section>
+        )}
 
-              {activeCount === 0 ? (
-                queuedCount === 0 ? (
-                  <p className="px-1 font-mono text-2xs lb-text-dim">{t('opsIdle')}</p>
-                ) : null
-              ) : (
-                <div className="space-y-1.5">
-                  {activeSwarmWorkers.map(({ swarm, node }) => (
-                    <SwarmWorkerLiveRow
-                      key={`${swarm.swarm_id}:${node.node_key}`}
-                      swarm={swarm}
-                      node={node}
-                      nowSec={nowSec}
-                      onSelect={() => onOpenSwarm(swarm.swarm_id, swarm.project_id, node.node_key, 'live')}
-                    />
-                  ))}
-
-                  {activeDirectTasks.map((tk) => (
-                    <DirectTaskRow
-                      key={tk.task_id}
-                      tk={tk}
-                      nowSec={nowSec}
-                      queuedBadgeLabel={t('opsQueuedBadge')}
-                      onOpenThread={onOpenThread}
-                      onOpenSession={onOpenSession}
-                      onOpenProject={onOpenProject}
-                    />
-                  ))}
-
-                  {liveOnlyIds.map((taskId) => (
-                    <LiveOnlyDirectTaskRow
-                      key={taskId}
-                      taskId={taskId}
-                      place={places[taskId]}
-                      threads={threads}
-                      nowSec={nowSec}
-                      directChatLabel={t('opsDirectChat')}
-                      onOpenThread={onOpenThread}
-                      onOpenSession={onOpenSession}
-                      onOpenProject={onOpenProject}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {queuedCount > 0 && (
-              <section className="space-y-2">
-                <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.12em] lb-text-dim">
-                  {t('opsSectionQueued')} ({queuedCount})
-                </h3>
-                <div className="space-y-1.5">
-                  {queuedDirectTasks.map((tk) => (
-                    <DirectTaskRow
-                      key={tk.task_id}
-                      tk={tk}
-                      nowSec={nowSec}
-                      queuedBadgeLabel={t('opsQueuedBadge')}
-                      onOpenThread={onOpenThread}
-                      onOpenSession={onOpenSession}
-                      onOpenProject={onOpenProject}
-                    />
-                  ))}
-                  {queuedSwarmWorkers.map(({ swarm, node }) => (
-                    <SwarmWorkerLiveRow
-                      key={`q:${swarm.swarm_id}:${node.node_key}`}
-                      swarm={swarm}
-                      node={node}
-                      nowSec={nowSec}
-                      onSelect={() => onOpenSwarm(swarm.swarm_id, swarm.project_id, node.node_key, 'live')}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
-          </>
+        {showActive && queuedCount > 0 && (
+          <section>
+            {sectionTitle(t('opsSectionQueued'), queuedCount)}
+            {queuedDirectTasks.map((tk) => (
+              <DirectTaskRow
+                key={tk.task_id}
+                tk={tk}
+                nowSec={nowSec}
+                queuedBadgeLabel={t('opsQueuedBadge')}
+                onOpenThread={onOpenThread}
+                onOpenSession={onOpenSession}
+                onOpenProject={onOpenProject}
+              />
+            ))}
+            {queuedSwarmWorkers.map(({ swarm, node }) => (
+              <SwarmWorkerLiveRow
+                key={`q:${swarm.swarm_id}:${node.node_key}`}
+                swarm={swarm}
+                node={node}
+                nowSec={nowSec}
+                onSelect={() => onOpenSwarm(swarm.swarm_id, swarm.project_id, node.node_key, 'live')}
+              />
+            ))}
+          </section>
         )}
 
         {showRecent && recentOps.length > 0 && (
-          <section className="space-y-1.5">
-            <h3 className="px-0.5 font-mono text-2xs font-semibold uppercase tracking-[0.12em] lb-text-dim">
-              {t('opsSectionRecent')}
-            </h3>
-            <div className="space-y-1">
-              {recentOps.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={!item.onOpen}
-                  onClick={() => item.onOpen?.()}
-                  className="neu-well flex w-full items-center gap-2 rounded-[var(--lb-radius-btn)] px-2.5 py-2 text-left transition hover:border-[var(--lb-border-strong)] disabled:opacity-75"
-                >
-                  <CheckCircle2
-                    className={`h-3.5 w-3.5 shrink-0 ${item.ok ? 'text-emerald-400' : 'text-rose-400'}`}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs lb-text">{item.title}</p>
-                    <p className="truncate font-mono text-2xs lb-text-dim">{item.meta}</p>
-                  </div>
-                  <span className="shrink-0 font-mono text-2xs lb-text-dim tabular-nums">
-                    {formatElapsed(Math.max(0, nowSec - item.ts))}
-                  </span>
-                </button>
-              ))}
-            </div>
+          <section>
+            {sectionTitle(t('opsSectionRecent'))}
+            {recentOps.map((item) => (
+              <OpsRow
+                key={item.id}
+                face={<Dot tone={item.ok ? 'ok' : 'bad'} />}
+                title={item.title}
+                detail={item.meta}
+                meta={formatElapsed(Math.max(0, nowSec - item.ts))}
+                onOpen={item.onOpen}
+              />
+            ))}
           </section>
         )}
       </div>
 
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--lb-border)] px-3 pt-2 text-2xs">
-        <button
-          type="button"
-          onClick={onOpenPool}
-          className="inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-2 py-1 font-mono lb-text-muted transition hover:bg-[var(--lb-surface-hi)] hover:lb-text"
-        >
-          <Cpu className="h-3.5 w-3.5 lb-text-accent" />
-          <span>{t('opsSlots', { healthy: healthySlots, total: slots.length })}</span>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--lb-border)] px-2.5 py-2">
+        <button type="button" onClick={onOpenPool} className="lb-quiet-btn">
+          {t('opsSlots', { healthy: healthySlots, total: slots.length })}
         </button>
-        <button
-          type="button"
-          onClick={onQuickNewSwarm}
-          className="neu-btn-gold inline-flex items-center gap-1 rounded-[var(--lb-radius-btn)] px-2.5 py-1 font-mono font-semibold"
-        >
-          <Plus className="h-3 w-3" />
-          <span>Swarm</span>
+        <button type="button" onClick={onQuickNewSwarm} className="lb-quiet-btn lb-text">
+          <PlusIcon size={16} />
+          {t('opsNewSwarm')}
         </button>
       </div>
     </div>
@@ -940,7 +824,7 @@ export function OperationsIsle({
         id="ops-isle"
         ref={panelRef}
         aria-label={t('opsTitle')}
-        className="hidden h-full w-[316px] shrink-0 border-l border-[var(--lb-border)] xl:block"
+        className="hidden h-full w-[300px] shrink-0 border-l border-[var(--lb-border)] bg-[var(--lb-sidebar)] xl:block"
       >
         {body}
       </aside>
@@ -960,11 +844,11 @@ export function OperationsIsle({
         tabIndex={-1}
         aria-label={t('opsClose')}
         onClick={onClose}
-        className="fixed inset-0 bg-black/70 backdrop-blur-[2px]"
+        className="fixed inset-0 bg-black/55"
       />
       <aside
         ref={panelRef}
-        className="relative z-10 h-full w-[88vw] max-w-[340px] border-l border-[var(--lb-border)] bg-[var(--lb-surface)] shadow-2xl"
+        className="relative z-10 h-full w-[88vw] max-w-[340px] border-l border-[var(--lb-border)] bg-[var(--lb-sidebar)]"
       >
         {body}
       </aside>

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { Lock, Play, Unlock } from 'lucide-react';
+import { Lock, Unlock } from 'lucide-react';
+import { PlayIcon } from '../components/icons/OnebotIcons';
 import { api, ptyWsUrl } from '../api/client';
 import { useT } from '../i18n';
 import { terminalMsg } from '../i18n/messages/terminal';
@@ -72,7 +73,7 @@ export function TerminalView({ initialSessionId, onConsumeInitialSession }: Term
       theme: {
         background: '#0e1013',
         foreground: '#ebe9e4',
-        cursor: '#eab34d',
+        cursor: '#e6a83e',
         selectionBackground: 'rgba(234, 179, 77, 0.28)',
       },
     });
@@ -157,13 +158,14 @@ export function TerminalView({ initialSessionId, onConsumeInitialSession }: Term
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col gap-2.5 overflow-hidden px-3 py-2.5 sm:px-6 sm:py-4">
-      <div className="neu-card flex w-full min-w-0 shrink-0 flex-col gap-2 rounded-2xl p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div className="flex w-full min-w-0 shrink-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:flex-1">
           <select
             value={activeId ?? ''}
             onChange={(e) => setActiveId(e.target.value || null)}
             aria-label={t('ptySession')}
-            className="neu-well min-w-0 flex-1 rounded-xl px-3 py-2 font-mono text-xs text-[color:var(--lb-gold-hi)] focus:outline-none sm:max-w-xs"
+            className="lb-select min-w-0 flex-1 sm:max-w-xs"
+            data-boxed
           >
             <option value="">{t('selectSession')}</option>
             {sessions.map((id) => (
@@ -175,40 +177,39 @@ export function TerminalView({ initialSessionId, onConsumeInitialSession }: Term
           <button
             type="button"
             onClick={() => void handleSpawn()}
-            className="neu-btn-gold inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            className="neu-btn inline-flex shrink-0 items-center gap-1.5 px-3.5 py-2 text-xs font-medium"
           >
-            <Play className="h-3.5 w-3.5" />
+            <PlayIcon className="h-4 w-4" />
             {t('newShell')}
           </button>
         </div>
 
         <div className="flex items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 px-1 font-mono text-2xs ${
-              connected ? 'text-emerald-300' : 'text-[var(--lb-text-dim)]'
+            className={`inline-flex items-center gap-1.5 px-1 text-2xs ${
+              connected ? 'text-[var(--lb-text-muted)]' : 'text-[var(--lb-text-dim)]'
             }`}
           >
             <span
-              className={`h-2 w-2 rounded-full ${
-                connected ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-[var(--lb-border-strong)]'
-              }`}
+              className="lb-dot"
+              data-tone={connected ? 'ok' : undefined}
             />
             {connected ? t('live') : t('offline')}
           </span>
           <button
             type="button"
             onClick={() => setInteractive((v) => !v)}
-            className={`neu-btn inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-mono text-xs ${
-              interactive ? 'border-[color:var(--lb-accent)]/45 text-[color:var(--lb-gold-hi)]' : 'text-[var(--lb-text-muted)]'
+            className={`neu-btn inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ${
+              interactive ? 'border-[color:var(--lb-accent)]/45 text-[var(--lb-text)]' : 'text-[var(--lb-text-muted)]'
             }`}
           >
             {interactive ? (
               <>
-                <Unlock className="h-3.5 w-3.5" /> {t('controlOn')}
+                <Unlock className="h-4 w-4" /> {t('controlOn')}
               </>
             ) : (
               <>
-                <Lock className="h-3.5 w-3.5" /> {t('takeControl')}
+                <Lock className="h-4 w-4" /> {t('takeControl')}
               </>
             )}
           </button>
@@ -238,7 +239,7 @@ export function TerminalView({ initialSessionId, onConsumeInitialSession }: Term
               disabled={!interactive || !connected}
               onClick={() => sendKey(k)}
               title={interactive ? t('sendKey', { key: k.label }) : t('takeControlFirst')}
-              className="neu-btn shrink-0 rounded-xl px-3 py-2 font-mono text-2xs font-semibold text-[var(--lb-text)] disabled:opacity-40"
+              className="neu-btn shrink-0 rounded-xl px-3 py-2 text-2xs font-semibold text-[var(--lb-text)] disabled:opacity-40"
             >
               {k.label}
             </button>

@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Server } from 'lucide-react';
 import {
-  Check,
-  Copy,
-  ExternalLink,
-  FolderSync,
-  KeyRound,
-  Plus,
-  RefreshCw,
-  Server,
-  Smartphone,
-  Terminal,
-  Trash2,
-} from 'lucide-react';
+  CheckIcon,
+  CopyIcon,
+  ExternalIcon,
+  KeyIcon,
+  PhoneIcon,
+  PlusIcon,
+  ProjectSyncIcon,
+  RefreshIcon,
+  TerminalIcon,
+  TrashIcon,
+} from '../components/icons/OnebotIcons';
 import {
   api,
   type AccountKind,
@@ -60,9 +60,9 @@ export function CopyButton({ text, label }: { text: string; label?: string }) {
     <button
       type="button"
       onClick={() => void onCopy()}
-      className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-mono text-xs text-[var(--lb-text)]"
+      className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-[var(--lb-text)]"
     >
-      {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+      {copied ? <CheckIcon className="h-4 w-4 text-[var(--lb-text-muted)]" /> : <CopyIcon className="h-4 w-4" />}
       {label ?? (copied ? t('copied') : t('copy'))}
     </button>
   );
@@ -103,12 +103,7 @@ const API_PRESETS: ApiPreset[] = [
 ];
 
 function StatusDot({ ok, warn }: { ok: boolean; warn?: boolean }) {
-  const color = ok
-    ? 'bg-emerald-400'
-    : warn
-      ? 'bg-amber-400'
-      : 'bg-zinc-500';
-  return <span aria-hidden="true" className={`inline-block h-2 w-2 shrink-0 rounded-[2px] ${color}`} />;
+  return <span aria-hidden="true" className="lb-dot block shrink-0" data-tone={ok ? 'ok' : warn ? 'ask' : undefined} />;
 }
 
 function CliRow({ cli }: { cli: OnboardingCli }) {
@@ -126,7 +121,7 @@ function CliRow({ cli }: { cli: OnboardingCli }) {
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-[var(--lb-text)]">{cli.name}</span>
               {cli.version && (
-                <span className="font-mono text-[11px] text-[var(--lb-text-dim)]">{cli.version}</span>
+                <span className="text-[11px] text-[var(--lb-text-dim)]">{cli.version}</span>
               )}
             </div>
             <p className="text-xs text-[var(--lb-text-dim)]">
@@ -144,10 +139,10 @@ function CliRow({ cli }: { cli: OnboardingCli }) {
           href={cli.docs_url}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1 text-xs text-[var(--lb-text-dim)] hover:text-[var(--lb-text)]"
+          className="lb-tap inline-flex items-center gap-1 text-xs text-[var(--lb-text-dim)] hover:text-[var(--lb-text)]"
         >
           {t('officialGuide')}
-          <ExternalLink className="h-3 w-3" />
+          <ExternalIcon className="h-4 w-4" />
         </a>
       </div>
 
@@ -312,7 +307,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
               });
               setRowDetails((prev) => ({
                 ...prev,
-                [id]: { ok: true, text: res.version ? `${t('ready')} · ${res.version}` : t('ready') },
+                [id]: { ok: true, text: res.version ? `${t('ready')}, ${res.version}` : t('ready') },
               }));
               onAccountsChanged?.();
               void refreshAll();
@@ -364,7 +359,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
     try {
       const res = await api.checkAccount(id);
       const detail = res.version
-        ? `${res.status} · ${res.version}`
+        ? `${res.status}, ${res.version}`
         : res.models && res.models.length > 0
           ? `${res.status} (${res.models.slice(0, 3).join(', ')})`
           : res.detail ?? res.status;
@@ -581,9 +576,9 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
   const installedCount = clis.filter((c) => c.installed).length;
   const readyCount = clis.filter((c) => c.installed && c.login === 'logged_in').length;
 
-  const tabs: Array<{ kind: AccountKind; label: string; icon: typeof Terminal }> = [
-    { kind: 'cli_sub', label: t('tabCli'), icon: Terminal },
-    { kind: 'http_api', label: t('tabApi'), icon: KeyRound },
+  const tabs: Array<{ kind: AccountKind; label: string; icon: typeof TerminalIcon }> = [
+    { kind: 'cli_sub', label: t('tabCli'), icon: TerminalIcon },
+    { kind: 'http_api', label: t('tabApi'), icon: KeyIcon },
     { kind: 'local', label: t('tabLocal'), icon: Server },
   ];
 
@@ -606,8 +601,8 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
             aria-live="polite"
             className={`rounded-xl border px-4 py-3 text-sm ${
               statusMessage.kind === 'ok'
-                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-[var(--lb-text-muted)]'
+                : 'border-rose-500/40 bg-rose-500/10 text-[var(--lb-danger)]'
             }`}
           >
             {statusMessage.text}
@@ -630,7 +625,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
               aria-expanded={showAddForm}
               className="neu-btn inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--lb-accent)]/40 px-3 py-1.5 text-xs font-medium text-[var(--lb-text)]"
             >
-              <Plus className="h-3.5 w-3.5 text-[color:var(--lb-accent)]" />
+              <PlusIcon className="h-4 w-4 text-[var(--lb-text-dim)]" />
               {showAddForm ? t('hideAddForm') : t('addAccountBtn')}
             </button>
           </div>
@@ -655,7 +650,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
               {loginPrompt.deviceCode && (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="text-[var(--lb-text-dim)]">{t('deviceCodeLabel')}</span>
-                  <code className="rounded-md border border-[var(--lb-border)] bg-[var(--lb-surface)] px-2.5 py-1 font-mono font-semibold text-[color:var(--lb-gold-hi)]">
+                  <code className="rounded-md border border-[var(--lb-border)] bg-[var(--lb-surface)] px-2.5 py-1 font-mono font-semibold text-[var(--lb-text)]">
                     {loginPrompt.deviceCode}
                   </code>
                   <CopyButton text={loginPrompt.deviceCode} />
@@ -666,9 +661,9 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                   href={loginPrompt.authUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[color:var(--lb-gold-hi)]"
+                  className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--lb-text)]"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <ExternalIcon className="h-4 w-4" />
                   {t('openLoginUrl')}
                 </a>
               )}
@@ -720,7 +715,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                           : 'border-transparent text-[var(--lb-text-dim)] hover:text-[var(--lb-text)]'
                       }`}
                     >
-                      <Icon className="h-3.5 w-3.5" />
+                      <Icon className="h-4 w-4" />
                       {tab.label}
                     </button>
                   );
@@ -891,7 +886,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                             autoCorrect="off"
                             autoCapitalize="none"
                             spellCheck={false}
-                            className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 font-mono text-xs text-[var(--lb-text)]"
+                            className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 text-xs text-[var(--lb-text)]"
                           />
                         </div>
 
@@ -914,7 +909,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                               autoCorrect="off"
                               autoCapitalize="none"
                               spellCheck={false}
-                              className="flex-1 min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 font-mono text-xs text-[var(--lb-text)]"
+                              className="flex-1 min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 text-xs text-[var(--lb-text)]"
                             />
                             <button
                               type="button"
@@ -960,7 +955,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                             onChange={(ev) => setDailyCapUsd(ev.target.value)}
                             placeholder="5.00"
                             autoComplete="off"
-                            className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 font-mono text-xs text-[var(--lb-text)]"
+                            className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 text-xs text-[var(--lb-text)]"
                           />
                         </div>
                       </div>
@@ -983,7 +978,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                           onClick={() => void handleDiscoverLocal()}
                           className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--lb-text)] disabled:opacity-50"
                         >
-                          <RefreshCw className={`h-3.5 w-3.5 ${localDiscovering ? 'animate-spin' : ''}`} />
+                          <RefreshIcon className={`h-4 w-4 ${localDiscovering ? 'animate-spin' : ''}`} />
                           {localDiscovering ? t('detectingLocalBtn') : t('detectLocalBtn')}
                         </button>
                       </div>
@@ -1013,9 +1008,9 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                                             setLocalBaseUrl(s.base_url);
                                             setLocalModel(m);
                                           }}
-                                          className={`rounded-md border px-2 py-1 font-mono text-[11px] ${
+                                          className={`rounded-md border px-2 py-1 text-[11px] ${
                                             localModel === m && localBaseUrl === s.base_url
-                                              ? 'border-[color:var(--lb-accent)] text-[color:var(--lb-gold-hi)]'
+                                              ? 'border-[color:var(--lb-accent)] text-[var(--lb-text)]'
                                               : 'border-[var(--lb-border)] text-[var(--lb-text-dim)] hover:text-[var(--lb-text)]'
                                           }`}
                                         >
@@ -1071,7 +1066,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                             autoCorrect="off"
                             autoCapitalize="none"
                             spellCheck={false}
-                            className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 font-mono text-xs text-[var(--lb-text)]"
+                            className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 text-xs text-[var(--lb-text)]"
                           />
                         </div>
                       </div>
@@ -1096,7 +1091,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                       autoCorrect="off"
                       autoCapitalize="none"
                       spellCheck={false}
-                      className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 font-mono text-xs text-[var(--lb-text)]"
+                      className="w-full min-h-[40px] rounded-lg border border-[var(--lb-border)] bg-[var(--lb-surface)] px-3 py-2 text-xs text-[var(--lb-text)]"
                     />
                   </div>
 
@@ -1111,7 +1106,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                           return (
                             <label
                               key={role}
-                              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] ${
+                              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] ${
                                 checked
                                   ? 'border-[color:var(--lb-accent)] bg-[var(--lb-surface)] text-[var(--lb-text)]'
                                   : 'border-[var(--lb-border)] text-[var(--lb-text-dim)]'
@@ -1141,7 +1136,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                 </div>
 
                 {formError && (
-                  <p role="alert" className="text-xs text-rose-300">
+                  <p role="alert" className="text-xs text-[var(--lb-danger)]">
                     {formError}
                   </p>
                 )}
@@ -1150,7 +1145,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="neu-btn inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--lb-accent)]/50 px-4 py-2 text-xs font-semibold text-[color:var(--lb-gold-hi)] disabled:opacity-50"
+                    className="neu-btn inline-flex items-center gap-1.5 rounded-lg border border-[color:var(--lb-accent)]/50 px-4 py-2 text-xs font-semibold text-[var(--lb-text)] disabled:opacity-50"
                   >
                     {submitting
                       ? t('savingBtn')
@@ -1193,36 +1188,34 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                         </div>
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-sm font-semibold text-[var(--lb-text)]">
+                            <span className="text-sm font-semibold text-[var(--lb-text)]">
                               {acc.id}
                             </span>
-                            <span className="rounded-md border border-[var(--lb-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--lb-text-dim)]">
+                            <span className="text-2xs text-[var(--lb-text-dim)]">
                               {acc.driver ?? acc.provider ?? acc.kind}
                             </span>
                             {acc.kind === 'cli_sub' && (
-                              <span className="rounded-md border border-[var(--lb-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--lb-text-dim)]">
+                              <span className="text-2xs text-[var(--lb-text-dim)]">
                                 {acc.profile_dir ? `${t('isolatedSeatBadge')} (${acc.profile_dir})` : t('primarySeatBadge')}
                               </span>
                             )}
                             {acc.kind === 'http_api' && (
                               <span
-                                className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] ${
-                                  acc.secret_configured
-                                    ? 'border-emerald-500/35 text-emerald-300'
-                                    : 'border-rose-500/40 text-rose-300'
+                                className={`text-2xs ${
+                                  acc.secret_configured ? 'text-[var(--lb-text-dim)]' : 'text-[var(--lb-danger)]'
                                 }`}
                               >
                                 {acc.secret_configured ? t('secretKeychainSaved') : t('secretKeychainMissing')}
                               </span>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--lb-text-dim)]">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-[var(--lb-text-dim)]">
                             <span>{acc.model}</span>
-                            {acc.base_url && <span>· {acc.base_url}</span>}
-                            {acc.roles.length > 0 && <span>· [{acc.roles.join(', ')}]</span>}
+                            {acc.base_url && <span>{acc.base_url}</span>}
+                            {acc.roles.length > 0 && <span>{acc.roles.join(', ')}</span>}
+                            {!acc.removable && <span>{t('soleRoleHint')}</span>}
                             {acc.supports_project_sync && (
                               <span>
-                                ·{' '}
                                 {t('syncedSummary')
                                   .replace('{workspaces}', String(acc.trusted_workspaces ?? 0))
                                   .replace('{memories}', String(acc.linked_memories ?? 0))}
@@ -1230,12 +1223,12 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                             )}
                           </div>
                           {detail && (
-                            <p className={`text-xs ${detail.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
+                            <p className={`text-xs ${detail.ok ? 'text-[var(--lb-text-muted)]' : 'text-[var(--lb-accent-text)]'}`}>
                               {detail.text}
                             </p>
                           )}
                           {acc.last_error && !detail && (
-                            <p className="text-xs text-rose-300 line-clamp-1">{acc.last_error}</p>
+                            <p className="text-xs text-[var(--lb-danger)] line-clamp-1">{acc.last_error}</p>
                           )}
                         </div>
                       </div>
@@ -1246,9 +1239,9 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                             type="button"
                             disabled={busy}
                             onClick={() => void handleBrowserLogin(acc)}
-                            className="neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-[color:var(--lb-gold-hi)] disabled:opacity-50"
+                            className="neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-[var(--lb-text)] disabled:opacity-50"
                           >
-                            <ExternalLink className="h-3 w-3" />
+                            <ExternalIcon className="h-4 w-4" />
                             {t('signInBrowser')}
                           </button>
                         )}
@@ -1259,7 +1252,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                             onClick={() => void handleSyncProjects(acc.id)}
                             className="neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-[var(--lb-text)] disabled:opacity-50"
                           >
-                            <FolderSync className="h-3 w-3" />
+                            <ProjectSyncIcon className="h-4 w-4" />
                             {t('syncProjectsBtn')}
                           </button>
                         )}
@@ -1269,17 +1262,17 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                           onClick={() => void handleCheckAccount(acc.id)}
                           className="neu-btn inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-[var(--lb-text)] disabled:opacity-50"
                         >
-                          <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} />
+                          <RefreshIcon className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
                           {busy ? t('testingBtn') : t('testBtn')}
                         </button>
-                        {acc.removable ? (
-                          confirmDeleteId === acc.id ? (
+                        {acc.removable &&
+                          (confirmDeleteId === acc.id ? (
                             <>
                               <button
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void handleDeleteAccount(acc.id)}
-                                className="neu-btn rounded-lg border border-rose-500/50 px-2.5 py-1.5 text-xs text-rose-300"
+                                className="neu-btn rounded-lg border px-2.5 py-1.5 text-xs text-[var(--lb-danger)]"
                               >
                                 {t('confirmRemoveBtn')}
                               </button>
@@ -1296,16 +1289,11 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
                               type="button"
                               aria-label={`${t('removeBtn')} ${acc.id}`}
                               onClick={() => setConfirmDeleteId(acc.id)}
-                              className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--lb-text-dim)] hover:text-rose-300"
+                              className="neu-btn inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-[var(--lb-text-dim)] hover:text-[var(--lb-danger)]"
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <TrashIcon className="h-4 w-4" />
                             </button>
-                          )
-                        ) : (
-                          <span className="font-mono text-[10px] text-[var(--lb-text-dim)]" title={t('soleRoleHint')}>
-                            ·
-                          </span>
-                        )}
+                          ))}
                       </div>
                     </div>
                   </div>
@@ -1330,15 +1318,15 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
               type="button"
               onClick={() => void refreshAll()}
               disabled={cliLoading}
-              className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs text-[var(--lb-text)] disabled:opacity-50"
+              className="neu-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-[var(--lb-text)] disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${cliLoading ? 'animate-spin' : ''}`} />
+              <RefreshIcon className={`h-4 w-4 ${cliLoading ? 'animate-spin' : ''}`} />
               {t('recheck')}
             </button>
           </div>
 
           {cliError && (
-            <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <p className="rounded-lg border bg-rose-500/10 px-3 py-2 text-xs text-[var(--lb-danger)]">
               {t('checkFailed').replace('{error}', cliError)}
             </p>
           )}
@@ -1355,7 +1343,7 @@ export function OnboardingView({ onOpenRemote, onAccountsChanged }: Props) {
         {/* Section 3: Remote Phone Access */}
         <section className="neu-card rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
-            <Smartphone className="h-5 w-5 text-[color:var(--lb-accent)] mt-0.5 shrink-0" />
+            <PhoneIcon className="h-[18px] w-[18px] text-[var(--lb-text-dim)] mt-0.5 shrink-0" />
             <div>
               <h2 className="text-base font-semibold text-[var(--lb-text)]">{t('stepPhone')}</h2>
               <p className="text-xs text-[var(--lb-text-dim)]">{t('phoneIntro')}</p>

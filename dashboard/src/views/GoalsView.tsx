@@ -1,22 +1,21 @@
 import { useMemo, useState } from 'react';
 import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  FileText,
-  MoreVertical,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Target,
-} from 'lucide-react';
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  FileTextIcon,
+  GoalsIcon,
+  MoreIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshIcon,
+} from '../components/icons/OnebotIcons';
 import { api, type GoalItem } from '../api/client';
 import { MascotBody } from '../components/CompanionMascot';
 import { fmtRelativePast } from '../utils/humanize';
 import { useT } from '../i18n';
-import { common } from '../i18n/messages/common';
 import { goalsMsg, type GoalsKey } from '../i18n/messages/goals';
 
 interface GoalsViewProps {
@@ -41,7 +40,6 @@ export function GoalsView({
   onCreateGoalChat,
 }: GoalsViewProps) {
   const t = useT(goalsMsg);
-  const c = useT(common);
   const [showAll, setShowAll] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -128,7 +126,7 @@ export function GoalsView({
     const isPaused = g.status === 'PAUSED';
     const menuOpen = menuOpenId === g.goal_id;
     return (
-      <li key={g.goal_id} className="relative p-4">
+      <li key={g.goal_id} className="relative py-4">
         <div className="flex items-start gap-3">
           <button
             type="button"
@@ -137,11 +135,11 @@ export function GoalsView({
             aria-label={isDone ? t('reopen', { title: g.title }) : t('complete', { title: g.title })}
             className={`mt-0.5 flex h-6 pointer-coarse:h-11 w-6 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-md border transition ${
               isDone
-                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-400'
-                : 'border-[var(--lb-border-strong)] hover:border-amber-400/60'
+                ? 'border-transparent bg-[var(--lb-press)] text-[var(--lb-phosphor)]'
+                : 'border-[var(--lb-border-strong)] hover:border-[var(--lb-text-muted)]'
             }`}
           >
-            {isDone && <Check className="h-3.5 w-3.5 stroke-[2.5]" />}
+            {isDone && <CheckIcon className="h-4 w-4" />}
           </button>
 
           <div className="min-w-0 flex-1">
@@ -165,7 +163,7 @@ export function GoalsView({
             </p>
 
             {g.next_action && (
-              <p className="mt-1 text-xs lb-text-accent">{t('next', { action: g.next_action })}</p>
+              <p className="mt-1 text-xs lb-text-dim">{t('next', { action: g.next_action })}</p>
             )}
 
             {g.last_check_at && (
@@ -180,30 +178,30 @@ export function GoalsView({
               type="button"
               onClick={() => setMenuOpenId(menuOpen ? null : g.goal_id)}
               aria-label={t('actionsFor', { title: g.title })}
-              className="flex h-9 pointer-coarse:h-11 w-9 pointer-coarse:w-11 items-center justify-center rounded-xl lb-text-muted hover:bg-[var(--lb-surface-hi)]"
+              className="lb-icon-btn"
             >
-              <MoreVertical className="h-4 w-4" />
+              <MoreIcon className="h-4 w-4" />
             </button>
 
             {menuOpen && (
-              <div className="neu-panel absolute top-10 right-0 z-20 w-48 space-y-1 p-1.5 shadow-xl">
+              <div className="lb-menu absolute top-10 right-0 z-20 w-52">
                 <button
                   type="button"
                   onClick={() => void checkNow(g)}
-                  className="flex min-h-[38px] pointer-coarse:min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-[var(--lb-surface-hi)]"
+                  className="lb-menu-item"
                 >
-                  <RefreshCw className="h-3.5 w-3.5 lb-text-accent" />
+                  <RefreshIcon className="h-4 w-4" />
                   <span>{t('checkInNow')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void togglePause(g)}
-                  className="flex min-h-[38px] pointer-coarse:min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-[var(--lb-surface-hi)]"
+                  className="lb-menu-item"
                 >
                   {isPaused ? (
-                    <Play className="h-3.5 w-3.5 text-emerald-400" />
+                    <PlayIcon className="h-4 w-4" />
                   ) : (
-                    <Pause className="h-3.5 w-3.5 text-amber-400" />
+                    <PauseIcon className="h-4 w-4" />
                   )}
                   <span>{isPaused ? t('resume') : t('pause')}</span>
                 </button>
@@ -213,9 +211,9 @@ export function GoalsView({
                     setMenuOpenId(null);
                     onCreateGoalChat(g);
                   }}
-                  className="flex min-h-[38px] pointer-coarse:min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-[var(--lb-surface-hi)]"
+                  className="lb-menu-item"
                 >
-                  <Target className="h-3.5 w-3.5 lb-text-accent" />
+                  <GoalsIcon className="h-4 w-4" />
                   <span>{t('openSideChat')}</span>
                 </button>
                 {g.library_item_id && (
@@ -225,9 +223,9 @@ export function GoalsView({
                       setMenuOpenId(null);
                       onOpenLibrary(g.library_item_id!);
                     }}
-                    className="flex min-h-[38px] pointer-coarse:min-h-[44px] w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-[var(--lb-surface-hi)]"
+                    className="lb-menu-item"
                   >
-                    <FileText className="h-3.5 w-3.5 lb-text-accent" />
+                    <FileTextIcon className="h-4 w-4" />
                     <span>{t('viewInLibrary')}</span>
                   </button>
                 )}
@@ -242,15 +240,12 @@ export function GoalsView({
   return (
     <div className="lb-scroll-y h-full w-full min-w-0 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 md:pb-8">
       <div className="mx-auto w-full min-w-0 max-w-2xl space-y-5">
-        <div className="px-0.5">
-          <h2 className="text-xl font-semibold tracking-[-0.025em]">{c('navGoals')}</h2>
-          <div className="mt-2 flex items-center gap-2">
-            <span className="lb-tracking-dot h-2.5 w-2.5 rounded-full bg-emerald-400" aria-hidden="true" />
-            <span className="text-sm font-medium text-emerald-400">
-              {t('tracking')} {activeCount > 0 ? t('activeCount', { n: activeCount }) : ''}
-            </span>
-          </div>
-        </div>
+        {activeCount > 0 && (
+          <p className="flex items-center gap-2 text-sm lb-text-muted">
+            <span className="lb-dot" data-tone="busy" aria-hidden="true" />
+            {t('activeCount', { n: activeCount })}
+          </p>
+        )}
 
         {notice && (
           <div
@@ -281,7 +276,7 @@ export function GoalsView({
             onClick={() => setShowAll((v) => !v)}
             className="inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center gap-1.5 px-2 text-xs font-medium lb-text-muted hover:lb-text"
           >
-            {showAll ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            {showAll ? <ChevronUpIcon className="h-4 w-4" /> : <ChevronDownIcon className="h-4 w-4" />}
             <span>{showAll ? t('showLess') : t('showMore', { n: hiddenCount })}</span>
           </button>
         )}
@@ -290,10 +285,10 @@ export function GoalsView({
           <details className="lb-disclosure">
             <summary>
               <span className="inline-flex items-center gap-2">
-                <ChevronRight className="lb-disclosure-chev h-4 w-4 lb-text-dim" />
+                <ChevronRightIcon className="lb-disclosure-chev h-4 w-4 lb-text-dim" />
                 <span className="font-medium">{t('pausedDone')}</span>
               </span>
-              <span className="font-mono text-xs lb-text-dim tabular-nums">
+              <span className="text-xs lb-text-dim tabular-nums">
                 {t('goalCount', { n: secondaryGoals.length })}
               </span>
             </summary>
@@ -305,7 +300,7 @@ export function GoalsView({
 
         {/* Create a Goal */}
         <section className="neu-panel p-4 sm:p-5">
-          <h3 className="text-base font-semibold">{t('createTitle')}</h3>
+          <h3 className="lb-section-title">{t('createTitle')}</h3>
           <p className="mt-1 text-xs leading-relaxed lb-text-muted">
             {t('createHint')}
           </p>
@@ -330,7 +325,7 @@ export function GoalsView({
               value={newPrompt}
               onChange={(e) => setNewPrompt(e.target.value)}
               placeholder={t('placeholder')}
-              className="neu-well w-full resize-none rounded-xl px-3.5 py-2.5 text-base sm:text-sm focus:outline-none"
+              className="neu-well w-full resize-none rounded-xl px-3.5 py-2.5 text-base sm:text-sm"
             />
 
             <button
@@ -338,7 +333,7 @@ export function GoalsView({
               disabled={creating || !newPrompt.trim()}
               className="neu-btn-gold inline-flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm font-semibold disabled:opacity-50"
             >
-              <Plus className="h-4 w-4" />
+              <PlusIcon className="h-4 w-4" />
               <span>{creating ? t('structuring') : t('createPlan')}</span>
             </button>
           </form>

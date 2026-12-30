@@ -18,6 +18,7 @@ import {
   DEFAULT_PREFERENCES,
   MAX_CUSTOM_PRESETS,
   contrastInkForHex,
+  followDefaultPreset,
   hexToRgbTriplet,
   sanitizeCustomPreset,
   sanitizePreferences,
@@ -35,6 +36,10 @@ const LOCAL_THEME_OVERRIDE_KEY = 'theonebot_local_theme_v1';
 const DEVICE_COLOR_MODE_KEY = 'theonebot_device_color_mode_v1';
 const COLOR_SCHEME_STORAGE_KEY = 'color-scheme';
 
+function migratePresetId(id: string | null): string | null {
+  return id === 'one-ring-liquid' ? 'signet-liquid' : id;
+}
+
 function readDeviceColorMode(): ThemeConfig['colorMode'] | null {
   try {
     const raw = localStorage.getItem(DEVICE_COLOR_MODE_KEY);
@@ -43,6 +48,14 @@ function readDeviceColorMode(): ThemeConfig['colorMode'] | null {
   } catch {
     return null;
   }
+}
+
+function normalizePrefs(raw: unknown): UiPreferencesPayload {
+  const sanitized = sanitizePreferences(raw);
+  return {
+    ...sanitized,
+    ...followDefaultPreset(migratePresetId(sanitized.activePresetId), sanitized.activeConfig),
+  };
 }
 
 function writeDeviceColorMode(mode: ThemeConfig['colorMode'] | null): void {
@@ -66,7 +79,7 @@ function readCachedPrefs(): UiPreferencesPayload {
   try {
     const raw = localStorage.getItem(PREFS_CACHE_KEY);
     if (!raw) return { ...DEFAULT_PREFERENCES };
-    return sanitizePreferences(JSON.parse(raw));
+    return normalizePrefs(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_PREFERENCES };
   }
@@ -85,10 +98,9 @@ function readLocalOverride(): LocalThemeOverride | null {
     const raw = localStorage.getItem(LOCAL_THEME_OVERRIDE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return {
-      activePresetId: typeof parsed.activePresetId === 'string' ? parsed.activePresetId : null,
-      activeConfig: sanitizeThemeConfig(parsed.activeConfig),
-    };
+    const activePresetId =
+      typeof parsed.activePresetId === 'string' ? migratePresetId(parsed.activePresetId) : null;
+    return followDefaultPreset(activePresetId, sanitizeThemeConfig(parsed.activeConfig));
   } catch {
     return null;
   }
@@ -115,12 +127,11 @@ function baseBgHexFor(surface: ThemeConfig['surface'], resolvedMode: 'dark' | 'l
   if (resolvedMode === 'light') {
     if (surface === 'neumorphism') return '#e6e8ec';
     if (surface === 'retro') return '#efe9dc';
-    return '#eef2f7';
+    return '#fcfcfc';
   }
   if (surface === 'retro') return '#0a0d0b';
-  if (surface === 'neumorphism') return '#151210';
-  if (surface === 'glassmorphism') return '#0d0a09';
-  return '#0b0908';
+  if (surface === 'neumorphism') return '#16181d';
+  return '#0a0a0c';
 }
 
 function applyThemeToDom(config: ThemeConfig, resolvedMode: 'dark' | 'light'): void {
@@ -244,7 +255,7 @@ export function ThemeProvider({ token, children }: { token: string; children: Re
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === PREFS_CACHE_KEY && ev.newValue) {
         try {
-          setPreferences(sanitizePreferences(JSON.parse(ev.newValue)));
+          setPreferences(normalizePrefs(JSON.parse(ev.newValue)));
         } catch {
           // Ignore malformed external write.
         }
@@ -274,7 +285,7 @@ export function ThemeProvider({ token, children }: { token: string; children: Re
       .preferences()
       .then((res) => {
         if (!alive) return;
-        const clean = sanitizePreferences(res.preferences);
+        const clean = normalizePrefs(res.preferences);
         setPreferences(clean);
         writeCachedPrefs(clean);
         setSyncError(null);
@@ -364,6 +375,10 @@ export function ThemeProvider({ token, children }: { token: string; children: Re
         writeDeviceColorMode(null);
       }
       const nextCfg = sanitizeThemeConfig({ ...effectiveConfig, ...patch });
+      // Another surface is another theme: keep the default preset meaning the default.
+      if (patch.surface !== undefined && patch.surface !== effectiveConfig.surface) {
+        detachPreset = true;
+      }
       if (!preferences.syncThemeAcrossDevices) {
         const nextOverride: LocalThemeOverride = {
           activePresetId: detachPreset ? null : effectivePresetId,

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { FileCode2, GitBranch } from 'lucide-react';
 import { api, type TaskDiff, type TaskItem } from '../api/client';
 import { useT } from '../i18n';
+import { friendlyTaskStatus } from '../utils/humanize';
 import { diffsMsg } from '../i18n/messages/diffs';
 
 interface Props {
@@ -45,7 +45,7 @@ export function DiffsView({ tasks }: Props) {
     <div className="lb-scroll-y h-full w-full min-w-0 px-3 py-4 sm:px-6 sm:py-5">
       <div className="mx-auto grid w-full min-w-0 max-w-6xl grid-cols-1 gap-4 lg:grid-cols-12">
         <section className="neu-card min-w-0 overflow-hidden rounded-2xl p-4 lg:col-span-4">
-          <h2 className="mb-3 font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text-dim)]">
+          <h2 className="mb-3 lb-section-title">
             {tm('worktrees', { n: worktreeTasks.length })}
           </h2>
           {worktreeTasks.length === 0 ? (
@@ -65,19 +65,11 @@ export function DiffsView({ tasks }: Props) {
                       : 'neu-well hover:border-[var(--lb-border)]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 font-mono text-2xs">
-                    <span className="inline-flex min-w-0 items-center gap-1 truncate text-emerald-300">
-                      <GitBranch className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{t.branch_name || t.task_id}</span>
-                    </span>
-                    <span className="shrink-0 text-[var(--lb-text-dim)]">{t.status}</span>
+                  <p className="line-clamp-2 text-xs text-[var(--lb-text)]">{t.objective}</p>
+                  <div className="mt-1 flex items-center justify-between gap-3 text-2xs text-[var(--lb-text-dim)]">
+                    <span className="lb-code min-w-0 truncate">{t.branch_name || t.task_id}</span>
+                    <span className="shrink-0">{friendlyTaskStatus(t.status)}</span>
                   </div>
-                  <p className="mt-1 line-clamp-2 text-xs text-[var(--lb-text)]">{t.objective}</p>
-                  {t.author_family && (
-                    <p className="mt-1 font-mono text-2xs text-[color:var(--lb-accent)]/85">
-                      {tm('author')}:{t.author_family} · round:{t.review_round}
-                    </p>
-                  )}
                 </button>
               ))}
             </div>
@@ -86,15 +78,17 @@ export function DiffsView({ tasks }: Props) {
 
         <section className="neu-card min-w-0 overflow-hidden rounded-2xl p-4 lg:col-span-8">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <FileCode2 className="h-4 w-4 shrink-0 text-[color:var(--lb-accent)]" />
-              <h2 className="truncate font-mono text-2xs font-semibold uppercase tracking-[0.12em] text-[var(--lb-text)]">
-                {tm('unifiedDiff')} {diff?.branch_name ? `· ${diff.branch_name}` : ''}
-              </h2>
+            <div className="min-w-0">
+              <h2 className="lb-section-title">{tm('unifiedDiff')}</h2>
+              {diff?.branch_name && (
+                <p className="lb-code truncate text-xs text-[var(--lb-text-dim)]">{diff.branch_name}</p>
+              )}
             </div>
             {diff && (
-              <span className="font-mono text-2xs text-[var(--lb-text-dim)] tabular-nums">
-                {tm('filesCount', { n: diff.files_changed.length })}{diff.truncated ? tm('truncated') : ''}
+              <span className="text-2xs text-[var(--lb-text-dim)] tabular-nums">
+                {tm(diff.truncated ? 'filesCountTruncated' : 'filesCount', {
+                  n: diff.files_changed.length,
+                })}
               </span>
             )}
           </div>
@@ -110,10 +104,10 @@ export function DiffsView({ tasks }: Props) {
               {diff.patch.split('\n').map((line, i) => {
                 let cls = 'text-[var(--lb-text)]';
                 if (line.startsWith('+++') || line.startsWith('---'))
-                  cls = 'font-semibold text-[color:var(--lb-gold-hi)]';
-                else if (line.startsWith('@@')) cls = 'bg-[color:var(--lb-accent)]/10 text-[color:var(--lb-accent)]';
-                else if (line.startsWith('+')) cls = 'bg-emerald-500/12 text-emerald-300';
-                else if (line.startsWith('-')) cls = 'bg-rose-500/12 text-rose-300';
+                  cls = 'font-semibold text-[var(--lb-text)]';
+                else if (line.startsWith('@@')) cls = 'text-[var(--lb-text-dim)]';
+                else if (line.startsWith('+')) cls = 'lb-diff-add';
+                else if (line.startsWith('-')) cls = 'lb-diff-del';
                 return (
                   <div key={i} className={`whitespace-pre ${cls}`}>
                     {line || ' '}

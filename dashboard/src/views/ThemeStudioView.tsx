@@ -1,24 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Save } from 'lucide-react';
 import {
-  Check,
-  Copy,
-  Download,
-  Laptop,
-  Monitor,
-  Moon,
-  Palette,
-  Pencil,
-  Plus,
-  RotateCcw,
-  Save,
-  Smartphone,
-  Sparkles,
-  Sun,
-  Trash2,
-  Upload,
-  Wand2,
-  X,
-} from 'lucide-react';
+  AutoModeIcon,
+  CheckIcon,
+  CloseIcon,
+  CopyIcon,
+  DownloadIcon,
+  EditIcon,
+  MoonIcon,
+  PlusIcon,
+  RetryIcon,
+  SunIcon,
+  TrashIcon,
+  UploadIcon,
+} from '../components/icons/OnebotIcons';
 import { RingEmblem, type RingState } from '../components/RingEmblem';
 import { MascotStudio } from '../components/MascotStudio';
 import { LANGS, useLang, useT } from '../i18n';
@@ -48,6 +43,12 @@ const SURFACE_CARDS: {
   tagKey?: StudioKey;
   tag?: string;
 }[] = [
+  {
+    id: 'studio',
+    title: 'Studio',
+    subtitleKey: 'surfaceStudioSubtitle',
+    tagKey: 'surfaceStudioTag',
+  },
   {
     id: 'liquid-glass',
     title: 'Liquid Glass',
@@ -232,41 +233,24 @@ export default function ThemeStudioView() {
 
   return (
     <div className="lb-scroll-y h-full w-full min-w-0 px-3 py-4 pb-6 sm:px-6 sm:py-5">
-      <div className="mx-auto w-full min-w-0 max-w-6xl space-y-5">
+      <div className="mx-auto w-full min-w-0 max-w-4xl space-y-6">
         {/* Live Hero Preview */}
         <section className="neu-panel lb-animate-in relative overflow-hidden p-5 sm:p-6">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-center gap-4">
-              <div className="neu-well flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl">
-                <RingEmblem className="h-12 w-12" state={previewState} />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2
-                    translate="no"
-                    className="lb-gold-glow text-lg font-bold tracking-tight sm:text-xl"
-                    style={{ textWrap: 'balance' }}
-                  >
-                    theONEBOT Studio
-                  </h2>
-                  <span className="text-xs lb-text-dim">
-                    {config.surface}
-                    {config.overlay !== 'none' ? ` + ${config.overlay}` : ''}
-                  </span>
-                </div>
-                <p className="lb-text-muted mt-1 text-xs sm:text-sm" style={{ textWrap: 'pretty' }}>
-                  {t('heroTagline')}
-                </p>
-              </div>
+              <RingEmblem className="h-12 w-12 shrink-0" state={previewState} />
+              <p className="lb-text-muted min-w-0 max-w-[24rem] text-sm leading-relaxed" style={{ textWrap: 'pretty' }}>
+                {t('heroTagline')}
+              </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="neu-well flex items-center gap-1 p-1 font-mono text-2xs">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 lg:flex-nowrap">
+              <div className="neu-well flex items-center gap-1 p-1 text-2xs">
                 {(
                   [
-                    ['idle', 'Idle'],
-                    ['thinking', 'Thinking'],
-                    ['approval', 'Alert'],
+                    ['idle', t('emblemIdle')],
+                    ['thinking', t('emblemThinking')],
+                    ['approval', t('emblemAsking')],
                   ] as const
                 ).map(([st, label]) => (
                   <button
@@ -286,13 +270,13 @@ export default function ThemeStudioView() {
                 onClick={resetToDefault}
                 className="neu-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RetryIcon className="h-4 w-4" />
                 {t('resetDefault')}
               </button>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-3.5 font-mono text-2xs">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-3.5 text-2xs">
             <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex cursor-pointer items-center gap-2">
                 <input
@@ -300,16 +284,12 @@ export default function ThemeStudioView() {
                   checked={preferences.syncThemeAcrossDevices}
                   onChange={(e) => setSyncAcrossDevices(e.target.checked)}
                 />
-                <span className="inline-flex items-center gap-1.5">
-                  <Laptop className="h-3.5 w-3.5 lb-text-accent" />
-                  <Smartphone className="h-3.5 w-3.5 lb-text-accent" />
-                  {t('syncAcrossDevices')}
-                </span>
+                {t('syncAcrossDevices')}
               </label>
               <div
                 role="group"
                 aria-label={tc('language')}
-                className="neu-well grid w-full grid-cols-2 gap-1 p-1 font-mono text-2xs sm:inline-flex sm:w-auto"
+                className="neu-well grid w-full grid-cols-2 gap-1 p-1 text-2xs sm:inline-flex sm:w-auto"
               >
                 {LANGS.map((l) => (
                   <button
@@ -342,7 +322,7 @@ export default function ThemeStudioView() {
                 onClick={handleUpdateActiveCustom}
                 className="neu-btn-gold inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
               >
-                <Save className="h-3.5 w-3.5" />
+                <Save className="h-4 w-4" />
                 {t('saveChangesIn', { name: activeCustom.name })}
               </button>
             )}
@@ -352,15 +332,15 @@ export default function ThemeStudioView() {
         {feedback && (
           <div
             role="status"
-            className={`neu-card flex items-center justify-between gap-2 px-4 py-2.5 font-mono text-xs ${
+            className={`neu-card flex items-center justify-between gap-2 px-4 py-2.5 text-xs ${
               feedback.kind === 'ok'
-                ? 'border-emerald-500/40 text-emerald-300'
-                : 'border-rose-500/40 text-rose-300'
+                ? 'border-emerald-500/40 text-[var(--lb-text-muted)]'
+                : 'border-rose-500/40 text-[var(--lb-danger)]'
             }`}
           >
             <span>{feedback.text}</span>
             <button type="button" onClick={() => setFeedback(null)} aria-label={t('dismissNotice')}>
-              <X className="h-3.5 w-3.5" />
+              <CloseIcon className="h-4 w-4" />
             </button>
           </div>
         )}
@@ -368,21 +348,16 @@ export default function ThemeStudioView() {
         {/* 1. Surface Engine & Mix-and-Match */}
         <section className="neu-card space-y-4 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Wand2 className="h-4 w-4 lb-text-accent" />
-              <h3 className="font-mono text-xs font-semibold uppercase tracking-[0.14em]">
-                {t('surfaceEngineTitle')}
-              </h3>
-            </div>
+            <h2 className="lb-section-title">{t('surfaceEngineTitle')}</h2>
 
             {/* 3-State Color Scheme Control (System / Light / Dark) */}
-            <div className="neu-well grid w-full grid-cols-3 gap-1 p-1 font-mono text-2xs sm:inline-flex sm:w-auto">
+            <div className="neu-well grid w-full grid-cols-3 gap-1 p-1 text-2xs sm:inline-flex sm:w-auto">
               {(
                 [
-                  ['dark', t('colorDark'), Moon],
-                  ['light', t('colorLight'), Sun],
-                  ['auto', t('colorAuto'), Monitor],
-                ] as [ColorMode, string, typeof Moon][]
+                  ['dark', t('colorDark'), MoonIcon],
+                  ['light', t('colorLight'), SunIcon],
+                  ['auto', t('colorAuto'), AutoModeIcon],
+                ] as [ColorMode, string, typeof MoonIcon][]
               ).map(([mode, label, Icon]) => (
                 <button
                   key={mode}
@@ -393,14 +368,14 @@ export default function ThemeStudioView() {
                     config.colorMode === mode ? 'neu-active font-semibold' : 'lb-text-muted'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <Icon className="h-4 w-4 shrink-0" />
                   <span className="truncate">{label}</span>
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {SURFACE_CARDS.map((card) => {
               const selected = config.surface === card.id;
               return (
@@ -415,7 +390,7 @@ export default function ThemeStudioView() {
                 >
                   <div className="flex w-full flex-wrap items-baseline justify-between gap-x-2">
                     <span className="text-sm font-semibold">{card.title}</span>
-                    <span className="text-2xs lb-text-accent">
+                    <span className="text-2xs lb-text-dim">
                       {card.tagKey ? t(card.tagKey) : card.tag}
                     </span>
                   </div>
@@ -426,7 +401,7 @@ export default function ThemeStudioView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="lb-text-muted font-mono text-2xs uppercase tracking-wider">
+            <span className="lb-text-muted text-2xs">
               {t('secondaryFinish')}
             </span>
             <div className="flex flex-wrap gap-1.5">
@@ -435,7 +410,7 @@ export default function ThemeStudioView() {
                   key={opt.id}
                   type="button"
                   onClick={() => updateConfig({ overlay: opt.id })}
-                  className={`px-3 py-1.5 font-mono text-2xs transition ${
+                  className={`px-3 py-1.5 text-2xs transition ${
                     config.overlay === opt.id ? 'neu-active font-semibold' : 'neu-btn lb-text-muted'
                   }`}
                 >
@@ -449,27 +424,24 @@ export default function ThemeStudioView() {
         {/* 2. My Custom Presets Studio (Full CRUD + Export/Import) */}
         <section className="neu-card space-y-4 p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 lb-text-accent" />
-              <h3 className="font-mono text-xs font-semibold uppercase tracking-[0.14em]">
-                {t('myPresetsTitle', { n: preferences.customPresets.length, max: MAX_CUSTOM_PRESETS })}
-              </h3>
-            </div>
+            <h2 className="lb-section-title">
+              {t('myPresetsTitle', { n: preferences.customPresets.length, max: MAX_CUSTOM_PRESETS })}
+            </h2>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={openImportDialog}
-                className="neu-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-mono text-2xs"
+                className="neu-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-2xs"
               >
-                <Upload className="h-3.5 w-3.5" />
+                <UploadIcon className="h-4 w-4" />
                 {t('importJson')}
               </button>
               <button
                 type="button"
                 onClick={() => openExportDialog()}
-                className="neu-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-mono text-2xs"
+                className="neu-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-2xs"
               >
-                <Download className="h-3.5 w-3.5" />
+                <DownloadIcon className="h-4 w-4" />
                 {t('exportJson')}
               </button>
             </div>
@@ -493,15 +465,15 @@ export default function ThemeStudioView() {
             />
             <button
               type="submit"
-              className="neu-btn-gold inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold md:col-span-3"
+              className="neu-btn inline-flex min-h-[40px] pointer-coarse:min-h-[44px] items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium md:col-span-3"
             >
-              <Plus className="h-4 w-4" />
+              <PlusIcon className="h-4 w-4" />
               {t('createPreset')}
             </button>
           </form>
 
           {preferences.customPresets.length === 0 ? (
-            <p className="neu-well lb-text-muted px-4 py-4 text-center font-mono text-xs">
+            <p className="lb-text-dim text-xs">
               {t('noCustomPresets')}
             </p>
           ) : (
@@ -539,7 +511,7 @@ export default function ThemeStudioView() {
                             onClick={() => saveRename(preset.id)}
                             className="neu-btn-gold inline-flex items-center gap-1 px-2.5 py-1 text-2xs font-semibold"
                           >
-                            <Check className="h-3 w-3" />
+                            <CheckIcon className="h-4 w-4" />
                             {tc('save')}
                           </button>
                           <button
@@ -566,7 +538,7 @@ export default function ThemeStudioView() {
                               />
                               <span className="truncate text-sm font-semibold">{preset.name}</span>
                             </span>
-                            <span className="font-mono text-2xs uppercase lb-text-muted">
+                            <span className="text-2xs lb-text-muted">
                               {preset.config.surface}
                             </span>
                           </div>
@@ -584,9 +556,9 @@ export default function ThemeStudioView() {
                                 type="button"
                                 onClick={handleUpdateActiveCustom}
                                 title={t('overwriteTitle')}
-                                className="neu-btn inline-flex items-center gap-1 px-2 py-1 font-mono text-2xs"
+                                className="neu-btn inline-flex items-center gap-1 px-2 py-1 text-2xs"
                               >
-                                <Save className="h-3 w-3 lb-text-accent" />
+                                <Save className="h-4 w-4 lb-text-dim" />
                                 {t('update')}
                               </button>
                             )}
@@ -596,7 +568,7 @@ export default function ThemeStudioView() {
                               aria-label={t('renameAria', { name: preset.name })}
                               className="neu-btn p-1.5"
                             >
-                              <Pencil className="h-3 w-3" />
+                              <EditIcon className="h-4 w-4" />
                             </button>
                             <button
                               type="button"
@@ -608,7 +580,7 @@ export default function ThemeStudioView() {
                               aria-label={t('duplicateAria', { name: preset.name })}
                               className="neu-btn p-1.5"
                             >
-                              <Copy className="h-3 w-3" />
+                              <CopyIcon className="h-4 w-4" />
                             </button>
                             <button
                               type="button"
@@ -616,7 +588,7 @@ export default function ThemeStudioView() {
                               aria-label={t('exportAria', { name: preset.name })}
                               className="neu-btn p-1.5"
                             >
-                              <Download className="h-3 w-3" />
+                              <DownloadIcon className="h-4 w-4" />
                             </button>
                           </div>
                           <button
@@ -626,9 +598,9 @@ export default function ThemeStudioView() {
                               flash('ok', t('presetRemoved', { name: preset.name }));
                             }}
                             aria-label={t('deleteAria', { name: preset.name })}
-                            className="neu-btn p-1.5 text-rose-400 hover:border-rose-400/50"
+                            className="neu-btn p-1.5 text-[var(--lb-danger)] hover:border-rose-400/50"
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <TrashIcon className="h-4 w-4" />
                           </button>
                         </div>
                       </>
@@ -644,13 +616,8 @@ export default function ThemeStudioView() {
 
         {/* 3. Built-in Curated Presets */}
         <section className="neu-card space-y-3 p-4 sm:p-5">
-          <div className="flex items-center gap-2">
-            <Palette className="h-4 w-4 lb-text-accent" />
-            <h3 className="font-mono text-xs font-semibold uppercase tracking-[0.14em]">
-              {t('curatedTitle')}
-            </h3>
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <h2 className="lb-section-title">{t('curatedTitle')}</h2>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {BUILT_IN_PRESETS.map((preset) => {
               const selected = activePresetId === preset.id;
               return (
@@ -673,15 +640,12 @@ export default function ThemeStudioView() {
                         />
                         <span className="text-sm font-semibold">{preset.name}</span>
                       </span>
-                      <span className="font-mono text-2xs uppercase lb-text-accent">
-                        {preset.badge}
-                      </span>
                     </div>
                     <p className="lb-text-muted mt-1 text-xs leading-snug">{preset.tagline}</p>
                   </button>
                   <div className="flex items-center justify-between pt-1">
-                    <span className="font-mono text-2xs lb-text-dim">
-                      {preset.config.colorMode} · {preset.config.motionProfile}
+                    <span className="text-2xs lb-text-dim">
+                      {preset.config.colorMode === 'light' ? t('colorLight') : preset.config.colorMode === 'dark' ? t('colorDark') : t('colorAuto')}
                     </span>
                     <button
                       type="button"
@@ -690,9 +654,9 @@ export default function ThemeStudioView() {
                         if (res.ok) flash('ok', t('forkCreated', { name: res.preset?.name ?? '' }));
                         else flash('err', res.error ?? t('duplicateFailed'));
                       }}
-                      className="neu-btn inline-flex items-center gap-1 px-2 py-1 font-mono text-2xs"
+                      className="neu-btn inline-flex items-center gap-1 px-2 py-1 text-2xs"
                     >
-                      <Copy className="h-3 w-3" />
+                      <CopyIcon className="h-4 w-4" />
                       {t('clone')}
                     </button>
                   </div>
@@ -706,9 +670,7 @@ export default function ThemeStudioView() {
         <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Accent & Optical Materials */}
           <div className="neu-card min-w-0 space-y-4 overflow-hidden p-4 sm:p-5">
-            <h3 className="font-mono text-xs font-semibold uppercase tracking-[0.14em]">
-              {t('accentTitle')}
-            </h3>
+            <h2 className="lb-section-title">{t('accentTitle')}</h2>
 
             <div className="space-y-2">
               <div className="flex flex-wrap gap-2">
@@ -718,7 +680,7 @@ export default function ThemeStudioView() {
                     type="button"
                     title={sw.name}
                     onClick={() => updateConfig({ accentHex: sw.hex })}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 font-mono text-2xs ${
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 text-2xs ${
                       config.accentHex === sw.hex ? 'neu-active font-semibold' : 'neu-btn'
                     }`}
                   >
@@ -748,7 +710,7 @@ export default function ThemeStudioView() {
                     }
                   }}
                   aria-label={t('accentHexAria')}
-                  className="neu-well w-32 px-3 py-1.5 font-mono text-[16px] sm:text-xs"
+                  className="neu-well w-32 px-3 py-1.5 text-[16px] sm:text-xs"
                 />
               </div>
             </div>
@@ -804,18 +766,16 @@ export default function ThemeStudioView() {
 
           {/* Geometry, Typography, Motion & Token Saver Auto-LCC */}
           <div className="neu-card min-w-0 space-y-4 overflow-hidden p-4 sm:p-5">
-            <h3 className="font-mono text-xs font-semibold uppercase tracking-[0.14em]">
-              {t('geometryTitle')}
-            </h3>
+            <h2 className="lb-section-title">{t('geometryTitle')}</h2>
 
             <SegmentedRow<RadiusScale>
               label={t('borderRadius')}
               value={config.radiusScale}
               options={[
-                ['sharp', 'Sharp'],
+                ['sharp', t('radiusSharp')],
                 ['balanced', t('radiusBalanced')],
                 ['rounded', t('radiusRounded')],
-                ['pill', 'Extra soft'],
+                ['pill', t('radiusSoftest')],
               ]}
               onChange={(v) => updateConfig({ radiusScale: v })}
             />
@@ -837,7 +797,7 @@ export default function ThemeStudioView() {
               options={[
                 ['system', 'SF Pro'],
                 ['inter', 'Inter'],
-                ['mono', 'Mono Deck'],
+                ['mono', 'Mono'],
               ]}
               onChange={(v) => updateConfig({ fontFamily: v })}
             />
@@ -857,16 +817,16 @@ export default function ThemeStudioView() {
               value={config.motionProfile}
               options={[
                 ['cinematic', t('motionCinematic')],
-                ['snappy', 'Snappy'],
+                ['snappy', t('motionSnappy')],
                 ['eco', t('motionEco')],
               ]}
               onChange={(v) => updateConfig({ motionProfile: v })}
             />
 
-            <div className="neu-well space-y-2 p-3">
-              <div className="flex items-center justify-between gap-2 font-mono text-2xs">
-                <span>{t('autoCompact')}</span>
-                <span className="lb-text-accent tabular-nums">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-2xs">
+                <span className="lb-text-muted">{t('autoCompact')}</span>
+                <span className="lb-text-dim tabular-nums">
                   {preferences.autoOptimizeThresholdChars === 0
                     ? t('manual')
                     : t('aboveChars', { n: preferences.autoOptimizeThresholdChars })}
@@ -879,7 +839,8 @@ export default function ThemeStudioView() {
                 step={1500}
                 value={preferences.autoOptimizeThresholdChars}
                 onChange={(e) => setAutoOptimizeThreshold(Number(e.target.value))}
-                className="w-full"
+                className="lb-range w-full"
+                style={{ '--lb-range-fill': `${(preferences.autoOptimizeThresholdChars / 12000) * 100}%` } as CSSProperties}
               />
               <p className="lb-text-dim text-2xs">
                 {t('autoCompactHelp')}
@@ -909,7 +870,7 @@ export default function ThemeStudioView() {
               aria-label={tc('close')}
               className="neu-btn p-1.5"
             >
-              <X className="h-4 w-4" />
+              <CloseIcon className="h-4 w-4" />
             </button>
           </div>
 
@@ -919,7 +880,7 @@ export default function ThemeStudioView() {
             readOnly={jsonDialogMode === 'export'}
             rows={10}
             placeholder={t('jsonPlaceholder')}
-            className="neu-well w-full resize-y p-3 font-mono text-[16px] sm:text-xs"
+            className="neu-well w-full resize-y p-3 text-[16px] sm:text-xs"
           />
 
           <div className="flex items-center justify-end gap-2">
@@ -936,7 +897,7 @@ export default function ThemeStudioView() {
                 onClick={() => void copyExported()}
                 className="neu-btn-gold inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
               >
-                {copiedJson ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedJson ? <CheckIcon className="h-4 w-4" /> : <CopyIcon className="h-4 w-4" />}
                 {copiedJson ? t('copiedJson') : t('copyJson')}
               </button>
             ) : (
@@ -945,7 +906,7 @@ export default function ThemeStudioView() {
                 onClick={handleImportSubmit}
                 className="neu-btn-gold inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
               >
-                <Upload className="h-3.5 w-3.5" />
+                <UploadIcon className="h-4 w-4" />
                 {t('import')}
               </button>
             )}
@@ -975,9 +936,9 @@ function SliderRow({
 }) {
   return (
     <label className="block space-y-1">
-      <div className="flex items-center justify-between font-mono text-2xs">
+      <div className="flex items-center justify-between text-2xs">
         <span className="lb-text-muted">{label}</span>
-        <span className="lb-text-accent tabular-nums">{value}</span>
+        <span className="lb-text-dim tabular-nums">{value}</span>
       </div>
       <input
         type="range"
@@ -986,7 +947,8 @@ function SliderRow({
         step={step}
         value={numericValue}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full cursor-pointer"
+        className="lb-range w-full"
+        style={{ '--lb-range-fill': `${((numericValue - min) / (max - min)) * 100}%` } as CSSProperties}
       />
     </label>
   );
@@ -1011,14 +973,14 @@ function SegmentedRow<T extends string>({
         : 'grid-cols-2';
   return (
     <div className="min-w-0 space-y-1.5">
-      <span className="lb-text-muted block font-mono text-2xs">{label}</span>
+      <span className="lb-text-muted block text-2xs">{label}</span>
       <div className={`neu-well grid gap-1 p-1 ${colsClass}`}>
         {options.map(([optVal, optLabel]) => (
           <button
             key={optVal}
             type="button"
             onClick={() => onChange(optVal)}
-            className={`min-w-0 truncate rounded-lg px-2 py-1.5 font-mono text-2xs transition ${
+            className={`min-w-0 truncate rounded-lg px-2 py-1.5 text-2xs transition ${
               value === optVal ? 'neu-active font-semibold' : 'lb-text-muted'
             }`}
           >

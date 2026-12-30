@@ -3,7 +3,7 @@ import { defineMessages } from '..';
 export const themeMsg = defineMessages({
   en: {
     syncFailed: 'Could not sync theme',
-    tagSignet: 'Smoked Obsidian & Ember Dusk glass with forged gold',
+    tagSignet: 'Matte neutral surfaces with one gold accent',
     tagTahoeClear: 'Clear translucent liquid glass, Apple style',
     tagObsidianFrost: 'Calibrated frosted glassmorphism with crisp hairlines',
     tagTactileObsidian: 'Dark neumorphism with real hardware extrusion',
@@ -21,7 +21,7 @@ export const themeMsg = defineMessages({
   },
   pt: {
     syncFailed: 'Falha ao sincronizar tema',
-    tagSignet: 'Vidro fumê Obsidian & Ember Dusk com ouro forjado',
+    tagSignet: 'Superfícies neutras e foscas com um único toque de ouro',
     tagTahoeClear: 'Vidro líquido claro translúcido estilo Apple',
     tagObsidianFrost: 'Glassmorphism fosco calibrado com hairlines nítidos',
     tagTactileObsidian: 'Neumorphism escuro com extrusão real de hardware',

@@ -98,7 +98,7 @@ export function approvalParts(summary: string): { what: string; where: string | 
 /** The same in one line, stripping stray markdown backticks on plain summaries. */
 export function approvalLine(summary: string): string {
   const { what, where } = approvalParts(summary);
-  if (where) return `${what} · ${where}`;
+  if (where) return `${what}, ${where}`;
   return what.replace(/`([^`]+)`/g, '$1');
 }
 
@@ -131,6 +131,24 @@ export function friendlyCronStatus(status?: string | null): {
     default:
       return { label: tr('statusScheduled'), tone: 'idle' };
   }
+}
+
+const TASK_STATUS: Record<string, HumanizeKey> = {
+  QUEUED: 'taskQueued',
+  RUNNING: 'taskRunning',
+  WAITING_APPROVAL: 'taskAsking',
+  WAITING_CHILDREN: 'taskWaitingTeam',
+  AWAITING_PLAN: 'taskAsking',
+  INTERRUPTED: 'statusInterrupted',
+  SUSPENDED_QUOTA: 'taskQuota',
+  DONE: 'taskDone',
+  FAILED: 'taskFailed',
+  CANCELLED: 'taskCancelled',
+};
+
+export function friendlyTaskStatus(status: string): string {
+  const key = TASK_STATUS[status];
+  return key ? tr(key) : status;
 }
 
 export function fmtUptime(secs?: number | null): string {
