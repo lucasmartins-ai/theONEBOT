@@ -1341,6 +1341,18 @@ impl Ledger {
             tx.rollback().await?;
             return Ok(false);
         }
+        // Expire any older PENDING approval for the same `(task_id, tool_name)` atomically so
+        // requeues/steers never leave duplicate pending merge approvals that trigger 409 conflicts.
+        sqlx::query(
+            "UPDATE approvals
+             SET decision = 'EXPIRED', decided_via = 'superseded', decided_at = ?
+             WHERE task_id = ? AND tool_name = ? AND decision = 'PENDING'",
+        )
+        .bind(ts)
+        .bind(approval.task_id)
+        .bind(approval.tool_name)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "INSERT INTO approvals (approval_id, task_id, tool_name, action_summary, args_redacted, risk_reason, decision, created_at, payload_json)
              VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)",
@@ -1365,6 +1377,66 @@ impl Ledger {
         .bind(ts)
         .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
+        self.notify_events();
+        Ok(true)
+    }
+
+    /// Atomically expires a pending `git.merge_main` approval (requiring `expected_approval_id`
+    /// to still be `PENDING` when provided so a concurrent user decision is never clobbered) and
+    /// transitions the task checkpoint back to `RUNNING` for a live-steer coding pass.
+    pub async fn expire_approval_and_save_checkpoint(
+        &self,
+        task_id: &str,
+        expected_approval_id: Option<&str>,
+        decided_via: &str,
+        review_round: i64,
+        checkpoint_json: &str,
+    ) -> Result<bool> {
+        let ts = now();
+        let mut tx = self.pool.begin().await?;
+        if let Some(apr_id) = expected_approval_id {
+            let expired = sqlx::query(
+                "UPDATE approvals
+                 SET decision = 'EXPIRED', decided_via = ?, decided_at = ?
+                 WHERE approval_id = ? AND task_id = ? AND decision = 'PENDING'",
+            )
+            .bind(decided_via)
+            .bind(ts)
+            .bind(apr_id)
+            .bind(task_id)
+            .execute(&mut *tx)
+            .await?;
+            if expired.rows_affected() != 1 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
+        sqlx::query(
+            "UPDATE approvals
+             SET decision = 'EXPIRED', decided_via = ?, decided_at = ?
+             WHERE task_id = ? AND tool_name = 'git.merge_main' AND decision = 'PENDING'",
+        )
+        .bind(decided_via)
+        .bind(ts)
+        .bind(task_id)
+        .execute(&mut *tx)
+        .await?;
+        let saved = sqlx::query(
+            "UPDATE tasks
+             SET status = 'RUNNING', review_round = ?, checkpoint_json = ?, resume_at = NULL, updated_at = ?
+             WHERE task_id = ? AND status != 'CANCELLED'",
+        )
+        .bind(review_round)
+        .bind(checkpoint_json)
+        .bind(ts)
+        .bind(task_id)
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         tx.commit().await?;
         self.notify_events();
         Ok(true)
@@ -2344,6 +2416,48 @@ impl Ledger {
         .fetch_one(&self.pool)
         .await?;
         Ok(count > 0)
+    }
+
+    /// Returns `true` only when the latest `git.merge_main` approval for `task_id`
+    /// is `APPROVED` and matches `expected_head_sha` (when recorded in `payload_json`),
+    /// preventing an earlier round's approval from authorizing a newer unreviewed commit.
+    pub async fn has_approved_merge_head(
+        &self,
+        task_id: &str,
+        expected_head_sha: Option<&str>,
+    ) -> Result<bool> {
+        let latest = sqlx::query(
+            "SELECT decision, payload_json FROM approvals
+             WHERE task_id = ? AND tool_name = 'git.merge_main'
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = latest else {
+            return Ok(false);
+        };
+        let decision: String = row.try_get("decision")?;
+        if decision != "APPROVED" {
+            return Ok(false);
+        }
+        let Some(expected) = expected_head_sha.filter(|s| !s.is_empty()) else {
+            return Ok(true);
+        };
+        let payload: Option<String> = row.try_get("payload_json")?;
+        let recorded_sha = payload
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|v| {
+                v.get("head_sha")
+                    .and_then(|h| h.as_str())
+                    .map(str::to_owned)
+            });
+        Ok(match recorded_sha {
+            Some(sha) => sha == expected,
+            None => true,
+        })
     }
 
     /// Atomically claims post-approval execution so an approved Tier 2 action

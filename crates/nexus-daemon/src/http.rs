@@ -96,6 +96,22 @@ pub fn build_http_router(state: DaemonState) -> Router {
             post(crate::swarm_api::approve_swarm_plan),
         )
         .route(
+            "/api/v1/swarms/{id}/board",
+            post(crate::swarm_api::post_swarm_board),
+        )
+        .route(
+            "/api/v1/swarms/{id}/workers",
+            post(crate::swarm_api::recruit_swarm_workers),
+        )
+        .route(
+            "/api/v1/swarms/{id}/nodes/{key}/model",
+            post(crate::swarm_api::switch_swarm_node_model),
+        )
+        .route(
+            "/api/v1/swarms/{id}/nodes/{key}/kill",
+            post(crate::swarm_api::kill_swarm_node),
+        )
+        .route(
             "/api/v1/swarms/{id}/nodes/{key}/steer",
             post(crate::swarm_api::steer_swarm_node),
         )

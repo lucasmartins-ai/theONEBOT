@@ -3,8 +3,10 @@ import { AlertTriangle, Play, Plus, Trash2 } from 'lucide-react';
 import type {
   PathOverlapWarning,
   PlannedNodeInput,
+  SwarmMemberKind,
   SwarmNode,
   SwarmPreferredSource,
+  SwarmWorkspaceMode,
 } from '../../api/swarm';
 import { useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
@@ -17,7 +19,35 @@ interface SwarmPlanEditorProps {
   approving: boolean;
 }
 
+const MAX_SWARM_NODES = 24;
 const SOURCES: readonly SwarmPreferredSource[] = ['auto', 'claude', 'codex', 'grok', 'antigravity'];
+
+function inferWorkspaceMode(node: SwarmNode): SwarmWorkspaceMode {
+  if (node.workspace_mode === 'inherit' || node.workspace_mode === 'worktree') {
+    return node.workspace_mode;
+  }
+  const roleLower = node.role.toLowerCase();
+  if (
+    roleLower.includes('review') ||
+    roleLower.includes('audit') ||
+    roleLower.includes('research') ||
+    roleLower.includes('verif')
+  ) {
+    return 'inherit';
+  }
+  return 'worktree';
+}
+
+function inferMemberKind(node: SwarmNode): SwarmMemberKind {
+  if (node.member_kind === 'verifier' || node.member_kind === 'worker') {
+    return node.member_kind;
+  }
+  const roleLower = node.role.toLowerCase();
+  if (roleLower.includes('review') || roleLower.includes('verif')) {
+    return 'verifier';
+  }
+  return 'worker';
+}
 
 function normalizePath(raw: string): string {
   return raw
@@ -55,7 +85,10 @@ function computeClientOverlaps(nodes: readonly PlannedNodeInput[]): PathOverlapW
 
   const out: PathOverlapWarning[] = [];
   for (let i = 0; i < n; i += 1) {
+    // Only warn on overlapping owned_paths between concurrent worktree writers.
+    if ((nodes[i].workspace_mode ?? 'worktree') === 'inherit') continue;
     for (let j = i + 1; j < n; j += 1) {
+      if ((nodes[j].workspace_mode ?? 'worktree') === 'inherit') continue;
       if (reach[i][j] || reach[j][i]) continue;
       for (const pa of nodes[i].owned_paths.map(normalizePath).filter(Boolean)) {
         for (const pb of nodes[j].owned_paths.map(normalizePath).filter(Boolean)) {
@@ -88,6 +121,8 @@ function toDraftRows(nodes: readonly SwarmNode[]): DraftNodeRow[] {
     owned_paths: n.owned_paths,
     depends_on: n.depends_on,
     preferred_source: n.preferred_source || 'auto',
+    workspace_mode: inferWorkspaceMode(n),
+    member_kind: inferMemberKind(n),
   }));
 }
 
@@ -108,7 +143,13 @@ export function SwarmPlanEditor({
 
   const liveOverlaps = useMemo(() => {
     const local = computeClientOverlaps(draft);
-    return local.length > 0 ? local : serverOverlaps;
+    if (local.length > 0) return local;
+    const worktreeKeys = new Set(
+      draft.filter((d) => (d.workspace_mode ?? 'worktree') === 'worktree').map((d) => d.node_key),
+    );
+    return serverOverlaps.filter(
+      (ov) => worktreeKeys.has(ov.node_a) && worktreeKeys.has(ov.node_b),
+    );
   }, [draft, serverOverlaps]);
 
   const updateNode = (idx: number, patch: Partial<PlannedNodeInput>) => {
@@ -141,7 +182,7 @@ export function SwarmPlanEditor({
   };
 
   const addWorker = () => {
-    if (draft.length >= 5) return;
+    if (draft.length >= MAX_SWARM_NODES) return;
     let idx = draft.length + 1;
     let key = `worker_${idx}`;
     const used = new Set(draft.map((d) => d.node_key));
@@ -160,6 +201,8 @@ export function SwarmPlanEditor({
         owned_paths: [],
         depends_on: [],
         preferred_source: 'auto',
+        workspace_mode: 'worktree',
+        member_kind: 'worker',
       },
     ]);
   };
@@ -203,7 +246,10 @@ export function SwarmPlanEditor({
             <p className="mt-0.5 text-xs lb-text-muted">{t('planSubtitle')}</p>
           </div>
           <div className="flex items-center gap-2">
-            {draft.length < 5 && (
+            <span className="font-mono text-2xs lb-text-dim tabular-nums">
+              {t('membersCountLabel', { n: draft.length, max: MAX_SWARM_NODES })}
+            </span>
+            {draft.length < MAX_SWARM_NODES && (
               <button
                 type="button"
                 onClick={addWorker}
@@ -265,13 +311,15 @@ export function SwarmPlanEditor({
         <div className="space-y-3">
           {draft.map((node, idx) => {
             const siblings = draft.filter((_, sIdx) => sIdx !== idx);
+            const wsMode = node.workspace_mode ?? 'worktree';
+            const memberKind = node.member_kind ?? 'worker';
             return (
               <article
                 key={node._uid}
                 className="neu-card space-y-3 rounded-[var(--lb-radius-card)] p-4"
               >
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-                  <div className="sm:col-span-5">
+                  <div className="sm:col-span-4">
                     <label className="mb-1 block font-mono text-2xs lb-text-dim">
                       {t('planFieldTitle')}
                     </label>
@@ -295,20 +343,38 @@ export function SwarmPlanEditor({
                       className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 font-mono text-xs focus:outline-none"
                     />
                   </div>
-                  <div className="sm:col-span-3">
+                  <div className="sm:col-span-2">
                     <label className="mb-1 block font-mono text-2xs lb-text-dim">
-                      {t('planFieldSource')}
+                      {t('planFieldWorkspaceMode')}
                     </label>
                     <select
-                      value={node.preferred_source}
-                      onChange={(e) => updateNode(idx, { preferred_source: e.target.value })}
-                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 font-mono text-xs focus:outline-none"
+                      value={wsMode}
+                      onChange={(e) =>
+                        updateNode(idx, {
+                          workspace_mode: e.target.value as SwarmWorkspaceMode,
+                        })
+                      }
+                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2 py-1.5 font-mono text-xs focus:outline-none"
                     >
-                      {SOURCES.map((src) => (
-                        <option key={src} value={src}>
-                          {src}
-                        </option>
-                      ))}
+                      <option value="inherit">{t('membersWorkspaceInherit')}</option>
+                      <option value="worktree">{t('membersWorkspaceWorktree')}</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                      {t('planFieldMemberKind')}
+                    </label>
+                    <select
+                      value={memberKind}
+                      onChange={(e) =>
+                        updateNode(idx, {
+                          member_kind: e.target.value as SwarmMemberKind,
+                        })
+                      }
+                      className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2 py-1.5 font-mono text-xs focus:outline-none"
+                    >
+                      <option value="worker">{t('membersKindWorker')}</option>
+                      <option value="verifier">{t('membersKindVerifier')}</option>
                     </select>
                   </div>
                   <div className="flex items-end justify-end sm:col-span-1">
@@ -338,30 +404,56 @@ export function SwarmPlanEditor({
                   />
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-3">
                     <label className="mb-1 block font-mono text-2xs lb-text-dim">
-                      {t('planFieldPaths')}
+                      {t('planFieldSource')}
                     </label>
-                    <input
-                      value={node.owned_paths.join(', ')}
-                      onChange={(e) =>
-                        updateNode(idx, {
-                          owned_paths: e.target.value
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean),
-                        })
-                      }
+                    <select
+                      value={node.preferred_source}
+                      onChange={(e) => updateNode(idx, { preferred_source: e.target.value })}
                       className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 font-mono text-xs focus:outline-none"
-                    />
+                    >
+                      {SOURCES.map((src) => (
+                        <option key={src} value={src}>
+                          {src}
+                        </option>
+                      ))}
+                    </select>
                   </div>
+
+                  {wsMode === 'worktree' ? (
+                    <div className="sm:col-span-5">
+                      <label className="mb-1 block font-mono text-2xs lb-text-dim">
+                        {t('planFieldPaths')}
+                      </label>
+                      <input
+                        value={node.owned_paths.join(', ')}
+                        onChange={(e) =>
+                          updateNode(idx, {
+                            owned_paths: e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 font-mono text-xs focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex items-end sm:col-span-5">
+                      <p className="neu-well w-full rounded-[var(--lb-radius-btn)] px-2.5 py-1.5 text-2xs lb-text-dim">
+                        {t('recruitWorkspaceInheritHint')}
+                      </p>
+                    </div>
+                  )}
+
                   {siblings.length > 0 && (
-                    <div>
+                    <div className="sm:col-span-4">
                       <span className="mb-1 block font-mono text-2xs lb-text-dim">
                         {t('planFieldDeps')}
                       </span>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-1.5">
                         {siblings.map((sib) => {
                           const checked = node.depends_on.includes(sib.node_key);
                           return (

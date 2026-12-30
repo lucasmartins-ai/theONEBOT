@@ -133,6 +133,7 @@ literal_enum! {
         SwarmStage => "SWARM_STAGE",
         SwarmMessage => "SWARM_MESSAGE",
         SwarmSteer => "SWARM_STEER",
+        SwarmMemberAdded => "SWARM_MEMBER_ADDED",
     }
 }
 
@@ -180,6 +181,35 @@ literal_enum! {
         Blocker => "blocker",
         Review => "review",
         Summary => "summary",
+    }
+}
+
+literal_enum! {
+    /// `swarm_nodes.workspace_mode`.
+    SwarmWorkspaceMode {
+        Inherit => "inherit",
+        Worktree => "worktree",
+    }
+}
+
+literal_enum! {
+    /// `swarm_nodes.member_kind`.
+    SwarmMemberKind {
+        Coordinator => "coordinator",
+        Worker => "worker",
+        Verifier => "verifier",
+        Monitor => "monitor",
+    }
+}
+
+literal_enum! {
+    /// `swarm_nodes.member_state`.
+    SwarmMemberState {
+        Working => "working",
+        Waiting => "waiting",
+        PausedQuota => "paused_quota",
+        Done => "done",
+        Killed => "killed",
     }
 }
 
@@ -378,5 +408,8 @@ mod tests {
         check(SwarmAutonomyMode::ALL);
         check(SwarmNodeStage::ALL);
         check(SwarmMessageKind::ALL);
+        check(SwarmWorkspaceMode::ALL);
+        check(SwarmMemberKind::ALL);
+        check(SwarmMemberState::ALL);
     }
 }

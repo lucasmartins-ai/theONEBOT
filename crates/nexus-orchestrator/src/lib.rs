@@ -16,8 +16,10 @@ pub use dag::{
 pub use hermes_import::{HermesImportReport, import_hermes_crons};
 pub use schedule::{Schedule, ScheduleError, utc_minute_key};
 pub use swarm::{
-    CreateSwarmRequest, PathOverlapWarning, PlanValidationError, PlannedNode, SwarmLiveSink,
-    SwarmPlan, SwarmRunner, SwarmSnapshot, ValidatedPlan, fellow_for_source, overlaps_from_records,
+    CreateSwarmRequest, MAX_SWARM_CONCURRENCY, MAX_SWARM_NODES, PathOverlapWarning,
+    PlanValidationError, PlannedNode, PostBoardRequest, RecruitWorkersRequest, SwarmLiveSink,
+    SwarmPlan, SwarmRunner, SwarmSnapshot, SwitchModelRequest, ValidatedPlan, extract_mentions,
+    fellow_for_source, infer_member_kind, infer_workspace_mode, overlaps_from_records,
     validate_plan,
 };
 

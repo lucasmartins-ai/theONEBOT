@@ -3,15 +3,22 @@ import {
   AlertTriangle,
   BookPlus,
   Check,
+  Eye,
   FileCode2,
   GitMerge,
+  MessageSquare,
   MessageSquareWarning,
   RefreshCw,
 } from 'lucide-react';
 import { swarmApi, type SwarmNode } from '../../api/swarm';
 import { useT } from '../../i18n';
 import { swarmMsg } from '../../i18n/messages/swarm';
-import { swarmStore, useSwarmDiff, useSwarmMessages } from '../../live/swarmStore';
+import {
+  effectiveWorkspaceMode,
+  swarmStore,
+  useSwarmDiff,
+  useSwarmMessages,
+} from '../../live/swarmStore';
 
 interface WorkerDiffTabProps {
   swarmId: string;
@@ -19,10 +26,54 @@ interface WorkerDiffTabProps {
   node: SwarmNode;
   onRequestChange: (prefill: string) => void;
   onOpenLive?: () => void;
+  onOpenBoard?: () => void;
 }
 
-const DIRTY_TARGET_RE = /uncommitted changes|clean or stash|dirty target repository/i;
-const BRANCH_CONFLICT_RE = /conflict|merge failed|diverged|rebase|cannot merge|automatic merge/i;
+const DIRTY_TARGET_RE =
+  /uncommitted changes|staged uncommitted|clean or stash|dirty target repository/i;
+const REAL_BRANCH_CONFLICT_RE =
+  /automatic merge failed|conflict \(|merge failed|diverged|not something we can merge|cannot merge|moved after approval/i;
+const BOILERPLATE_SUFFIX_RE = /ask worker to rebase\s*&?\s*resolve\.?/gi;
+const LEGACY_STATUS_ERROR_RE = /is in status [`'"]?failed[`'"]?|\(expected waiting_approval\)/i;
+
+/**
+ * Returns the latest active merge blocker for `nodeKey`, ignoring stale blockers
+ * that were superseded by a newer `summary` or `steer` message from a subsequent pass.
+ */
+export function findActiveMergeBlocker(
+  messages: ReadonlyArray<{ kind: string; from_node: string; to_node: string; body: string }>,
+  nodeKey: string,
+): string | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    const touchesNode = m.to_node === nodeKey || m.from_node === nodeKey;
+    if (!touchesNode) continue;
+    // A newer completion summary or user steer supersedes older round blockers.
+    if (m.kind === 'summary' || m.kind === 'steer') {
+      return null;
+    }
+    if (
+      m.kind === 'blocker' &&
+      /conflict|rebase|uncommitted|staged|blocked merge|dirty target|merge/i.test(m.body)
+    ) {
+      return m.body;
+    }
+  }
+  return null;
+}
+
+export function classifyMergeBlock(
+  text: string | null,
+): 'none' | 'dirty_repo' | 'branch_conflict' | 'other_error' {
+  if (!text) return 'none';
+  if (DIRTY_TARGET_RE.test(text)) return 'dirty_repo';
+  if (LEGACY_STATUS_ERROR_RE.test(text)) return 'other_error';
+  const core = text
+    .replace(BOILERPLATE_SUFFIX_RE, '')
+    .replace(/^merge conflict or blocked merge for [^:]+:/i, '');
+  if (REAL_BRANCH_CONFLICT_RE.test(core)) return 'branch_conflict';
+  return 'other_error';
+}
 
 export function WorkerDiffTab({
   swarmId,
@@ -30,6 +81,7 @@ export function WorkerDiffTab({
   node,
   onRequestChange,
   onOpenLive,
+  onOpenBoard,
 }: WorkerDiffTabProps) {
   const t = useT(swarmMsg);
   const { diff, loading } = useSwarmDiff(node.task_id);
@@ -42,20 +94,46 @@ export function WorkerDiffTab({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [ruleSaved, setRuleSaved] = useState<string | null>(null);
 
-  const conflictMessage = [...messages]
-    .reverse()
-    .find(
-      (m) =>
-        m.kind === 'blocker' &&
-        (m.to_node === node.node_key || m.from_node === node.node_key) &&
-        /conflict|rebase|uncommitted|blocked merge|dirty target/i.test(m.body),
+  if (effectiveWorkspaceMode(node) === 'inherit') {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center p-5">
+        <div className="neu-card max-w-md space-y-3 rounded-[var(--lb-radius-card)] p-5 text-center">
+          <Eye className="mx-auto h-7 w-7 lb-text-accent opacity-85" />
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold lb-text">{t('diffInheritTitle')}</h3>
+            <p className="text-xs leading-relaxed lb-text-muted">{t('diffInheritBody')}</p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {onOpenLive && (
+              <button
+                type="button"
+                onClick={onOpenLive}
+                className="neu-btn-gold inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1.5 text-xs font-semibold"
+              >
+                <span>{t('diffInheritJumpLive')}</span>
+              </button>
+            )}
+            {onOpenBoard && (
+              <button
+                type="button"
+                onClick={onOpenBoard}
+                className="neu-btn inline-flex items-center gap-1.5 rounded-[var(--lb-radius-btn)] px-3 py-1.5 text-xs lb-text"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>{t('diffInheritJumpBoard')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
     );
+  }
 
-  const activeBlockText = mergeError || conflictMessage?.body || null;
-  const isDirtyTargetRepo = Boolean(activeBlockText && DIRTY_TARGET_RE.test(activeBlockText));
-  const isBranchConflict = Boolean(
-    activeBlockText && !isDirtyTargetRepo && BRANCH_CONFLICT_RE.test(activeBlockText),
-  );
+  const conflictBody = findActiveMergeBlocker(messages, node.node_key);
+  const activeBlockText = mergeError || conflictBody || null;
+  const blockKind = classifyMergeBlock(activeBlockText);
+  const isDirtyTargetRepo = blockKind === 'dirty_repo';
+  const isBranchConflict = blockKind === 'branch_conflict';
 
   const handleMerge = async () => {
     if (merging) return;
@@ -84,11 +162,12 @@ export function WorkerDiffTab({
     setMergeError(null);
     setActionNotice(null);
     try {
-      const fileHint = selectedFile ? ` Focus on ${selectedFile}.` : '';
       await swarmStore.steerNode(
         swarmId,
         node.node_key,
-        `Rebase branch onto latest HEAD and resolve merge conflicts cleanly.${fileHint}`,
+        selectedFile
+          ? t('diffRebasePromptFile', { file: selectedFile })
+          : t('diffRebasePrompt'),
       );
       setActionNotice(t('diffRebaseSent'));
     } catch (err) {
@@ -101,10 +180,11 @@ export function WorkerDiffTab({
   const handleMakeRule = async () => {
     setMergeError(null);
     try {
-      const target = selectedFile || diff?.files_changed[0] || node.owned_paths[0] || node.node_key;
+      const target =
+        selectedFile || diff?.files_changed[0] || node.owned_paths[0] || node.node_key;
       const res = await swarmApi.appendProjectRule(
         projectId,
-        `- Keep edits touching \`${target}\` covered by automated checks before merge.`,
+        t('diffMakeRuleTemplate', { target }),
       );
       setRuleSaved(res.filename);
     } catch (err) {
@@ -118,7 +198,11 @@ export function WorkerDiffTab({
         <div className="flex min-w-0 items-center gap-2 font-mono text-2xs lb-text-muted">
           <FileCode2 className="h-4 w-4 shrink-0 lb-text-accent" />
           <span className="truncate">{diff?.branch_name || `nexus/${node.task_id}`}</span>
-          {diff && <span className="shrink-0">· {t('diffFilesCount', { n: diff.files_changed.length })}</span>}
+          {diff && (
+            <span className="shrink-0">
+              · {t('diffFilesCount', { n: diff.files_changed.length })}
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button

@@ -11,14 +11,21 @@ import {
   swarmApi,
   type PathOverlapWarning,
   type PlannedNodeInput,
+  type PostBoardMessageInput,
+  type RecruitWorkersInput,
   type SwarmAttentionItem,
   type SwarmListItem,
+  type SwarmMemberKind,
+  type SwarmMemberState,
   type SwarmMessage,
+  type SwarmMessageKind,
   type SwarmNode,
   type SwarmNodeCounts,
   type SwarmNodeStage,
   type SwarmRecord,
   type SwarmSnapshot,
+  type SwarmWorkspaceMode,
+  type SwitchNodeModelInput,
 } from '../api/swarm';
 import type { LiveTurn } from './liveTurns';
 
@@ -66,6 +73,74 @@ interface SwarmState {
 }
 
 const compositeKey = (swarmId: string, nodeKey: string) => `${swarmId}::${nodeKey}`;
+
+const ACTIVE_STAGE_SET = new Set<SwarmNodeStage>(['coding', 'verifying', 'reviewing']);
+
+/**
+ * Derives the effective Swarm v2 member state for both v2 and legacy node rows.
+ */
+export function effectiveMemberState(node: SwarmNode): SwarmMemberState {
+  switch (node.member_state) {
+    case 'working':
+    case 'paused_quota':
+    case 'done':
+    case 'killed':
+      return node.member_state;
+    case 'waiting':
+      return ACTIVE_STAGE_SET.has(node.stage) ? 'working' : 'waiting';
+    default:
+      if (ACTIVE_STAGE_SET.has(node.stage)) return 'working';
+      if (node.stage === 'done') return 'done';
+      return 'waiting';
+  }
+}
+
+/**
+ * Derives the effective Swarm v2 workspace mode, defaulting legacy rows to `'worktree'`.
+ */
+export function effectiveWorkspaceMode(node: SwarmNode): SwarmWorkspaceMode {
+  return node.workspace_mode === 'inherit' ? 'inherit' : 'worktree';
+}
+
+/**
+ * Derives the effective Swarm v2 member kind, defaulting legacy rows to `'worker'`.
+ */
+export function effectiveMemberKind(node: SwarmNode): SwarmMemberKind {
+  switch (node.member_kind) {
+    case 'coordinator':
+    case 'worker':
+    case 'verifier':
+    case 'monitor':
+      return node.member_kind;
+    default:
+      return 'worker';
+  }
+}
+
+const MENTION_RE = /(?:^|[^a-zA-Z0-9_.-])@([a-zA-Z0-9_-]+)/g;
+
+function extractMentionsFromBody(body: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const match of body.matchAll(MENTION_RE)) {
+    const token = match[1]?.toLowerCase();
+    if (token && !seen.has(token)) {
+      seen.add(token);
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+function normalizeNodeSlug(raw: string): string {
+  return (
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'worker'
+  );
+}
 
 function nodesForSwarmList(
   swarmId: string,
@@ -135,12 +210,26 @@ function attentionForListItem(s: SwarmListItem, st: SwarmState): SwarmAttentionI
     );
   }
   for (const n of s.nodes) {
+    if (n.member_state === 'killed') continue;
     if (n.stage === 'awaiting_merge' || n.stage === 'blocked' || n.stage === 'failed') {
       const kind = n.stage === 'awaiting_merge' ? 'awaiting_merge' : n.stage;
       const cached = cachedByKey.get(`${kind}::${n.node_key}`);
       out.push(
         cached ?? {
           kind,
+          swarm_id: s.swarm_id,
+          node_key: n.node_key,
+          task_id: n.task_id,
+          approval_id: null,
+          title: n.title,
+          detail: s.title,
+        },
+      );
+    } else if (n.member_state === 'paused_quota') {
+      const cached = cachedByKey.get(`blocked::${n.node_key}`);
+      out.push(
+        cached ?? {
+          kind: 'blocked',
           swarm_id: s.swarm_id,
           node_key: n.node_key,
           task_id: n.task_id,
@@ -192,8 +281,19 @@ function deriveSwarmAttentionFromSlice(
     });
   }
   for (const n of nodes) {
-    if (n.stage === 'awaiting_merge' || n.stage === 'blocked' || n.stage === 'failed') {
-      const kind = n.stage === 'awaiting_merge' ? 'awaiting_merge' : n.stage;
+    if (n.member_state === 'killed') continue;
+    if (
+      n.stage === 'awaiting_merge' ||
+      n.stage === 'blocked' ||
+      n.stage === 'failed' ||
+      n.member_state === 'paused_quota'
+    ) {
+      const kind =
+        n.stage === 'awaiting_merge'
+          ? 'awaiting_merge'
+          : n.stage === 'failed'
+            ? 'failed'
+            : 'blocked';
       const blocker = [...messages]
         .reverse()
         .find((m) => (m.to_node === n.node_key || m.from_node === n.node_key) && m.kind === 'blocker');
@@ -236,6 +336,7 @@ const pendingStagePatches: {
   nodeKey?: string;
   taskId?: string;
   stage?: SwarmNodeStage;
+  memberState?: SwarmMemberState;
   status?: SwarmRecord['status'];
 }[] = [];
 let flushScheduled = false;
@@ -252,6 +353,9 @@ function toNodePreviews(nodes: readonly SwarmNode[]) {
     title: n.title,
     stage: n.stage,
     preferred_source: n.preferred_source,
+    workspace_mode: n.workspace_mode,
+    member_kind: n.member_kind,
+    member_state: n.member_state,
     updated_at: n.updated_at,
   }));
 }
@@ -382,13 +486,22 @@ function flushPending() {
       dirtySwarms.add(p.swarmId);
       dirtyProjects.add(existingSwarm.project_id);
     }
-    if (p.nodeKey && p.stage) {
+    if (p.nodeKey && (p.stage || p.memberState)) {
       const ck = compositeKey(p.swarmId, p.nodeKey);
       const prevNode = nodesByComposite[ck];
-      if (prevNode && prevNode.stage !== p.stage) {
+      if (
+        prevNode &&
+        ((p.stage && prevNode.stage !== p.stage) ||
+          (p.memberState && prevNode.member_state !== p.memberState))
+      ) {
         nodesByComposite = {
           ...nodesByComposite,
-          [ck]: { ...prevNode, stage: p.stage, updated_at: Math.floor(now / 1000) },
+          [ck]: {
+            ...prevNode,
+            stage: p.stage ?? prevNode.stage,
+            member_state: p.memberState ?? prevNode.member_state,
+            updated_at: Math.floor(now / 1000),
+          },
         };
         dirtySwarms.add(p.swarmId);
         if (existingSwarm) dirtyProjects.add(existingSwarm.project_id);
@@ -473,6 +586,14 @@ function applySnapshot(snap: SwarmSnapshot): SwarmSnapshot {
     prevKeys && prevKeys.length === keys.length && prevKeys.every((k, i) => k === keys[i]);
 
   const nextNodesByComposite = { ...state.nodesByComposite };
+  if (prevKeys) {
+    const nextKeySet = new Set(keys);
+    for (const oldKey of prevKeys) {
+      if (!nextKeySet.has(oldKey)) {
+        delete nextNodesByComposite[compositeKey(sid, oldKey)];
+      }
+    }
+  }
   for (const n of snap.nodes) {
     const ck = compositeKey(sid, n.node_key);
     const prev = nextNodesByComposite[ck];
@@ -483,7 +604,12 @@ function applySnapshot(snap: SwarmSnapshot): SwarmSnapshot {
       prev.summary_md === n.summary_md &&
       prev.objective === n.objective &&
       prev.preferred_source === n.preferred_source &&
-      prev.title === n.title;
+      prev.title === n.title &&
+      prev.workspace_mode === n.workspace_mode &&
+      prev.member_kind === n.member_kind &&
+      prev.member_state === n.member_state &&
+      prev.model_override === n.model_override &&
+      prev.last_read_seq === n.last_read_seq;
     if (!unchanged) {
       nextNodesByComposite[ck] = n;
     }
@@ -733,6 +859,281 @@ export const swarmStore = {
     }
   },
 
+  async postBoardMessage(
+    swarmId: string,
+    input: PostBoardMessageInput,
+  ): Promise<SwarmSnapshot> {
+    const prevMsgs = state.messagesBySwarm[swarmId] ?? EMPTY_MESSAGES;
+    const nextSeq = prevMsgs.reduce((max, m) => Math.max(max, m.seq ?? 0), 0) + 1;
+    const optimisticMsg: SwarmMessage = {
+      msg_id: `opt_board_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      swarm_id: swarmId,
+      from_node: input.from_node ?? 'user',
+      to_node: input.to_node ?? 'all',
+      kind: input.kind ?? 'steer',
+      body: input.body,
+      seq: nextSeq,
+      mentions: extractMentionsFromBody(input.body),
+      created_at: Math.floor(Date.now() / 1000),
+    };
+    state = {
+      ...state,
+      messagesBySwarm: { ...state.messagesBySwarm, [swarmId]: [...prevMsgs, optimisticMsg] },
+      errorsBySwarm: { ...state.errorsBySwarm, [swarmId]: null },
+    };
+    notify();
+
+    try {
+      const snap = await swarmApi.postBoardMessage(swarmId, input);
+      return applySnapshot(snap);
+    } catch (err) {
+      const curMsgs = state.messagesBySwarm[swarmId] ?? EMPTY_MESSAGES;
+      const rolledBack =
+        curMsgs.length === prevMsgs.length + 1 &&
+        curMsgs[curMsgs.length - 1]?.msg_id === optimisticMsg.msg_id
+          ? prevMsgs
+          : curMsgs.filter((m) => m.msg_id !== optimisticMsg.msg_id);
+      state = {
+        ...state,
+        messagesBySwarm: { ...state.messagesBySwarm, [swarmId]: rolledBack },
+        errorsBySwarm: {
+          ...state.errorsBySwarm,
+          [swarmId]: err instanceof Error ? err.message : String(err),
+        },
+      };
+      notify();
+      throw err;
+    }
+  },
+
+  async recruitWorkers(
+    swarmId: string,
+    input: RecruitWorkersInput,
+  ): Promise<SwarmSnapshot> {
+    const prevKeys = state.nodeKeysBySwarm[swarmId] ?? EMPTY_KEYS;
+    const existingSet = new Set(prevKeys);
+    const prevNodes = state.nodesBySwarm[swarmId] ?? EMPTY_NODES;
+    const baseSortOrder = prevNodes.reduce((max, n) => Math.max(max, n.sort_order + 1), 0);
+    const baseSlug = normalizeNodeSlug(input.name);
+    const nonEmptyTasks = (input.tasks ?? []).map((t) => t.trim()).filter(Boolean);
+    const targets =
+      nonEmptyTasks.length > 0
+        ? nonEmptyTasks.map((task, idx) => ({
+            key: `${baseSlug}-${idx + 1}`,
+            title: input.title?.trim() ? `${input.title.trim()} #${idx + 1}` : `${baseSlug}-${idx + 1}`,
+            objective: task,
+          }))
+        : [
+            {
+              key: baseSlug,
+              title: input.title?.trim() || input.name.trim() || baseSlug,
+              objective: input.brief,
+            },
+          ];
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const addedKeys: string[] = [];
+    const nextNodesByComposite = { ...state.nodesByComposite };
+    for (let idx = 0; idx < targets.length; idx += 1) {
+      const target = targets[idx];
+      if (existingSet.has(target.key)) continue;
+      addedKeys.push(target.key);
+      nextNodesByComposite[compositeKey(swarmId, target.key)] = {
+        swarm_id: swarmId,
+        task_id: `opt_tsk_${Date.now()}_${idx}`,
+        node_key: target.key,
+        role: input.role ?? (input.member_kind === 'verifier' ? 'reviewer' : 'coder'),
+        fellow: 'sage',
+        title: target.title,
+        objective: target.objective,
+        owned_paths: input.owned_paths ?? [],
+        depends_on: input.depends_on ?? [],
+        preferred_source: input.preferred_source ?? 'auto',
+        stage: 'queued',
+        workspace_mode: input.workspace_mode ?? 'inherit',
+        member_kind: input.member_kind ?? 'worker',
+        member_state: 'waiting',
+        model_override: null,
+        last_read_seq: 0,
+        summary_md: null,
+        sort_order: baseSortOrder + idx,
+        created_at: nowSec,
+        updated_at: nowSec,
+      };
+    }
+
+    if (addedKeys.length > 0) {
+      const nextKeys = [...prevKeys, ...addedKeys];
+      const nextNodeKeysBySwarm = { ...state.nodeKeysBySwarm, [swarmId]: nextKeys };
+      state = {
+        ...state,
+        nodeKeysBySwarm: nextNodeKeysBySwarm,
+        nodesByComposite: nextNodesByComposite,
+        nodesBySwarm: {
+          ...state.nodesBySwarm,
+          [swarmId]: nodesForSwarmList(swarmId, nextNodeKeysBySwarm, nextNodesByComposite),
+        },
+        errorsBySwarm: { ...state.errorsBySwarm, [swarmId]: null },
+      };
+      notify();
+    } else if (state.errorsBySwarm[swarmId]) {
+      state = { ...state, errorsBySwarm: { ...state.errorsBySwarm, [swarmId]: null } };
+      notify();
+    }
+
+    try {
+      const snap = await swarmApi.recruitWorkers(swarmId, input);
+      return applySnapshot(snap);
+    } catch (err) {
+      if (addedKeys.length > 0) {
+        const addedSet = new Set(addedKeys);
+        const curKeys = state.nodeKeysBySwarm[swarmId] ?? EMPTY_KEYS;
+        const rolledKeys = curKeys.filter((k) => !addedSet.has(k));
+        const rolledComposite = { ...state.nodesByComposite };
+        for (const k of addedKeys) {
+          delete rolledComposite[compositeKey(swarmId, k)];
+        }
+        const rolledNodeKeysBySwarm = { ...state.nodeKeysBySwarm, [swarmId]: rolledKeys };
+        state = {
+          ...state,
+          nodeKeysBySwarm: rolledNodeKeysBySwarm,
+          nodesByComposite: rolledComposite,
+          nodesBySwarm: {
+            ...state.nodesBySwarm,
+            [swarmId]: nodesForSwarmList(swarmId, rolledNodeKeysBySwarm, rolledComposite),
+          },
+          errorsBySwarm: {
+            ...state.errorsBySwarm,
+            [swarmId]: err instanceof Error ? err.message : String(err),
+          },
+        };
+        notify();
+      } else {
+        setSwarmError(swarmId, err);
+      }
+      throw err;
+    }
+  },
+
+  async switchNodeModel(
+    swarmId: string,
+    nodeKey: string,
+    input: SwitchNodeModelInput,
+  ): Promise<SwarmSnapshot> {
+    const ck = compositeKey(swarmId, nodeKey);
+    const prevNode = state.nodesByComposite[ck];
+    if (prevNode) {
+      const nextMemberState: SwarmMemberState | undefined = input.wake
+        ? 'working'
+        : prevNode.member_state === 'paused_quota'
+          ? 'waiting'
+          : prevNode.member_state;
+      const nextStage: SwarmNodeStage =
+        input.wake && prevNode.stage === 'blocked' ? 'queued' : prevNode.stage;
+      const nextNodesByComposite = {
+        ...state.nodesByComposite,
+        [ck]: {
+          ...prevNode,
+          preferred_source: input.preferred_source,
+          model_override:
+            input.model_override !== undefined ? input.model_override : prevNode.model_override,
+          member_state: nextMemberState,
+          stage: nextStage,
+        },
+      };
+      state = {
+        ...state,
+        nodesByComposite: nextNodesByComposite,
+        nodesBySwarm: {
+          ...state.nodesBySwarm,
+          [swarmId]: nodesForSwarmList(swarmId, state.nodeKeysBySwarm, nextNodesByComposite),
+        },
+        errorsBySwarm: { ...state.errorsBySwarm, [swarmId]: null },
+      };
+      notify();
+    } else if (state.errorsBySwarm[swarmId]) {
+      state = { ...state, errorsBySwarm: { ...state.errorsBySwarm, [swarmId]: null } };
+      notify();
+    }
+
+    try {
+      const snap = await swarmApi.switchNodeModel(swarmId, nodeKey, input);
+      return applySnapshot(snap);
+    } catch (err) {
+      if (prevNode) {
+        const nextNodesByComposite = { ...state.nodesByComposite, [ck]: prevNode };
+        state = {
+          ...state,
+          nodesByComposite: nextNodesByComposite,
+          nodesBySwarm: {
+            ...state.nodesBySwarm,
+            [swarmId]: nodesForSwarmList(swarmId, state.nodeKeysBySwarm, nextNodesByComposite),
+          },
+          errorsBySwarm: {
+            ...state.errorsBySwarm,
+            [swarmId]: err instanceof Error ? err.message : String(err),
+          },
+        };
+        notify();
+      } else {
+        setSwarmError(swarmId, err);
+      }
+      throw err;
+    }
+  },
+
+  async killNode(swarmId: string, nodeKey: string): Promise<SwarmSnapshot> {
+    const ck = compositeKey(swarmId, nodeKey);
+    const prevNode = state.nodesByComposite[ck];
+    if (prevNode) {
+      const nextNodesByComposite = {
+        ...state.nodesByComposite,
+        [ck]: {
+          ...prevNode,
+          member_state: 'killed' as const,
+        },
+      };
+      state = {
+        ...state,
+        nodesByComposite: nextNodesByComposite,
+        nodesBySwarm: {
+          ...state.nodesBySwarm,
+          [swarmId]: nodesForSwarmList(swarmId, state.nodeKeysBySwarm, nextNodesByComposite),
+        },
+        errorsBySwarm: { ...state.errorsBySwarm, [swarmId]: null },
+      };
+      notify();
+    } else if (state.errorsBySwarm[swarmId]) {
+      state = { ...state, errorsBySwarm: { ...state.errorsBySwarm, [swarmId]: null } };
+      notify();
+    }
+
+    try {
+      const snap = await swarmApi.killNode(swarmId, nodeKey);
+      return applySnapshot(snap);
+    } catch (err) {
+      if (prevNode) {
+        const nextNodesByComposite = { ...state.nodesByComposite, [ck]: prevNode };
+        state = {
+          ...state,
+          nodesByComposite: nextNodesByComposite,
+          nodesBySwarm: {
+            ...state.nodesBySwarm,
+            [swarmId]: nodesForSwarmList(swarmId, state.nodeKeysBySwarm, nextNodesByComposite),
+          },
+          errorsBySwarm: {
+            ...state.errorsBySwarm,
+            [swarmId]: err instanceof Error ? err.message : String(err),
+          },
+        };
+        notify();
+      } else {
+        setSwarmError(swarmId, err);
+      }
+      throw err;
+    }
+  },
+
   async mergeNode(swarmId: string, nodeKey: string): Promise<SwarmSnapshot> {
     const ck = compositeKey(swarmId, nodeKey);
     const prevNode = state.nodesByComposite[ck];
@@ -973,23 +1374,85 @@ export const swarmStore = {
     }
 
     if (t === 'SWARM_STAGE') {
+      const memberState =
+        typeof p.member_state === 'string' ? (p.member_state as SwarmMemberState) : undefined;
       pendingStagePatches.push({
         swarmId,
         nodeKey,
         taskId: typeof p.task_id === 'string' ? p.task_id : ev.task_id,
         stage: typeof p.stage === 'string' ? (p.stage as SwarmNodeStage) : undefined,
+        memberState,
         status: typeof p.status === 'string' ? (p.status as SwarmRecord['status']) : undefined,
       });
       scheduleFlush();
-      // When a node finishes coding or review, refresh full snapshot so summary & messages land.
+      // When a node finishes coding/review or hits quota/kill, refresh full snapshot so summary & messages land.
       if (
         !ev.replay &&
-        (p.stage === 'awaiting_merge' || p.stage === 'done' || p.stage === 'failed' || p.status)
+        (p.stage === 'awaiting_merge' ||
+          p.stage === 'done' ||
+          p.stage === 'failed' ||
+          memberState === 'paused_quota' ||
+          memberState === 'killed' ||
+          memberState === 'done' ||
+          p.status)
       ) {
         void this.loadSwarm(swarmId).catch(() => {});
         scheduleGlobalRefresh();
       }
-    } else if (!ev.replay && (t === 'SWARM_PLANNED' || t === 'SWARM_MESSAGE' || t === 'SWARM_STEER')) {
+    } else if (t === 'SWARM_MEMBER_ADDED') {
+      if (!ev.replay) {
+        void this.loadSwarm(swarmId).catch(() => {});
+        scheduleGlobalRefresh();
+      }
+    } else if (t === 'SWARM_MESSAGE') {
+      if (typeof p.body === 'string' && typeof p.from_node === 'string') {
+        const msgId =
+          typeof p.msg_id === 'string' ? p.msg_id : `sse_${ev.seq_id}_${swarmId}`;
+        const seq = typeof p.seq === 'number' ? p.seq : undefined;
+        const mentions = Array.isArray(p.mentions)
+          ? p.mentions.filter((x): x is string => typeof x === 'string')
+          : extractMentionsFromBody(p.body);
+        const incoming: SwarmMessage = {
+          msg_id: msgId,
+          swarm_id: swarmId,
+          from_node: p.from_node,
+          to_node: typeof p.to_node === 'string' ? p.to_node : 'all',
+          kind: (typeof p.kind === 'string' ? p.kind : 'handoff') as SwarmMessageKind,
+          body: p.body,
+          seq,
+          mentions,
+          created_at: typeof p.created_at === 'number' ? p.created_at : ev.created_at,
+        };
+        const prevMsgs = state.messagesBySwarm[swarmId] ?? EMPTY_MESSAGES;
+        const alreadyExists = prevMsgs.some(
+          (m) =>
+            m.msg_id === incoming.msg_id ||
+            (incoming.seq !== undefined && incoming.seq > 0 && m.seq === incoming.seq),
+        );
+        if (!alreadyExists) {
+          const withoutMatchingOpt = prevMsgs.filter(
+            (m) =>
+              !(
+                m.msg_id.startsWith('opt_') &&
+                m.from_node === incoming.from_node &&
+                m.body === incoming.body
+              ),
+          );
+          const nextMsgs = [...withoutMatchingOpt, incoming].sort((a, b) => {
+            const seqDiff = (a.seq ?? 0) - (b.seq ?? 0);
+            return seqDiff !== 0 ? seqDiff : a.created_at - b.created_at;
+          });
+          state = {
+            ...state,
+            messagesBySwarm: { ...state.messagesBySwarm, [swarmId]: nextMsgs },
+          };
+          notify();
+        }
+      }
+      if (!ev.replay) {
+        void this.loadSwarm(swarmId).catch(() => {});
+      }
+    } else if (!ev.replay && (t === 'SWARM_PLANNED' || t === 'SWARM_STEER')) {
       void this.loadSwarm(swarmId).catch(() => {});
       if (t === 'SWARM_PLANNED') scheduleGlobalRefresh();
     }
