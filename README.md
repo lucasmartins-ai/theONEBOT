@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.5.1)</b></a> ·
+  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.6.0)</b></a> ·
   <a href="#core-promises">Promises</a> ·
   <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -28,12 +28,13 @@
 
 theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. Everything stays on your computer. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
 
-> **Status:** early (v0.5.1). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
+> **Status:** early (v0.6.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
 
 ## Core promises
 
 - **Use the subscriptions you already pay for.** Runs directly on your logged-in `claude`, `codex`, `agy` and `grok` CLIs with `$0` default API spend. Optional HTTP API keys stay in the OS Keychain and local Ollama/LM Studio models stay off until you add them.
 - **Set up accounts and team seats with clicks.** Open **Get started -> Connected accounts** to add CLI subscriptions, isolated work or QA seats (`.claude-*`), browser OAuth logins, workspace/memory sync, Keychain API keys, or local models without opening a terminal ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)).
+- **Calm Studio UI on desktop and phone.** Neutral matte dark and light palettes, disciplined sans-serif typography (monospace reserved strictly for code, paths, diffs and handles), generous reading margins, a single slim top bar, collapsible right Operations drawer, an original geometric SVG icon family, and a first-class 390px mobile layout.
 - **Orchestrate Swarm v2 & folderless workspaces.** Coordinate up to 24 workers per Swarm across a shared `@mention` message board (bounded active concurrency, lightweight `inherit` mode for read-only audits/research vs isolated `git worktree` mode for parallel edits, dynamic recruitment, in-flight provider/model switching, and Graph + Replay UI), start new projects without picking a folder (`~/.theonebot/workspaces`), optionally enable the suggested **Regent -> Domain Leads -> 1 Agent per task** preset (for Swarm Hub or WhatsApp `/swarm`), merge safely even when unrelated local WIP exists in the repo, and recover cleanly from conflicts or failed nodes with 1 click.
 - **Run 10+ parallel sessions with deterministic organization.** Admits up to 12 external sessions concurrently (10 per account/engine bucket) with a 24-slot FIFO queue, 6 warm Claude Code processes, active-first project/session/swarm sorting, reversible project archiving, and a 0-token bilingual Follow-Up Radar anchored in git/session evidence.
 - **Keep one responsive workspace across all four CLIs.** Lists terminal and dashboard sessions side by side, streams replies over throttled `60ms` SSE frames, and lets WhatsApp users trigger intent-matched roles without bypassing `/pin` locks.
@@ -260,7 +261,8 @@ O theONEBOT roda Claude Code, Codex, Antigravity e Grok Build em um painel local
 
 - **Use as assinaturas que você já tem.** Roda direto nas suas CLIs logadas (`claude`, `codex`, `agy` e `grok`) com custo padrão de `$0` em APIs pagas. Chaves HTTP ficam no Cofre do sistema operacional e modelos locais Ollama/LM Studio só entram se você cadastrar.
 - **Cadastre contas e perfis de equipe sem terminal.** Abra **Começar -> Contas conectadas** para adicionar novas assinaturas, perfis isolados de trabalho ou QA (`.claude-*`), fazer login OAuth pelo navegador, sincronizar projetos confiados e memórias, salvar chaves no Cofre ou detectar servidores locais ([docs/ACCOUNTS.md](docs/ACCOUNTS.md#portugu%C3%AAs)).
-- **Orquestre Swarms no Mission Control e na barra de Operações.** Divida tarefas maiores em agentes paralelos (até 5 por Swarm, coordenados por um pool FIFO global de 6 workers) em `git worktree` isolados (`.worktreeinclude`), acompanhe andamento e filas na barra lateral **Operações ao vivo**, revise diffs por worker e aprove o merge em um só painel.
+- **Interface Studio limpa no computador e no celular.** Paleta neutra fosca nos modos escuro e claro, tipografia sans-serif legível (monoespaçada reservada a código, caminhos, diffs e `@handles`), margens amplas, barra superior enxuta, painel **Operações ao vivo** recolhido por padrão, família própria de ícones SVG geométricos e navegação mobile repensada do zero.
+- **Orquestre o Swarm v2 e workspaces sem pasta.** Coordene até 24 workers por Swarm em um mural compartilhado com `@menções` (concorrência ativa limitada, modo leve `inherit` para auditorias/pesquisa vs `git worktree` isolado para edições paralelas, recrutamento dinâmico, troca de provedor/modelo ao vivo em pausa por cota e visualização em Grafo + Replay), crie projetos sem escolher pasta (`~/.theonebot/workspaces`), ative opcionalmente o modo **Regente -> Líderes -> 1 Agente por tarefa**, faça merge com segurança mesmo com WIP local não relacionado e recupere nós falhos com 1 clique.
 - **Rode mais de 10 sessões em paralelo com organização determinística.** Suporta até 12 sessões externas simultâneas (10 por bucket de perfil/motor) com fila FIFO de 24 posições, 6 processos aquecidos do Claude Code, ordenação ativos-primeiro, arquivamento reversível de projetos e Radar de Follow-up de 0 tokens com busca fuzzy bilíngue ancorada em evidências reais.
 - **Painel ágil em 4 CLIs.** Lista conversas criadas no painel e no terminal, mantém o processo do Claude Code aquecido por conversa para pular espera de boot, entrega streaming ao vivo em quadros de `60ms` e classifica mensagens ou áudios do WhatsApp sem ignorar travas de `/pin`.
 - **Trava humana antes de ações arriscadas.** Separa ações em três camadas de política, executa tarefas de código em `git worktree` isolado com revisão por outra família de modelo, mascara segredos (DLP) e segura `git push`, merge na `main`, comandos externos e envios na bandeja **Aprovações** até você liberar.
@@ -344,7 +346,7 @@ Guia completo, variáveis de ambiente e solução de problemas em [docs/WHATSAPP
 ### O que faz
 
 - **Uma lista de sessões para 4 CLIs e múltiplos perfis**, incluindo filtro por perfil Claude quando há mais de uma conta ativa e retomada direta no painel.
-- **Swarms Mission Control e Operações ao vivo**, com divisão paralela de tarefas em `git worktree` isolados (`.worktreeinclude`), grafo ao vivo, barra lateral de status em tempo real e aprovação explícita de merge.
+- **Swarm v2 (mural compartilhado, Grafo + Replay e Operações ao vivo)**, com até 24 workers por Swarm (modo leitura `inherit` ou `git worktree` isolado com `.worktreeinclude`), recrutamento dinâmico, troca de modelo em pausa por cota e aprovação explícita de merge.
 - **Cadastro de contas sem terminal:** adicione assinaturas, perfis `.claude-*` com sincronização de projetos/memórias, chaves de API no Cofre do SO e servidores locais Ollama/LM Studio em **Começar -> Contas conectadas** com hot-reload instantâneo ([docs/ACCOUNTS.md](docs/ACCOUNTS.md#portugu%C3%AAs)).
 - **Processo aquecido do Claude Code e streaming rápido** em quadros de `60ms` sobre eventos reativos SSE, reduzindo latência entre turnos.
 - **Roteamento com failover, retomada de cotas e intenção no WhatsApp (`wa_router`),** classificando mensagens de texto e voz para o papel adequado enquanto preserva `/pin` e trava de revisão entre famílias de modelo.
