@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-daemon"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-harness"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "nexus-ledger",
  "nexus-protocol",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-ledger"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "nexus-protocol",
  "serde",
@@ -1722,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-memory"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "nexus-harness",
  "nexus-ledger",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-orchestrator"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "nexus-harness",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-pc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "nexus-protocol",
  "nexus-security",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-protocol"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libc",
  "serde",
@@ -1790,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-router"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "axum",
  "nexus-ledger",
@@ -1809,7 +1809,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-security"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "keyring",
  "nexus-protocol",

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.4.0)</b></a> ·
+  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.5.0)</b></a> ·
   <a href="#core-promises">Promises</a> ·
   <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -28,13 +28,13 @@
 
 theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. Everything stays on your computer. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
 
-> **Status:** early (v0.4.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
+> **Status:** early (v0.5.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
 
 ## Core promises
 
 - **Use the subscriptions you already pay for.** Runs directly on your logged-in `claude`, `codex`, `agy` and `grok` CLIs with `$0` default API spend. Optional HTTP API keys stay in the OS Keychain and local Ollama/LM Studio models stay off until you add them.
 - **Set up accounts and team seats with clicks.** Open **Get started -> Connected accounts** to add CLI subscriptions, isolated work or QA seats (`.claude-*`), browser OAuth logins, workspace/memory sync, Keychain API keys, or local models without opening a terminal ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)).
-- **Orchestrate Swarms with Mission Control & Live Operations.** Split larger features across parallel worker nodes (up to 5 per Swarm, coordinated by a shared 6-worker FIFO pool) in isolated `git worktree` checkouts (`.worktreeinclude`), follow live progress and queues in the **Live operations** sidebar, inspect per-worker diffs, and approve merges from one view.
+- **Orchestrate Swarms & folderless workspaces.** Split larger features across parallel worker nodes (up to 5 per Swarm, coordinated by a shared 6-worker FIFO pool) in isolated `git worktree` checkouts (`.worktreeinclude`), start new projects without picking a folder (`~/.theonebot/workspaces`), optionally enable the suggested **Regent -> Domain Leads -> 1 Agent per task** preset (for Swarm Hub or WhatsApp `/swarm`), inspect per-worker diffs, and recover cleanly from merge conflicts even on mobile.
 - **Run 10+ parallel sessions with deterministic organization.** Admits up to 12 external sessions concurrently (10 per account/engine bucket) with a 24-slot FIFO queue, 6 warm Claude Code processes, active-first project/session/swarm sorting, reversible project archiving, and a 0-token bilingual Follow-Up Radar anchored in git/session evidence.
 - **Keep one responsive workspace across all four CLIs.** Lists terminal and dashboard sessions side by side, streams replies over throttled `60ms` SSE frames, and lets WhatsApp users trigger intent-matched roles without bypassing `/pin` locks.
 - **Pause before risky moves.** Separates tool calls into three policy tiers, executes code tasks inside isolated git worktrees reviewed by a second model family, redacts common secret formats (DLP), and holds pushes, main merges, external commands and sends in the Approvals tray until you approve.
