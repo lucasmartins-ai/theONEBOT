@@ -716,7 +716,7 @@ impl DagOrchestrator {
 
                 match self.router.call(task_id, &query, &req, &mut |_| {}).await {
                     Ok(routed) => {
-                        let review_text = routed.response.text();
+                        let review_text = review_verdict_text(&routed.response);
                         let approved = is_review_approved(&review_text);
                         let reviewer_family = self
                             .router
@@ -1549,6 +1549,20 @@ fn is_non_code_report_path(path: &str) -> bool {
     false
 }
 
+fn review_verdict_text(response: &nexus_router::ChatResponse) -> String {
+    use nexus_router::Part;
+    let all = response.text();
+    // Only the final complete message can approve. Preserve any explicit veto,
+    // including one in a previous message. Never search prose for an approval.
+    if let [.., Part::Reasoning(boundary), Part::Text(last)] = response.parts.as_slice()
+        && boundary.text == "[codex:message_boundary]"
+        && !all.to_ascii_uppercase().contains("CHANGES_REQUESTED")
+    {
+        return last.clone();
+    }
+    all
+}
+
 fn is_review_approved(text: &str) -> bool {
     let first = text
         .lines()
@@ -1688,6 +1702,16 @@ mod tests {
         assert!(!is_review_approved(""));
         assert!(!is_review_approved("Looks mostly fine but fix null check."));
         assert!(!is_review_approved("APPROVED\nActually CHANGES_REQUESTED"));
+        assert!(!is_review_approved("Checking files.APPROVED"));
+        let mut response = nexus_router::ChatResponse::default();
+        response.push(&StreamEvent::TextDelta("CHANGES_REQUESTED".into()));
+        response.push(&StreamEvent::Reasoning(nexus_router::Reasoning {
+            text: "[codex:message_boundary]".into(),
+            signature: None,
+            redacted: false,
+        }));
+        response.push(&StreamEvent::TextDelta("APPROVED".into()));
+        assert!(!is_review_approved(&review_verdict_text(&response)));
     }
 
     #[tokio::test]
@@ -1709,6 +1733,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_to
             tmp.path(),
             "fake-codex",
             r#"cat >/dev/null
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"Checking files."}}\n'
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"APPROVED\\nClean change."}}\n'
 printf '{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":4}}\n'"#,
         );

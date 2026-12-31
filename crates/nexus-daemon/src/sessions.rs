@@ -1115,9 +1115,25 @@ pub fn is_valid_session_id(id: &str) -> bool {
 
 /// Validates and canonicalizes a local project directory strictly inside `$HOME`,
 /// rejecting symlinks or aliases pointing to excluded/system directories.
+///
+/// Agent worktree paths fold back to their parent repository, but callers may
+/// still operate on `raw`, so an existing worktree entry must be confined too.
 pub fn validate_project_dir(raw: &str) -> Option<PathBuf> {
     let home = home_dir()?;
-    normalize_project_path(raw, &home).map(PathBuf::from)
+    let folded = normalize_project_path(raw, &home)?;
+    let actual = decode_project_path(raw)?;
+    if std::fs::symlink_metadata(&actual).is_ok() {
+        validate_exact_project_dir(raw)?;
+    }
+    Some(PathBuf::from(folded))
+}
+
+/// Like [`validate_project_dir`], but never folds worktrees: returns the canonical
+/// form of the directory `raw` really resolves to, which must exist inside `$HOME`.
+pub fn validate_exact_project_dir(raw: &str) -> Option<PathBuf> {
+    let home = home_dir()?;
+    let canon_home = os::canonicalize(&home).unwrap_or(home);
+    confine_project_path(&decode_project_path(raw)?, &canon_home).map(PathBuf::from)
 }
 
 fn percent_decode_path(raw: &str) -> String {
@@ -1287,11 +1303,8 @@ pub fn discover_claude_profiles_default() -> Vec<ClaudeProfileInfo> {
     discover_claude_profiles(&home)
 }
 
-fn normalize_project_path_with(
-    raw: &str,
-    canon_home: &Path,
-    extra_worktree_markers: &[String],
-) -> Option<String> {
+/// Trims `raw`, unifies separators and decodes `file://` URIs.
+fn decode_project_path(raw: &str) -> Option<String> {
     let mut s = os::slashed(raw.trim()).into_owned();
     if s.is_empty() {
         return None;
@@ -1304,6 +1317,15 @@ fn normalize_project_path_with(
             s.remove(0);
         }
     }
+    Some(s)
+}
+
+fn normalize_project_path_with(
+    raw: &str,
+    canon_home: &Path,
+    extra_worktree_markers: &[String],
+) -> Option<String> {
+    let mut s = decode_project_path(raw)?;
     // Fold ephemeral agent worktrees back to their parent repository.
     for marker in [
         "/.claude/worktrees/",
@@ -1320,6 +1342,12 @@ fn normalize_project_path_with(
             s = parent.to_owned();
         }
     }
+    confine_project_path(&s, canon_home)
+}
+
+/// Canonicalizes an existing directory, requiring it to be strictly inside
+/// `canon_home` and outside excluded/system locations.
+fn confine_project_path(s: &str, canon_home: &Path) -> Option<String> {
     if s.contains("/Library/Application Support/")
         || s.contains("/.Trash/")
         || s.starts_with("/tmp")
@@ -1328,7 +1356,7 @@ fn normalize_project_path_with(
     {
         return None;
     }
-    let path = Path::new(&s);
+    let path = Path::new(s);
     if !path.is_dir() {
         return None;
     }

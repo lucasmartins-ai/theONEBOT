@@ -434,18 +434,20 @@ async fn resolve_confined_project(
     st: &DaemonState,
     project_id: &str,
 ) -> Result<nexus_protocol::ProjectSpec, (StatusCode, String)> {
-    let Some(project) = st.resolve_project_spec(project_id).await else {
+    let Some(mut project) = st.resolve_project_spec(project_id).await else {
         return Err((
             StatusCode::NOT_FOUND,
             format!("project `{project_id}` not found"),
         ));
     };
-    if crate::sessions::validate_project_dir(&project.repo_path).is_none() {
+    // Swarms run git inside `repo_path`, so hand back the directory that was checked.
+    let Some(canon) = crate::sessions::validate_exact_project_dir(&project.repo_path) else {
         return Err((
             StatusCode::FORBIDDEN,
             format!("project directory for `{project_id}` is invalid or outside HOME"),
         ));
-    }
+    };
+    project.repo_path = canon.to_string_lossy().into_owned();
     Ok(project)
 }
 
@@ -1207,9 +1209,23 @@ mod tests {
             .parent()
             .unwrap()
             .join("target");
+        // The project must sit inside the user's home; a CI checkout may not.
+        let home_base = nexus_protocol::os::home_var()
+            .ok()
+            .map(std::path::PathBuf::from)
+            .and_then(|p| nexus_protocol::os::canonicalize(&p).ok().or(Some(p)));
+        let temp_parent = match home_base.as_deref() {
+            Some(h)
+                if !nexus_protocol::os::canonicalize(&target_parent)
+                    .is_ok_and(|tp| tp.starts_with(h)) =>
+            {
+                h.to_path_buf()
+            }
+            _ => target_parent,
+        };
         let confined = tempfile::Builder::new()
-            .prefix("nexus_swarm_v2_")
-            .tempdir_in(&target_parent)
+            .prefix(".theonebot_swarm_v2_")
+            .tempdir_in(&temp_parent)
             .unwrap();
         let proj_dir = confined.path().join("demo_proj");
         std::fs::create_dir_all(&proj_dir).unwrap();
@@ -2180,5 +2196,68 @@ mod tests {
 
         let _ = env.tx_shut.send(true);
         let _ = srv.await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolve_confined_project_rejects_worktree_symlink_outside_home() {
+        let mut env = build_test_env(false).await;
+        let repo = std::path::PathBuf::from(&env.state.projects.projects["demo-proj"].repo_path);
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        let worktrees = repo.join(".worktrees");
+        std::fs::create_dir_all(worktrees.join("inside")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), worktrees.join("outside")).unwrap();
+        // Outside HOME without matching any excluded temp prefix.
+        std::os::unix::fs::symlink("/usr", worktrees.join("system")).unwrap();
+        std::os::unix::fs::symlink(repo.join("gone"), worktrees.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(worktrees.join("inside"), worktrees.join("alias")).unwrap();
+
+        for name in ["outside", "system", "dangling", "inside", "alias"] {
+            env.state.projects.projects.insert(
+                name.to_owned(),
+                ProjectSpec {
+                    repo_path: worktrees.join(name).to_string_lossy().into_owned(),
+                    test_cmd: None,
+                    lint_cmd: None,
+                    role_overrides: BTreeMap::new(),
+                },
+            );
+        }
+
+        for name in ["outside", "system", "dangling"] {
+            let raw = &env.state.projects.projects[name].repo_path;
+            assert!(
+                crate::sessions::validate_project_dir(raw).is_none(),
+                "{name}"
+            );
+            let err = resolve_confined_project(&env.state, name)
+                .await
+                .expect_err(name);
+            assert_eq!(err.0, StatusCode::FORBIDDEN, "{name}");
+        }
+
+        let canon = |p: &std::path::Path| {
+            nexus_protocol::os::canonicalize(p)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let inside = canon(&worktrees.join("inside"));
+        for (id, expected) in [
+            ("demo-proj", canon(&repo)),
+            ("inside", inside.clone()),
+            ("alias", inside),
+        ] {
+            let spec = resolve_confined_project(&env.state, id).await.unwrap();
+            assert_eq!(spec.repo_path, expected, "{id}");
+        }
+        // Worktree paths still fold back to the parent repository, even once removed.
+        for name in ["inside", "removed"] {
+            let raw = worktrees.join(name);
+            assert_eq!(
+                crate::sessions::validate_project_dir(&raw.to_string_lossy()),
+                Some(std::path::PathBuf::from(canon(&repo)))
+            );
+        }
     }
 }
