@@ -7080,8 +7080,13 @@ chain = ["codex-rev", "arch-slot"]
             .and_then(|p| nexus_protocol::os::canonicalize(&p).ok().or(Some(p)));
         let temp_parent = match home_base.as_deref() {
             Some(h)
-                if !nexus_protocol::os::canonicalize(&target_parent)
-                    .is_ok_and(|tp| tp.starts_with(h)) =>
+                if !nexus_protocol::os::canonicalize(&target_parent).is_ok_and(|tp| {
+                    tp.starts_with(h)
+                        && !tp
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .contains("/runtime/worktrees/")
+                }) =>
             {
                 h.to_path_buf()
             }

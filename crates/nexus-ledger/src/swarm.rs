@@ -498,7 +498,7 @@ impl Ledger {
         let res = sqlx::query(
             "UPDATE swarm_nodes
              SET member_state = ?, updated_at = ?
-             WHERE swarm_id = ? AND node_key = ?",
+             WHERE swarm_id = ? AND node_key = ? AND member_state <> 'killed'",
         )
         .bind(state.as_str())
         .bind(ts)
@@ -877,6 +877,31 @@ mod tests {
             Some("claude-sonnet-4-6")
         );
         assert_eq!(refreshed.last_read_seq, 2);
+
+        // A delayed worker startup must not overwrite a terminal kill.
+        assert!(
+            ledger
+                .update_swarm_node_state("swm_1", "verifier", SwarmMemberState::Killed)
+                .await
+                .unwrap()
+        );
+        for stale in [SwarmMemberState::Working, SwarmMemberState::Waiting] {
+            assert!(
+                !ledger
+                    .update_swarm_node_state("swm_1", "verifier", stale)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            ledger
+                .get_swarm_node("swm_1", "verifier")
+                .await
+                .unwrap()
+                .unwrap()
+                .member_state,
+            SwarmMemberState::Killed
+        );
 
         ledger
             .update_swarm_node_stage("swm_1", "api", SwarmNodeStage::Done)

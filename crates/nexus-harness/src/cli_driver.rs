@@ -1292,6 +1292,14 @@ impl CliEventStream {
                     && let Some(t) = item.and_then(|i| i.get("text")).and_then(Value::as_str)
                     && !t.trim().is_empty()
                 {
+                    // Keep complete CLI messages distinct when ChatResponse folds text deltas.
+                    if self.saw_text {
+                        self.pending.push_back(StreamEvent::Reasoning(nexus_router::Reasoning {
+                            text: "[codex:message_boundary]".into(),
+                            signature: None,
+                            redacted: false,
+                        }));
+                    }
                     self.leading_ws.clear();
                     self.saw_text = true;
                     self.pending.push_back(StreamEvent::TextDelta(t.to_owned()));

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/lucasmartins-ai/theONEBOT/security/advisories/new
+    about: Please report security problems privately, not in a public issue.
+  - name: Install guide
+    url: https://github.com/lucasmartins-ai/theONEBOT/blob/main/docs/INSTALL.md
+    about: First-launch warnings, data folders and uninstall steps.
+  - name: Troubleshooting
+    url: https://github.com/lucasmartins-ai/theONEBOT/blob/main/docs/MANUAL.md#if-something-does-not-work
+    about: Common messages and what to do about them.

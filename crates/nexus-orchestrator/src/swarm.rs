@@ -3540,6 +3540,8 @@ impl SwarmRunner {
         node: &SwarmNodeRecord,
         project: &ProjectSpec,
     ) -> InheritOutcome {
+        // Serialize startup with kill_node until the working state is published.
+        let start_guard = self.acquire_swarm_lock(swarm_id).await;
         let Ok(Some(fresh_node)) = self
             .orch
             .ledger()
@@ -3596,6 +3598,7 @@ impl SwarmRunner {
         )
         .await;
 
+        drop(start_guard);
         let all_nodes = self
             .orch
             .ledger()

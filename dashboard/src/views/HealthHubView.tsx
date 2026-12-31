@@ -30,6 +30,7 @@ import {
 } from '../utils/humanize';
 import type { UiMode } from '../utils/uiMode';
 import { getLocale, useLang, useT } from '../i18n';
+import { diagnostics } from '../utils/diagnostics';
 import { healthMsg } from '../i18n/messages/health';
 
 interface HealthHubViewProps {
@@ -298,6 +299,16 @@ export function HealthHubView({
               )}
             </div>
           </div>
+
+          {health && (
+            <a
+              className="lb-quiet-btn mt-3"
+              download="theonebot-health.json"
+              href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(diagnostics(health), null, 2))}`}
+            >
+              {t('downloadHealth')}
+            </a>
+          )}
 
           {healFeedback && (
             <div

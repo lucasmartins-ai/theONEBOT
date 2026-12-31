@@ -1540,18 +1540,19 @@ pub async fn execute_tool(
                     };
                 }
             };
-            let Some(project) = state.resolve_project_spec(&swarm.project_id).await else {
+            let Some(mut project) = state.resolve_project_spec(&swarm.project_id).await else {
                 return ToolExecOutcome::Completed {
                     output: format!("error: project `{}` not found", swarm.project_id),
                     artifacts: Vec::new(),
                 };
             };
-            if crate::sessions::validate_project_dir(&project.repo_path).is_none() {
+            let Some(canon) = crate::sessions::validate_exact_project_dir(&project.repo_path) else {
                 return ToolExecOutcome::Denied(format!(
                     "project directory for `{}` is invalid or outside HOME",
                     swarm.project_id
                 ));
-            }
+            };
+            project.repo_path = canon.to_string_lossy().into_owned();
             let nodes = match state.ledger.list_swarm_nodes(swarm_id).await {
                 Ok(nodes) => nodes,
                 Err(e) => {
@@ -1750,18 +1751,19 @@ pub async fn execute_tool(
                     };
                 }
             };
-            let Some(project) = state.resolve_project_spec(&swarm.project_id).await else {
+            let Some(mut project) = state.resolve_project_spec(&swarm.project_id).await else {
                 return ToolExecOutcome::Completed {
                     output: format!("error: project `{}` not found", swarm.project_id),
                     artifacts: Vec::new(),
                 };
             };
-            if crate::sessions::validate_project_dir(&project.repo_path).is_none() {
+            let Some(canon) = crate::sessions::validate_exact_project_dir(&project.repo_path) else {
                 return ToolExecOutcome::Denied(format!(
                     "project directory for `{}` is invalid or outside HOME",
                     swarm.project_id
                 ));
-            }
+            };
+            project.repo_path = canon.to_string_lossy().into_owned();
             match state
                 .swarm_runner
                 .recruit_workers_with_keys(
@@ -1859,18 +1861,19 @@ pub async fn execute_tool(
                     };
                 }
             };
-            let Some(project) = state.resolve_project_spec(&swarm.project_id).await else {
+            let Some(mut project) = state.resolve_project_spec(&swarm.project_id).await else {
                 return ToolExecOutcome::Completed {
                     output: format!("error: project `{}` not found", swarm.project_id),
                     artifacts: Vec::new(),
                 };
             };
-            if crate::sessions::validate_project_dir(&project.repo_path).is_none() {
+            let Some(canon) = crate::sessions::validate_exact_project_dir(&project.repo_path) else {
                 return ToolExecOutcome::Denied(format!(
                     "project directory for `{}` is invalid or outside HOME",
                     swarm.project_id
                 ));
-            }
+            };
+            project.repo_path = canon.to_string_lossy().into_owned();
             match state
                 .swarm_runner
                 .switch_node_model(

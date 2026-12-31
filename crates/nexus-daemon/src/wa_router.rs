@@ -20,6 +20,7 @@ const DEFAULT_TYPESAFE_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 const TYPESAFE_FEATURE: &str = "theonebot_wa_router";
 const TYPESAFE_TIMEOUT: Duration = Duration::from_millis(2_500);
 const TYPESAFE_CONNECT_TIMEOUT: Duration = Duration::from_millis(1_200);
+#[cfg(target_os = "macos")]
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_millis(1_500);
 const KEYCHAIN_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 const MAX_CLASSIFY_CHARS: usize = 1_500;
