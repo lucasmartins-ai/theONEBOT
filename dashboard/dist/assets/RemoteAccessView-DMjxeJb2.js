@@ -1,4 +1,4 @@
-import{k as q,u as T,r,m as o,w as $,bS as P,j as e,R as E,aa as C,W as A,bT as H,a1 as z,T as V,bU as G,h as Y}from"./index-gNzjO7lM.js";import{CopyButton as R}from"./OnboardingView-CvK_jqzF.js";import{c as k}from"./createLucideIcon-DIdBYADZ.js";/**
+import{k as q,u as T,r,m as o,w as $,bS as P,j as e,R as E,aa as C,W as A,bT as H,a1 as z,T as V,bU as G,h as Y}from"./index-DvO2whvu.js";import{CopyButton as R}from"./OnboardingView-D0o8c4q8.js";import{c as k}from"./createLucideIcon-lXzagkut.js";/**
  * @license lucide-react v0.475.0 - ISC
  *
  * This source code is licensed under the ISC license.
