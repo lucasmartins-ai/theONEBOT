@@ -679,23 +679,28 @@ impl Ledger {
     /// `PLANNING` swarms `FAILED` so unapproved nodes never execute on resume.
     pub async fn pause_active_swarms_at_boot(&self, now_ts: i64) -> Result<Vec<String>> {
         let mut tx = self.pool.begin().await?;
-        let rows = sqlx::query("SELECT swarm_id FROM swarms WHERE status = 'RUNNING'")
-            .fetch_all(&mut *tx)
-            .await?;
-        let ids: Vec<String> = rows
-            .iter()
-            .filter_map(|r| r.try_get::<String, _>("swarm_id").ok())
-            .collect();
-        if !ids.is_empty() {
-            sqlx::query(
-                "UPDATE swarms SET status = 'PAUSED', updated_at = ? WHERE status = 'RUNNING'",
-            )
-            .bind(now_ts)
-            .execute(&mut *tx)
-            .await?;
-        }
+        // Take the write lock first. Upgrading a stale WAL snapshot can fail
+        // immediately with SQLITE_BUSY even with a configured busy timeout.
+        let ids = sqlx::query_scalar::<_, String>(
+            "UPDATE swarms SET status = 'PAUSED', updated_at = ? WHERE status = 'RUNNING' RETURNING swarm_id",
+        )
+        .bind(now_ts)
+        .fetch_all(&mut *tx)
+        .await?;
         sqlx::query(
             "UPDATE swarms SET status = 'FAILED', updated_at = ? WHERE status = 'PLANNING'",
+        )
+        .bind(now_ts)
+        .execute(&mut *tx)
+        .await?;
+        // Restore the presentation of durable gates, never the decision itself.
+        sqlx::query(
+            "UPDATE swarm_nodes SET stage='awaiting_merge', member_state='waiting', updated_at=?
+             WHERE stage IN ('coding','verifying','reviewing','queued')
+               AND member_state!='killed' AND workspace_mode='worktree'
+               AND swarm_id IN (SELECT swarm_id FROM swarms WHERE status='PAUSED')
+               AND task_id IN (SELECT task_id FROM tasks WHERE status='WAITING_APPROVAL'
+                   AND json_extract(CASE WHEN json_valid(checkpoint_json) THEN checkpoint_json END, '$.stage')='awaiting_merge_approval')",
         )
         .bind(now_ts)
         .execute(&mut *tx)
@@ -735,6 +740,61 @@ mod tests {
                 .unwrap();
         }
         (dir, ledger)
+    }
+
+    #[tokio::test]
+    async fn quota_paused_swarm_worker_is_not_swept_as_recoverable() {
+        let (_dir, ledger) = setup_ledger().await;
+        ledger
+            .create_swarm(&NewSwarm {
+                swarm_id: "swm_q",
+                project_id: "proj_a",
+                root_task_id: "tsk_root",
+                title: "Quota",
+                goal: "Quota pause",
+                autonomy_mode: SwarmAutonomyMode::Assisted,
+                status: SwarmStatus::Running,
+                max_concurrency: 2,
+                plan_json: None,
+            })
+            .await
+            .unwrap();
+        ledger
+            .insert_swarm_node(&NewSwarmNode {
+                swarm_id: "swm_q",
+                task_id: "tsk_w1",
+                node_key: "audit",
+                role: "auditor",
+                fellow: "sage",
+                title: "Audit",
+                objective: "Read-only audit",
+                owned_paths: &[],
+                depends_on: &[],
+                preferred_source: "auto",
+                stage: SwarmNodeStage::Blocked,
+                workspace_mode: SwarmWorkspaceMode::Inherit,
+                member_kind: SwarmMemberKind::Worker,
+                member_state: SwarmMemberState::PausedQuota,
+                model_override: None,
+                sort_order: 0,
+            })
+            .await
+            .unwrap();
+        for tid in ["tsk_w1", "tsk_w3"] {
+            ledger
+                .update_task_status_unless_cancelled(tid, TaskStatus::SuspendedQuota)
+                .await
+                .unwrap();
+        }
+        let ids: Vec<String> = ledger
+            .list_recoverable_tasks(i64::MAX)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.task_id)
+            .collect();
+        assert!(!ids.contains(&"tsk_w1".to_owned()), "{ids:?}");
+        assert!(ids.contains(&"tsk_w3".to_owned()), "{ids:?}");
     }
 
     #[tokio::test]
@@ -1017,7 +1077,22 @@ mod tests {
             })
             .await
             .unwrap();
+        sqlx::query(r#"UPDATE tasks SET status='WAITING_APPROVAL',checkpoint_json='{"stage":"awaiting_merge_approval"}' WHERE task_id='tsk_w2'"#).execute(ledger.pool()).await.unwrap();
+        ledger
+            .update_swarm_node_stage("swm_1", "ui", SwarmNodeStage::Coding)
+            .await
+            .unwrap();
         let paused = ledger.pause_active_swarms_at_boot(2_000_000).await.unwrap();
+        let restored = ledger.get_swarm_node("swm_1", "ui").await.unwrap().unwrap();
+        assert_eq!(restored.stage, SwarmNodeStage::AwaitingMerge);
+        assert_eq!(restored.member_state, SwarmMemberState::Waiting);
+        assert!(
+            ledger
+                .pause_active_swarms_at_boot(2_000_001)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(paused, vec!["swm_1"]);
         assert_eq!(
             ledger.get_swarm("swm_1").await.unwrap().unwrap().status,

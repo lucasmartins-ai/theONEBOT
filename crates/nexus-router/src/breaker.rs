@@ -1,6 +1,7 @@
 //! Circuit-breaker decisions over `slot_health` (the single source of truth).
 //! The atomic SQL lives in `nexus-ledger`; time is injected as epoch seconds.
 
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone};
 use nexus_ledger::{CooldownPolicy, Ledger};
 use nexus_protocol::{CircuitState, SlotSpec};
 
@@ -123,9 +124,15 @@ pub async fn reset(ledger: &Ledger, slot_id: &str, now: i64) -> nexus_ledger::Re
 }
 
 /// Parses provider quota reset hints from rate-limit error text so multi-hour
-/// or multi-day limits (e.g. `"Resets in 116h52m46s"`, `"try again at Dec 26th, 2026 10:00 PM"`)
-/// park the slot until the real reset window instead of retrying every 15 minutes.
+/// or multi-day limits (e.g. `"Resets in 116h52m46s"`, `"try again at Dec 26th, 2026 10:00 PM"`,
+/// `"try again at 11:31 PM"`) park the slot until the real reset window instead
+/// of retrying every 15 minutes. The CLIs print clock times in the computer's
+/// own time zone, so they are read as local time.
 pub fn parse_reset_delay_secs(detail: &str, now: i64) -> Option<u64> {
+    parse_reset_delay_secs_in(detail, now, &chrono::Local)
+}
+
+fn parse_reset_delay_secs_in<Tz: TimeZone>(detail: &str, now: i64, tz: &Tz) -> Option<u64> {
     let lower = detail.to_ascii_lowercase();
 
     for marker in ["resets in ", "retry in ", "try again in "] {
@@ -139,12 +146,14 @@ pub fn parse_reset_delay_secs(detail: &str, now: i64) -> Option<u64> {
         }
     }
 
-    if let Some(idx) = lower.find("try again at ") {
-        let rest = &lower[idx + "try again at ".len()..];
-        if let Some(target_epoch) = parse_month_day_year_time(rest)
-            && target_epoch > now
+    for marker in ["try again at ", "resets at ", "resets "] {
+        if let Some(idx) = lower.find(marker)
+            && let Some(target) = parse_reset_moment(&lower[idx + marker.len()..], now, tz)
         {
-            return Some(((target_epoch - now) as u64).min(RETRY_AFTER_CAP_SECS));
+            let delay = target - now;
+            if delay > 0 {
+                return Some((delay as u64).min(RETRY_AFTER_CAP_SECS));
+            }
         }
     }
 
@@ -189,16 +198,97 @@ fn parse_compact_duration(s: &str) -> Option<u64> {
     matched.then_some(total)
 }
 
-fn parse_month_day_year_time(s: &str) -> Option<i64> {
-    let tokens: Vec<&str> = s
-        .split(|c: char| c.is_ascii_whitespace() || c == ',' || c == '.')
+/// Reads `[month day[, year][ at]] h[:mm][am|pm]` as a moment in `tz`.
+fn parse_reset_moment<Tz: TimeZone>(s: &str, now: i64, tz: &Tz) -> Option<i64> {
+    let mut tokens = s
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | '.' | '('))
         .filter(|t| !t.is_empty())
-        .take(6)
-        .collect();
-    if tokens.len() < 4 {
-        return None;
+        .peekable();
+    let today = DateTime::from_timestamp(now, 0)?
+        .with_timezone(tz)
+        .date_naive();
+    let epoch = |date: NaiveDate, time: NaiveTime| {
+        tz.from_local_datetime(&date.and_time(time))
+            .earliest()
+            .map(|t| t.timestamp())
+    };
+
+    let Some(month) = tokens.peek().and_then(|t| month_number(t)) else {
+        let time = parse_clock(&mut tokens)?;
+        let at = epoch(today, time)?;
+        // The message can arrive just after the minute it names: the window
+        // is opening now, not in 24 hours.
+        let yesterday = today.pred_opt().and_then(|d| epoch(d, time));
+        let just_passed = |t: i64| (0..JUST_PASSED_SECS).contains(&(now - t));
+        return if just_passed(at) || yesterday.is_some_and(just_passed) {
+            Some(now + JUST_PASSED_RETRY_SECS)
+        } else if at > now {
+            Some(at)
+        } else {
+            epoch(today.succ_opt()?, time)
+        };
+    };
+    tokens.next();
+    let day_token = tokens.next()?;
+    let digits = day_token.bytes().take_while(u8::is_ascii_digit).count();
+    let day: u32 = day_token[..digits].parse().ok()?;
+    let year = tokens
+        .peek()
+        .and_then(|t| t.parse::<i32>().ok())
+        .filter(|y| (2024..=2100).contains(y));
+    if year.is_some() {
+        tokens.next();
     }
-    let month: u32 = match tokens[0] {
+    if tokens.peek() == Some(&"at") {
+        tokens.next();
+    }
+    let time = parse_clock(&mut tokens)?;
+    if let Some(year) = year {
+        return epoch(NaiveDate::from_ymd_opt(year, month, day)?, time);
+    }
+    // No year: this one, or the next when the date is long gone (December to January).
+    let this_year = epoch(NaiveDate::from_ymd_opt(today.year(), month, day)?, time)?;
+    if now - this_year > 180 * 86_400 {
+        epoch(NaiveDate::from_ymd_opt(today.year() + 1, month, day)?, time)
+    } else {
+        Some(this_year)
+    }
+}
+
+/// A clock time this recent has just arrived, not one of tomorrow.
+const JUST_PASSED_SECS: i64 = 600;
+const JUST_PASSED_RETRY_SECS: i64 = 60;
+
+/// `11:31 pm`, `2:20am`, `8pm` or `23:31`. A bare number is not a time.
+fn parse_clock<'a>(tokens: &mut impl Iterator<Item = &'a str>) -> Option<NaiveTime> {
+    let first = tokens.next()?;
+    let split = first
+        .find(|c: char| !c.is_ascii_digit() && c != ':')
+        .unwrap_or(first.len());
+    let (clock, glued) = first.split_at(split);
+    let suffix = if glued.is_empty() {
+        tokens.next().unwrap_or("")
+    } else {
+        glued
+    };
+    let (hour, minute) = match clock.split_once(':') {
+        Some((h, m)) => (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?),
+        None => (clock.parse::<u32>().ok()?, 0),
+    };
+    let hour = if suffix.starts_with("pm") && (1..=12).contains(&hour) {
+        hour % 12 + 12
+    } else if suffix.starts_with("am") && (1..=12).contains(&hour) {
+        hour % 12
+    } else if clock.contains(':') {
+        hour
+    } else {
+        return None;
+    };
+    NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
+fn month_number(token: &str) -> Option<u32> {
+    Some(match token {
         "jan" | "january" => 1,
         "feb" | "february" => 2,
         "mar" | "march" => 3,
@@ -212,41 +302,7 @@ fn parse_month_day_year_time(s: &str) -> Option<i64> {
         "nov" | "november" => 11,
         "dec" | "december" => 12,
         _ => return None,
-    };
-    let day_digits: String = tokens[1]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    let day: u32 = day_digits.parse().ok()?;
-    let year: i64 = tokens[2].parse().ok()?;
-    if !(1..=31).contains(&day) || !(2024..=2100).contains(&year) {
-        return None;
-    }
-    let (h_str, m_str) = tokens[3].split_once(':')?;
-    let mut hour: u32 = h_str.parse().ok()?;
-    let minute: u32 = m_str
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .parse()
-        .ok()?;
-    if hour > 23 || minute > 59 {
-        return None;
-    }
-    let ampm = tokens.get(4).copied().unwrap_or("");
-    if ampm.starts_with("pm") && hour < 12 {
-        hour += 12;
-    } else if ampm.starts_with("am") && hour == 12 {
-        hour = 0;
-    }
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400) as u64;
-    let m = u64::from(month);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe as i64 - 719_468;
-    Some(days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60)
+    })
 }
 
 /// Persists a failed call. Returns the new `cooldown_until` when the slot
@@ -723,7 +779,10 @@ mod tests {
             parse_reset_delay_secs(agy, T0),
             Some(116 * 3600 + 52 * 60 + 46)
         );
-        let dec24_noon = parse_month_day_year_time("dec 24th, 2026 12:00 pm").unwrap();
+        let dec24_noon = chrono::Local
+            .with_ymd_and_hms(2026, 12, 24, 12, 0, 0)
+            .unwrap()
+            .timestamp();
         let codex = "You've hit your usage limit. try again at Dec 26th, 2026 10:00 PM.";
         assert_eq!(parse_reset_delay_secs(codex, dec24_noon), Some(58 * 3600));
         assert_eq!(
@@ -743,5 +802,76 @@ mod tests {
             ),
             Some(58 * 3600)
         );
+    }
+
+    /// Codex and Claude print the reset in the computer's own time zone.
+    #[test]
+    fn parses_clock_time_resets_in_local_time() {
+        use chrono::Local;
+        let at = |d, h, m| {
+            Local
+                .with_ymd_and_hms(2026, 12, d, h, m, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let now = at(31, 19, 39);
+        let codex = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:31 PM. | th_header_attached=true";
+        assert_eq!(
+            parse_reset_delay_secs(codex, now),
+            Some((at(31, 23, 31) - now) as u64)
+        );
+        // Already past today: tomorrow.
+        assert_eq!(
+            parse_reset_delay_secs("try again at 2:05 AM.", at(30, 19, 0)),
+            Some((at(31, 2, 5) - at(30, 19, 0)) as u64)
+        );
+        let claude =
+            "You've hit your 5-hour limit · resets 2:20am (Europe/London) · out of usage credits";
+        assert_eq!(
+            parse_reset_delay_secs(claude, at(30, 23, 0)),
+            Some((at(31, 2, 20) - at(30, 23, 0)) as u64)
+        );
+    }
+
+    #[test]
+    fn clock_time_resets_follow_the_given_zone_and_reject_non_times() {
+        let zone = |h: i32| chrono::FixedOffset::east_opt(h * 3600).unwrap();
+        // 2026-12-31 19:39:41 UTC, the moment of the real Codex message.
+        let now = 1_798_745_981;
+        let msg = "try again at 11:31 PM.";
+        let utc = 3 * 3600 + 51 * 60 + 19;
+        assert_eq!(parse_reset_delay_secs_in(msg, now, &zone(0)), Some(utc));
+        // 16:39 three hours west: 11:31 PM there is three hours later.
+        assert_eq!(
+            parse_reset_delay_secs_in(msg, now, &zone(-3)),
+            Some(utc + 3 * 3600)
+        );
+        // The named minute has just passed: try soon, not tomorrow.
+        assert_eq!(
+            parse_reset_delay_secs_in("try again at 7:39 PM", now, &zone(0)),
+            Some(60)
+        );
+        // The same just after midnight (00:05 UTC on 2027-01-01).
+        assert_eq!(
+            parse_reset_delay_secs_in("try again at 11:58 PM", 1_798_761_900, &zone(0)),
+            Some(60)
+        );
+        // Date without a year, across the new year.
+        assert_eq!(
+            parse_reset_delay_secs_in("resets Jan 1, 7:39pm (Europe/London)", now, &zone(0)),
+            Some(86_400 - 41)
+        );
+        for junk in [
+            "resets 5 attempts",
+            "try again at 25:00",
+            "resets soon",
+            "try again at 13 pm",
+        ] {
+            assert_eq!(
+                parse_reset_delay_secs_in(junk, now, &zone(0)),
+                None,
+                "{junk}"
+            );
+        }
     }
 }

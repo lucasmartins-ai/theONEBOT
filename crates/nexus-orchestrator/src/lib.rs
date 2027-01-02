@@ -17,10 +17,10 @@ pub use hermes_import::{HermesImportReport, import_hermes_crons};
 pub use schedule::{Schedule, ScheduleError, utc_minute_key};
 pub use swarm::{
     CreateSwarmRequest, MAX_SWARM_CONCURRENCY, MAX_SWARM_NODES, PathOverlapWarning,
-    PlanValidationError, PlannedNode, PostBoardRequest, RecruitWorkersRequest, SwarmLiveSink,
-    SwarmPlan, SwarmRunner, SwarmSnapshot, SwitchModelRequest, ValidatedPlan, extract_mentions,
-    fellow_for_source, infer_member_kind, infer_workspace_mode, overlaps_from_records,
-    validate_plan,
+    PlanValidationError, PlannedNode, PostBoardRequest, RecruitWorkersRequest, SwarmHealAction,
+    SwarmLiveSink, SwarmPlan, SwarmRunner, SwarmSnapshot, SwitchModelRequest, ValidatedPlan,
+    extract_mentions, fellow_for_source, infer_member_kind, infer_workspace_mode,
+    overlaps_from_records, validate_plan,
 };
 
 pub type Result<T> = std::result::Result<T, OrchestratorError>;

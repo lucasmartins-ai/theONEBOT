@@ -207,6 +207,14 @@ pub async fn dispatch_swarm_internal(
     st: &DaemonState,
     req: DispatchSwarmReq,
 ) -> Result<DispatchedSwarm, (StatusCode, String)> {
+    dispatch_mode(st, req, false).await
+}
+
+async fn dispatch_mode(
+    st: &DaemonState,
+    req: DispatchSwarmReq,
+    background: bool,
+) -> Result<DispatchedSwarm, (StatusCode, String)> {
     let goal = req.goal.trim();
     if goal.is_empty() || goal.chars().count() > 8_000 {
         return Err((
@@ -300,7 +308,7 @@ pub async fn dispatch_swarm_internal(
 
     let snapshot = st
         .swarm_runner
-        .create_and_plan(
+        .create_with_mode(
             &project_info.project_id,
             &spec,
             CreateSwarmRequest {
@@ -312,6 +320,7 @@ pub async fn dispatch_swarm_internal(
                 hierarchy_prompt,
                 regent_role,
             },
+            background,
         )
         .await
         .map_err(map_orch_err)?;
@@ -326,9 +335,15 @@ pub async fn dispatch_swarm_internal(
 
 pub async fn dispatch_swarm(
     State(st): State<DaemonState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<DispatchSwarmReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let dispatched = dispatch_swarm_internal(&st, body).await?;
+    let dispatched = dispatch_mode(
+        &st,
+        body,
+        headers.get("prefer").is_some_and(|h| h == "respond-async"),
+    )
+    .await?;
     let attention = derive_attention(&st, &dispatched.snapshot).await;
     Ok(Json(json!({
         "matched_project": dispatched.project,
@@ -440,8 +455,11 @@ async fn resolve_confined_project(
             format!("project `{project_id}` not found"),
         ));
     };
-    // Swarms run git inside `repo_path`, so hand back the directory that was checked.
-    let Some(canon) = crate::sessions::validate_exact_project_dir(&project.repo_path) else {
+    // The parent repository of a worktree path must be allowed too. Swarms run git
+    // inside `repo_path`, so hand back the exact directory that was checked.
+    let Some(canon) = crate::sessions::validate_project_dir(&project.repo_path)
+        .and_then(|_| crate::sessions::validate_exact_project_dir(&project.repo_path))
+    else {
         return Err((
             StatusCode::FORBIDDEN,
             format!("project directory for `{project_id}` is invalid or outside HOME"),
@@ -709,6 +727,7 @@ pub async fn list_project_swarms(
 pub async fn create_project_swarm(
     State(st): State<DaemonState>,
     AxumPath(project_id): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     Json(mut body): Json<CreateSwarmRequest>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let project = resolve_confined_project(&st, &project_id).await?;
@@ -723,7 +742,12 @@ pub async fn create_project_swarm(
     }
     let snap = st
         .swarm_runner
-        .create_and_plan(&project_id, &project, body)
+        .create_with_mode(
+            &project_id,
+            &project,
+            body,
+            headers.get("prefer").is_some_and(|h| h == "respond-async"),
+        )
         .await
         .map_err(map_orch_err)?;
     Ok(snapshot_response(&st, snap).await)
@@ -1203,29 +1227,10 @@ mod tests {
 
     async fn build_test_env(init_git: bool) -> TestEnv {
         let tmp = tempfile::tempdir().unwrap();
-        let target_parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("target");
-        // The project must sit inside the user's home; a CI checkout may not.
-        let home_base = nexus_protocol::os::home_var()
-            .ok()
-            .map(std::path::PathBuf::from)
-            .and_then(|p| nexus_protocol::os::canonicalize(&p).ok().or(Some(p)));
-        let temp_parent = match home_base.as_deref() {
-            Some(h)
-                if !nexus_protocol::os::canonicalize(&target_parent)
-                    .is_ok_and(|tp| tp.starts_with(h)) =>
-            {
-                h.to_path_buf()
-            }
-            _ => target_parent,
-        };
+        let target_parent = crate::home_fixture_parent();
         let confined = tempfile::Builder::new()
             .prefix(".theonebot_swarm_v2_")
-            .tempdir_in(&temp_parent)
+            .tempdir_in(&target_parent)
             .unwrap();
         let proj_dir = confined.path().join("demo_proj");
         std::fs::create_dir_all(&proj_dir).unwrap();
@@ -2212,11 +2217,35 @@ mod tests {
         std::os::unix::fs::symlink(repo.join("gone"), worktrees.join("dangling")).unwrap();
         std::os::unix::fs::symlink(worktrees.join("inside"), worktrees.join("alias")).unwrap();
 
-        for name in ["outside", "system", "dangling", "inside", "alias"] {
+        // Parent repository outside HOME whose worktree entry points back inside.
+        std::fs::create_dir(outside.path().join(".worktrees")).unwrap();
+        std::os::unix::fs::symlink(
+            worktrees.join("inside"),
+            outside.path().join(".worktrees/back"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.path(), repo.join("foreign")).unwrap();
+        let mut rejected = vec!["outside", "system", "dangling", "foreign"];
+
+        // A non-UTF-8 target must not be swapped for its lossy look-alike.
+        // Some filesystems (APFS) refuse such names, so there is nothing to test there.
+        let raw_name = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"bad\xff");
+        if std::fs::create_dir(worktrees.join(raw_name)).is_ok() {
+            std::fs::create_dir(worktrees.join("bad\u{fffd}")).unwrap();
+            std::os::unix::fs::symlink(worktrees.join(raw_name), worktrees.join("non-utf8"))
+                .unwrap();
+            rejected.push("non-utf8");
+        }
+
+        for name in rejected.iter().copied().chain(["inside", "alias"]) {
+            let path = match name {
+                "foreign" => repo.join("foreign/.worktrees/back"),
+                _ => worktrees.join(name),
+            };
             env.state.projects.projects.insert(
                 name.to_owned(),
                 ProjectSpec {
-                    repo_path: worktrees.join(name).to_string_lossy().into_owned(),
+                    repo_path: path.to_string_lossy().into_owned(),
                     test_cmd: None,
                     lint_cmd: None,
                     role_overrides: BTreeMap::new(),
@@ -2224,7 +2253,7 @@ mod tests {
             );
         }
 
-        for name in ["outside", "system", "dangling"] {
+        for name in rejected {
             let raw = &env.state.projects.projects[name].repo_path;
             assert!(
                 crate::sessions::validate_project_dir(raw).is_none(),

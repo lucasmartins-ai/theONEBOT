@@ -366,6 +366,8 @@ mod tests {
             max_tokens: Some(64),
             temperature: None,
             cli_session: None,
+            audit_root: None,
+            review_copy: false,
         };
         let b = request_body("m", &req);
         let roles: Vec<&str> = b["messages"]

@@ -32,8 +32,73 @@ use tokio::task::{AbortHandle, JoinSet};
 
 use crate::{
     CodeTaskOptions, CodeTaskOutcome, DagOrchestrator, OrchestratorError, PipelineStage, Result,
-    TaskCheckpoint, detect_verify_command,
+    TaskCheckpoint, dag::MAX_AUTO_RESUMES, detect_verify_command,
 };
+
+/// [`SwarmHealAction::kind`] of a dependent released by [`SwarmRunner::reconcile_swarm_states`].
+const DEPENDENT_REQUEUED: &str = "swarm_dependent_requeued";
+/// The same for a worker that a daemon restart left without a process.
+const WORKER_REQUEUED: &str = "swarm_worker_requeued";
+
+/// A daemon that died while planning leaves workers nobody agreed to start.
+fn require_plan(swarm: &SwarmRecord) -> Result<()> {
+    if swarm
+        .plan_json
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty())
+    {
+        return Ok(());
+    }
+    Err(OrchestratorError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        tr!(
+            "the plan of swarm `{}` was never finished, so there is nothing to start. Create the swarm again.",
+            "o plano do swarm `{}` não chegou a ficar pronto, então não há o que iniciar. Crie o swarm de novo.",
+            swarm.swarm_id
+        ),
+    )))
+}
+
+fn worker_blocked(reply: &str) -> bool {
+    let text = reply
+        .trim()
+        .trim_start_matches("@coordinator")
+        .trim_start_matches([' ', ':', '*', '#', '\n']);
+    let first = text
+        .split(|c: char| !c.is_alphabetic())
+        .next()
+        .unwrap_or("");
+    let lead = text.lines().next().unwrap_or_default().to_lowercase();
+    if text.is_empty()
+        || [
+            "continua bloqueado",
+            "continua bloqueada",
+            "sigo bloqueado",
+            "sigo bloqueada",
+            "still blocked",
+            "remains blocked",
+        ]
+        .iter()
+        .any(|s| lead.contains(s))
+        || matches!(
+            first.to_ascii_lowercase().as_str(),
+            "blocked" | "bloqueado" | "bloqueada"
+        )
+    {
+        return true;
+    }
+    // Catch uppercase `BLOCKED:` emitted after a short status line, indentation, or a period.
+    ["BLOCKED:", "BLOQUEADO:", "BLOQUEADA:"].iter().any(|tag| {
+        text.match_indices(tag).any(|(idx, _)| {
+            idx == 0
+                || text[..idx]
+                    .trim_end_matches([' ', '\t', '*', '#', '>'])
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|b| matches!(b, b'\n' | b'.' | b'!'))
+        })
+    })
+}
 
 pub const MAX_SWARM_NODES: usize = 24;
 pub const DEFAULT_SWARM_CONCURRENCY: i64 = 3;
@@ -241,6 +306,21 @@ pub struct SwitchModelRequest {
     pub model_override: Option<String>,
     #[serde(default)]
     pub wake: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SwarmHealAction {
+    pub kind: &'static str,
+    pub swarm_id: String,
+    pub node_key: String,
+    pub message: String,
+}
+
+impl SwarmHealAction {
+    /// Whether the node is back in the queue and its swarm must be woken.
+    pub fn needs_wake(&self) -> bool {
+        matches!(self.kind, DEPENDENT_REQUEUED | WORKER_REQUEUED)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -652,6 +732,8 @@ struct SwarmRuntimeState {
     active_tasks: HashMap<(String, String), String>,
     steer_inboxes: HashMap<(String, String), Vec<String>>,
     worker_wake_counts: HashMap<(String, String), u32>,
+    /// Requeues of lost workers that have no checkpoint to count them in.
+    lost_counts: HashMap<(String, String), u32>,
     swarm_locks: HashMap<String, Arc<AsyncMutex<()>>>,
 }
 
@@ -743,6 +825,16 @@ impl SwarmRunner {
         project: &ProjectSpec,
         req: CreateSwarmRequest,
     ) -> Result<SwarmSnapshot> {
+        self.create_with_mode(project_id, project, req, false).await
+    }
+
+    pub async fn create_with_mode(
+        &self,
+        project_id: &str,
+        project: &ProjectSpec,
+        req: CreateSwarmRequest,
+        background: bool,
+    ) -> Result<SwarmSnapshot> {
         let goal = req.goal.trim();
         if goal.is_empty() || goal.chars().count() > 8_000 {
             return Err(OrchestratorError::Io(std::io::Error::new(
@@ -757,7 +849,6 @@ impl SwarmRunner {
                 format!("project `{project_id}` path does not exist or is not a directory"),
             )));
         }
-        let is_git_repo = repo_path.join(".git").exists();
         let redacted_goal = self.orch.dlp().redact(goal)?;
         let safe_goal = redacted_goal.text.trim().to_owned();
 
@@ -797,6 +888,52 @@ impl SwarmRunner {
             })
             .await?;
 
+        let snap = self
+            .get_snapshot(&swarm_id)
+            .await?
+            .ok_or_else(|| OrchestratorError::TaskNotFound(swarm_id.clone()))?;
+        if !background {
+            return self.finish_plan(snap.swarm, project, req).await;
+        }
+        let runner = self.clone();
+        let project = project.clone();
+        let record = snap.swarm.clone();
+        tokio::spawn(async move {
+            if let Err(err) = runner.finish_plan(record, &project, req).await {
+                tracing::warn!(%swarm_id, %err, "background planning failed");
+                let _guard = runner.acquire_swarm_lock(&swarm_id).await;
+                let ledger = runner.orch.ledger();
+                if ledger
+                    .get_swarm(&swarm_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| s.status == SwarmStatus::Planning)
+                {
+                    let _ = ledger
+                        .update_swarm_status(&swarm_id, SwarmStatus::Failed)
+                        .await;
+                    let _ = ledger
+                        .update_task_status(&root_task_id, TaskStatus::Failed)
+                        .await;
+                }
+            }
+        });
+        Ok(snap)
+    }
+
+    async fn finish_plan(
+        &self,
+        record: SwarmRecord,
+        project: &ProjectSpec,
+        req: CreateSwarmRequest,
+    ) -> Result<SwarmSnapshot> {
+        let swarm_id = record.swarm_id;
+        let root_task_id = record.root_task_id;
+        let safe_goal = record.goal;
+        let initial_title = record.title;
+        let project_id = record.project_id.as_str();
+        let is_git_repo = Path::new(&project.repo_path).join(".git").exists();
         let raw_plan = self
             .generate_plan(
                 &root_task_id,
@@ -809,6 +946,20 @@ impl SwarmRunner {
             )
             .await;
 
+        // Cancellation while the planner is running must never launch workers.
+        let _guard = self.acquire_swarm_lock(&swarm_id).await;
+        if !self
+            .orch
+            .ledger()
+            .get_swarm(&swarm_id)
+            .await?
+            .is_some_and(|s| s.status == SwarmStatus::Planning)
+        {
+            return self
+                .get_snapshot(&swarm_id)
+                .await?
+                .ok_or(OrchestratorError::TaskNotFound(swarm_id));
+        }
         let source_hint = req
             .source_hint
             .as_deref()
@@ -1426,10 +1577,15 @@ impl SwarmRunner {
             self.emit_swarm_message_event(&swarm.root_task_id, &swarm.project_id, &msg)
                 .await;
 
-            // Wake-on-Mention for any mentioned non-killed worker currently waiting/idle/blocked/failed.
+            // Wake-on-Mention for privileged senders (`user`/`coordinator`) or verifiers.
+            // Regular workers citing `@node_key` peers in board reports must not re-wake
+            // finished siblings or inject noise into active workers' steer inboxes.
             let is_privileged_sender = from_node == "user" || from_node == "coordinator";
-            let woke_any = self
-                .wake_mentioned_nodes_locked(
+            let sender_is_verifier = nodes
+                .iter()
+                .any(|n| n.node_key == from_node && n.member_kind == SwarmMemberKind::Verifier);
+            let woke_any = if is_privileged_sender || sender_is_verifier {
+                self.wake_mentioned_nodes_locked(
                     &swarm,
                     &nodes,
                     &from_node,
@@ -1438,7 +1594,10 @@ impl SwarmRunner {
                     &safe_body,
                     is_privileged_sender,
                 )
-                .await?;
+                .await?
+            } else {
+                false
+            };
 
             if woke_any {
                 if matches!(
@@ -1621,6 +1780,9 @@ impl SwarmRunner {
                     std::io::ErrorKind::InvalidInput,
                     format!("swarm `{swarm_id}` is cancelled"),
                 )));
+            }
+            if matches!(swarm.status, SwarmStatus::Failed | SwarmStatus::Paused) {
+                require_plan(&swarm)?;
             }
 
             let existing = self.orch.ledger().list_swarm_nodes(swarm_id).await?;
@@ -1884,6 +2046,24 @@ impl SwarmRunner {
                     model_override.as_deref(),
                 )
                 .await?;
+
+            // The half-done conversation belongs to the account the user is leaving.
+            if let Some(task) = self.orch.ledger().get_task(&node.task_id).await?
+                && let Some(raw) = task.checkpoint_json.as_deref()
+                && let Ok(mut cp) = serde_json::from_str::<TaskCheckpoint>(raw)
+                && cp.leave_worker().await
+            {
+                self.orch
+                    .ledger()
+                    .save_task_checkpoint(
+                        &node.task_id,
+                        task.status,
+                        i64::from(cp.round),
+                        &serde_json::to_string(&cp)?,
+                        task.resume_at,
+                    )
+                    .await?;
+            }
 
             let model_label = match &model_override {
                 Some(ov) => format!("{preferred_source} ({ov})"),
@@ -2317,6 +2497,47 @@ impl SwarmRunner {
         Ok(true)
     }
 
+    // Re-enter the wave scheduler so quota retries use the same workspace,
+    // concurrency gates, progress callbacks and completion path as the first run.
+    pub async fn wake_due_node(&self, node: &SwarmNodeRecord, project: &ProjectSpec) -> Result<()> {
+        if self.queue_due_node(node, epoch_secs()).await? {
+            self.spawn_wave_loop(node.swarm_id.clone(), project.clone());
+        }
+        Ok(())
+    }
+
+    async fn queue_due_node(&self, node: &SwarmNodeRecord, now: i64) -> Result<bool> {
+        let id = &node.swarm_id;
+        let _lock = self.acquire_swarm_lock(id).await;
+        let ledger = self.orch.ledger();
+        let Some(sw) = ledger.get_swarm(id).await? else {
+            return Ok(false);
+        };
+        let Some(current) = ledger.get_swarm_node(id, &node.node_key).await? else {
+            return Ok(false);
+        };
+        if sw.status != SwarmStatus::Running
+            || current.task_id != node.task_id
+            || current.stage != SwarmNodeStage::Blocked
+            || current.member_state == SwarmMemberState::Killed
+            || current.workspace_mode != SwarmWorkspaceMode::Worktree
+        {
+            return Ok(false);
+        }
+        let Some(task) = ledger.get_task(&node.task_id).await? else {
+            return Ok(false);
+        };
+        if task.status != TaskStatus::SuspendedQuota || task.resume_at.is_some_and(|at| at > now) {
+            return Ok(false);
+        }
+        // The pipeline sets RUNNING on dispatch. Do not reset the checkpoint or
+        // review budget, or claim a running worker while waiting for a slot.
+        ledger
+            .update_swarm_node_stage(id, &node.node_key, SwarmNodeStage::Queued)
+            .await?;
+        Ok(true)
+    }
+
     pub async fn resume_swarm(&self, swarm_id: &str, project: &ProjectSpec) -> Result<bool> {
         let _swarm_lock = self.acquire_swarm_lock(swarm_id).await;
         let Some(swarm) = self.orch.ledger().get_swarm(swarm_id).await? else {
@@ -2331,16 +2552,7 @@ impl SwarmRunner {
                 ),
             )));
         }
-        if swarm
-            .plan_json
-            .as_deref()
-            .is_none_or(|p| p.trim().is_empty())
-        {
-            return Err(OrchestratorError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("swarm `{swarm_id}` has no approved plan to resume"),
-            )));
-        }
+        require_plan(&swarm)?;
         let nodes = self.orch.ledger().list_swarm_nodes(swarm_id).await?;
         for n in &nodes {
             if n.member_state == SwarmMemberState::Killed {
@@ -2504,12 +2716,86 @@ impl SwarmRunner {
         Ok(cleaned)
     }
 
+    /// Puts dependents blocked by a failed dependency back in the queue once none
+    /// of their dependencies is failed, killed or blocked, along whole
+    /// A -> B -> C chains. Returns the keys it released.
+    async fn requeue_recovered_dependents(&self, swarm_id: &str) -> Result<Vec<String>> {
+        let ledger = self.orch.ledger();
+        let nodes = ledger.list_swarm_nodes(swarm_id).await?;
+        let mut states: HashMap<&str, (SwarmNodeStage, SwarmMemberState)> = nodes
+            .iter()
+            .map(|n| (n.node_key.as_str(), (n.stage, n.member_state)))
+            .collect();
+        let mut released = Vec::new();
+        loop {
+            let before = released.len();
+            for node in &nodes {
+                let (stage, state) = states[node.node_key.as_str()];
+                if stage != SwarmNodeStage::Blocked
+                    || matches!(
+                        state,
+                        SwarmMemberState::Killed | SwarmMemberState::PausedQuota
+                    )
+                    || node.depends_on.is_empty()
+                    || node
+                        .depends_on
+                        .iter()
+                        .any(|d| dependency_blocks(states.get(d.as_str())))
+                {
+                    continue;
+                }
+                states.insert(
+                    &node.node_key,
+                    (SwarmNodeStage::Queued, SwarmMemberState::Waiting),
+                );
+                released.push(node.node_key.clone());
+            }
+            if released.len() == before {
+                break;
+            }
+        }
+        for key in &released {
+            ledger
+                .update_swarm_node_stage(swarm_id, key, SwarmNodeStage::Queued)
+                .await?;
+            ledger
+                .update_swarm_node_state(swarm_id, key, SwarmMemberState::Waiting)
+                .await?;
+        }
+        Ok(released)
+    }
+
+    /// `codex-sub-main (sem cota até 31/12 23:31), …` for a board message.
+    async fn describe_unavailable_slots(&self, attempts: &[nexus_router::Attempt]) -> String {
+        let mut parts = Vec::with_capacity(attempts.len());
+        for a in attempts {
+            // A cooldown can also follow a crash; only the stored error tells.
+            let out_of_quota = a.reason == "rate_limited"
+                || a.reason == "cooldown"
+                    && matches!(
+                        self.orch.ledger().slot_health(&a.slot_id).await,
+                        Ok(Some(h)) if h.last_error.as_deref().is_some_and(|e| e.starts_with("rate limited"))
+                    );
+            let why = slot_wait_reason(&a.reason, out_of_quota);
+            let slot = &a.slot_id;
+            parts.push(match a.retry_at.map(local_time) {
+                Some(at) => tr!("{slot} ({why} until {at})", "{slot} ({why} até {at})"),
+                None => format!("{slot} ({why})"),
+            });
+        }
+        if parts.is_empty() {
+            return tr!("none configured", "nenhuma configurada");
+        }
+        parts.join(", ")
+    }
+
     async fn requeue_node_with_feedback(
         &self,
         swarm: &SwarmRecord,
         node: &SwarmNodeRecord,
         feedback: Option<String>,
     ) -> Result<()> {
+        require_plan(swarm)?;
         if node.member_state == SwarmMemberState::Killed {
             return Err(OrchestratorError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -2548,10 +2834,25 @@ impl SwarmRunner {
                 && let Some(cp_raw) = task.checkpoint_json.as_deref()
                 && let Ok(mut cp) = serde_json::from_str::<TaskCheckpoint>(cp_raw)
             {
-                cp.stage = PipelineStage::Coding;
+                // Finished work that only waits for its check or review stays there:
+                // a retry or a model switch without new instructions has nothing to
+                // code. Approved work is checked again, since it may have changed.
+                let keeps_work = feedback.is_none()
+                    && cp
+                        .worktree_path
+                        .as_deref()
+                        .is_some_and(|p| Path::new(p).is_dir());
+                cp.stage = match cp.stage {
+                    PipelineStage::Verifying | PipelineStage::Finalizing if keeps_work => {
+                        PipelineStage::Verifying
+                    }
+                    PipelineStage::Reviewing if keeps_work => PipelineStage::Reviewing,
+                    _ => PipelineStage::Coding,
+                };
                 // Reset review round budget on explicit user retry/steer so recovered workers
                 // do not immediately fail on their first review pass.
                 cp.round = 0;
+                cp.interruptions = 0;
                 if let Some(fb) = feedback {
                     cp.last_feedback = Some(fb);
                 }
@@ -2612,58 +2913,7 @@ impl SwarmRunner {
             .update_swarm_node_state(&swarm.swarm_id, &node.node_key, SwarmMemberState::Working)
             .await?;
 
-        // Re-queue downstream blocked nodes transitively whenever NONE of their dependencies
-        // remain failed, killed, or blocked (handles A -> B -> C chains without re-block spam).
-        let all_nodes = self.orch.ledger().list_swarm_nodes(&swarm.swarm_id).await?;
-        let mut stage_by_key: HashMap<String, (SwarmNodeStage, SwarmMemberState)> = all_nodes
-            .iter()
-            .map(|n| (n.node_key.clone(), (n.stage, n.member_state)))
-            .collect();
-        let mut to_unblock: Vec<String> = Vec::new();
-        loop {
-            let mut progressed = false;
-            for other in &all_nodes {
-                let Some(&(st, ms)) = stage_by_key.get(&other.node_key) else {
-                    continue;
-                };
-                if st != SwarmNodeStage::Blocked
-                    || ms == SwarmMemberState::Killed
-                    || ms == SwarmMemberState::PausedQuota
-                    || other.depends_on.is_empty()
-                {
-                    continue;
-                }
-                let still_blocked = other.depends_on.iter().any(|d| {
-                    matches!(
-                        stage_by_key.get(d),
-                        Some((SwarmNodeStage::Failed | SwarmNodeStage::Blocked, _))
-                            | Some((_, SwarmMemberState::Killed))
-                    )
-                });
-                if !still_blocked {
-                    stage_by_key.insert(
-                        other.node_key.clone(),
-                        (SwarmNodeStage::Queued, SwarmMemberState::Waiting),
-                    );
-                    to_unblock.push(other.node_key.clone());
-                    progressed = true;
-                }
-            }
-            if !progressed {
-                break;
-            }
-        }
-        for key in to_unblock {
-            self.orch
-                .ledger()
-                .update_swarm_node_stage(&swarm.swarm_id, &key, SwarmNodeStage::Queued)
-                .await?;
-            let _ = self
-                .orch
-                .ledger()
-                .update_swarm_node_state(&swarm.swarm_id, &key, SwarmMemberState::Waiting)
-                .await;
-        }
+        self.requeue_recovered_dependents(&swarm.swarm_id).await?;
 
         if matches!(
             swarm.status,
@@ -3080,7 +3330,7 @@ impl SwarmRunner {
 
         let workspace_mode_rules = if is_git_repo {
             "- Choose `workspace_mode` accurately for every node:\n\
-             * `\"inherit\"` (read-only research, audits, diagnostics, planning, synthesis, `@verifier`): shares the workspace with ZERO git worktree, diff, or merge gate (multiple `inherit` workers never collide on paths).\n\
+             * `\"inherit\"` (read-only research, audits, diagnostics, planning, synthesis, `@verifier`): can inspect the project with read-only tools on Claude. Prefer claude for filesystem audits. Never request external access or writes in this mode.\n\
              * `\"worktree\"` (parallel code/file edits): gets an isolated git worktree, verification, and Tier 2 merge approval. Ensure parallel `worktree` nodes have NON-OVERLAPPING `owned_paths`, or serialize via `depends_on`.\n\
              - For multi-module coding with 2+ `worktree` workers, recruit 1 `\"inherit\"` worker with `\"member_kind\": \"verifier\"`, `\"role\": \"verifier\"`, and `depends_on` listing those `worktree` workers, preferring a different `preferred_source` than the coders.\n\
              - NEVER assign `worktree` `owned_paths` inside gitignored paths (see ignored patterns below, e.g. `temp/`, `tmp/`, `runtime/`, `dist/`, `.scratch/`). For reports/docs written to disk, use a tracked directory like `reports/` or `docs/reports/`."
@@ -3246,12 +3496,15 @@ impl SwarmRunner {
                 .get_or_insert_with(|| Arc::new(Semaphore::new(max_conc)))
                 .clone();
 
+            if let Err(e) = self.requeue_recovered_dependents(&swarm_id).await {
+                tracing::warn!(swarm_id, error = %e, "could not requeue recovered dependents");
+            }
             let mut nodes = match self.orch.ledger().list_swarm_nodes(&swarm_id).await {
                 Ok(n) => n,
                 Err(_) => break,
             };
 
-            let state_map: HashMap<String, (SwarmNodeStage, SwarmMemberState)> = nodes
+            let mut state_map: HashMap<String, (SwarmNodeStage, SwarmMemberState)> = nodes
                 .iter()
                 .map(|n| (n.node_key.clone(), (n.stage, n.member_state)))
                 .collect();
@@ -3260,23 +3513,22 @@ impl SwarmRunner {
             // Dependencies in `PausedQuota` do NOT mark downstream nodes Blocked so switching the
             // paused worker's model resumes the wave cleanly without cascading blockers.
             let mut blocked_any = false;
-            for node in &nodes {
-                if node.stage != SwarmNodeStage::Queued
-                    || node.member_state == SwarmMemberState::Killed
-                {
-                    continue;
-                }
-                if let Some(failed_dep) =
-                    node.depends_on
-                        .iter()
-                        .find(|d| match state_map.get(d.as_str()) {
-                            Some((SwarmNodeStage::Failed, _)) => true,
-                            Some((SwarmNodeStage::Blocked, ms)) => {
-                                *ms != SwarmMemberState::PausedQuota
-                            }
-                            Some((st, SwarmMemberState::Killed)) => *st != SwarmNodeStage::Done,
-                            _ => false,
-                        })
+            let mut waiting: Vec<&SwarmNodeRecord> = nodes
+                .iter()
+                .filter(|n| {
+                    n.stage == SwarmNodeStage::Queued && n.member_state != SwarmMemberState::Killed
+                })
+                .collect();
+            // Each one blocked may block others, wherever they are in the list.
+            while let Some(at) = waiting.iter().position(|n| {
+                let mut deps = n.depends_on.iter();
+                deps.any(|d| dependency_blocks(state_map.get(d.as_str())))
+            }) {
+                let node = waiting.remove(at);
+                if let Some(failed_dep) = node
+                    .depends_on
+                    .iter()
+                    .find(|d| dependency_blocks(state_map.get(d.as_str())))
                 {
                     let _ = self
                         .orch
@@ -3293,9 +3545,11 @@ impl SwarmRunner {
                         )
                         .await;
                     let mentions = vec![node.node_key.clone()];
-                    let blocked_body = tr!(
-                        "Blocked waiting on @{failed_dep}.",
-                        "Bloqueado aguardando @{failed_dep}."
+                    let blocked_body = blocked_note(&nodes, &state_map, failed_dep);
+                    // So its own dependents are blocked in this same pass.
+                    state_map.insert(
+                        node.node_key.clone(),
+                        (SwarmNodeStage::Blocked, SwarmMemberState::Waiting),
                     );
                     if let Ok(msg) = self
                         .orch
@@ -3693,8 +3947,10 @@ impl SwarmRunner {
         };
         let live_override = resolve_inherit_live_override(
             &cfg,
+            &role_name,
             &fresh_node.preferred_source,
             fresh_node.model_override.as_deref(),
+            fresh_node.member_kind != SwarmMemberKind::Verifier,
         );
         let exclude_family = if fresh_node.member_kind == SwarmMemberKind::Verifier
             && live_override.is_none()
@@ -3704,17 +3960,29 @@ impl SwarmRunner {
         } else {
             None
         };
+        let exclude_family = exclude_family.as_deref();
         let query = RouteQuery {
             role: &role_name,
             live_override: live_override.as_deref(),
             project_override: project.role_overrides.get(&role_name).map(Vec::as_slice),
-            exclude_family: exclude_family.as_deref(),
+            exclude_families: exclude_family.as_slice(),
             cache_affinity_slot: None,
             sensitivity: Sensitivity::Standard,
         };
-        let req = ChatRequest {
-            system: Some(system_prompt.to_owned()),
-            messages: vec![Message::user(safe_prompt)],
+        let audit_root = nexus_protocol::os::canonicalize(Path::new(&project.repo_path))
+            .ok()
+            .filter(|dir| {
+                dir.is_dir()
+                    && nexus_protocol::os::home_var_os()
+                        .and_then(|h| nexus_protocol::os::canonicalize(Path::new(&h)).ok())
+                        .is_some_and(|home| dir != &home && dir.starts_with(&home))
+            });
+        let mut req = ChatRequest {
+            audit_root,
+            system: Some(format!(
+                "{system_prompt} Use Read, Glob and Grep when available to inspect relevant project files. Never access credentials, private config or other workspaces. Cite file paths and evidence. If you lack access, evidence or tools required for your brief, begin your response with BLOCKED: and state what is missing."
+            )),
+            messages: vec![Message::user(safe_prompt.clone())],
             ..ChatRequest::default()
         };
 
@@ -3777,15 +4045,67 @@ impl SwarmRunner {
                         st.text.clear();
                     }
                 }
-                StreamEvent::Reasoning(_) | StreamEvent::Usage(_) => {}
+                StreamEvent::Reasoning(r) => {
+                    if let Some(name) = r
+                        .text
+                        .strip_prefix("[tool:")
+                        .and_then(|n| n.strip_suffix(']'))
+                        && (1..=100).contains(&name.len())
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    {
+                        sink.on_tool_call(&sid_stream, &nk_stream, &tid_stream, name, None);
+                    }
+                }
+                StreamEvent::Usage(_) => {}
             }
         };
 
-        let result = self
+        let mut result = self
             .orch
             .router()
             .call(&fresh_node.task_id, &query, &req, &mut on_stream)
             .await;
+        // One read-only retry per dispatch. Keep the user's routing and permission policy.
+        if req.audit_root.is_some()
+            && result
+                .as_ref()
+                .is_ok_and(|r| worker_blocked(&r.response.text()))
+            && self
+                .orch
+                .ledger()
+                .get_swarm(swarm_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|sw| sw.status == SwarmStatus::Running)
+            && self
+                .orch
+                .ledger()
+                .get_task(&fresh_node.task_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|t| t.status == TaskStatus::Running)
+        {
+            let note = "Read-only recovery 1/1. Inspect the current project via Glob, Grep and Read using relative paths. Never bypass permission denials or infer missing evidence. If still blocked, begin with BLOCKED: and give the exact missing capability.";
+            self.emit_swarm_event(
+                &fresh_node.task_id,
+                EventType::SwarmSteer,
+                json!({
+                    "swarm_id":swarm_id,"node_key":fresh_node.node_key,"project_id":project_id,
+                    "task_id":fresh_node.task_id,"message":note,"source":"self_heal"
+                }),
+            )
+            .await;
+            req.messages = vec![Message::user(format!("{safe_prompt}\n\n{note}"))];
+            result = self
+                .orch
+                .router()
+                .call(&fresh_node.task_id, &query, &req, &mut on_stream)
+                .await;
+        }
 
         if let Some(sink) = &self.live_sink {
             sink.on_finish(
@@ -3793,11 +4113,28 @@ impl SwarmRunner {
                 &fresh_node.node_key,
                 &fresh_node.task_id,
                 &fresh_node.preferred_source,
-                result.is_err(),
+                !result
+                    .as_ref()
+                    .is_ok_and(|r| !worker_blocked(&r.response.text())),
             );
         }
 
         match result {
+            Ok(routed) if worker_blocked(&routed.response.text()) => {
+                let reason = self
+                    .orch
+                    .dlp()
+                    .redact(&routed.response.text())
+                    .map(|r| r.text)
+                    .unwrap_or_default();
+                InheritOutcome::Failed {
+                    reason: if reason.trim().is_empty() {
+                        "Missing worker output".into()
+                    } else {
+                        reason
+                    },
+                }
+            }
             Ok(routed) => InheritOutcome::Completed {
                 response_text: routed.response.text(),
                 slot_id: routed.slot_id,
@@ -3805,10 +4142,7 @@ impl SwarmRunner {
                 seen_seq,
             },
             Err(RouterError::AllSlotsUnavailable { retry_at, attempts }) => {
-                InheritOutcome::PausedQuota {
-                    retry_at,
-                    detail: format_attempts_summary(&attempts, retry_at),
-                }
+                InheritOutcome::PausedQuota { retry_at, attempts }
             }
             Err(err) => InheritOutcome::Failed {
                 reason: err.to_string(),
@@ -4054,7 +4388,20 @@ impl SwarmRunner {
                             st.text.clear();
                         }
                     }
-                    StreamEvent::Reasoning(_) | StreamEvent::Usage(_) => {}
+                    StreamEvent::Reasoning(r) => {
+                        if let Some(name) = r
+                            .text
+                            .strip_prefix("[tool:")
+                            .and_then(|n| n.strip_suffix(']'))
+                            && (1..=100).contains(&name.len())
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                        {
+                            sink.on_tool_call(&sid_stream, &nk_stream, &tid_stream, name, None);
+                        }
+                    }
+                    StreamEvent::Usage(_) => {}
                 }
             });
 
@@ -4187,22 +4534,18 @@ impl SwarmRunner {
 
         match outcome {
             InheritOutcome::Cancelled => {}
-            InheritOutcome::PausedQuota { retry_at, detail } => {
+            InheritOutcome::PausedQuota { retry_at, attempts } => {
                 let _ = self
                     .orch
                     .ledger()
                     .update_task_status_unless_cancelled(&node.task_id, TaskStatus::SuspendedQuota)
                     .await;
-                let retry_note = match retry_at {
-                    Some(ts) => tr!(
-                        "retry window at unix {ts}",
-                        "janela de retorno em unix {ts}"
-                    ),
-                    None => detail.clone(),
-                };
+                let role = &node.role;
+                let accounts = self.describe_unavailable_slots(&attempts).await;
+                let when = describe_return(retry_at);
                 let body = tr!(
-                    "@coordinator Quota paused for @{node_key} ({retry_note}). Switch provider/model to resume without affecting sibling workers.",
-                    "@coordinator Cota pausada para @{node_key} ({retry_note}). Troque o provedor/modelo para retomar sem afetar os outros workers."
+                    "@coordinator @{node_key} ({role}) is paused. No account is free for this role: {accounts}. {when} Switch provider/model to resume without affecting sibling workers.",
+                    "@coordinator @{node_key} ({role}) está em pausa. Nenhuma conta está livre para esse papel: {accounts}. {when} Troque o provedor/modelo para retomar sem afetar os outros workers."
                 );
                 let mentions = vec!["coordinator".to_owned()];
                 let _ = self
@@ -4460,8 +4803,10 @@ impl SwarmRunner {
                     .await;
                 }
 
-                // Wake-on-Mention when this worker mentions a waiting sibling (e.g., `@verifier` -> `@fix-1`).
-                if !mentions.is_empty() {
+                // Only verifiers may wake siblings from completion prose (e.g., `@verifier` -> `@fix-1`).
+                // Regular workers routinely cite `@node_key` peers in reports/specs and would
+                // otherwise re-run finished nodes or stuff active siblings' steer inboxes.
+                if node.member_kind == SwarmMemberKind::Verifier && !mentions.is_empty() {
                     let _ = self
                         .wake_mentioned_nodes_locked(
                             swarm, &all_nodes, node_key, &mentions, final_seq, &body, false,
@@ -4561,16 +4906,24 @@ impl SwarmRunner {
                         verifier_node.is_some(),
                     )
                 }
-                Ok(CodeTaskOutcome::SuspendedQuota { resume_at, .. }) => {
-                    let wait_note = match resume_at {
-                        Some(ts) => tr!(
-                            "@coordinator Quota exhausted for @{node_key}; retry window at unix {ts}.",
-                            "@coordinator Cota esgotada para @{node_key}; janela de retorno em unix {ts}."
-                        ),
-                        None => tr!(
-                            "@coordinator Quota exhausted for @{node_key} across configured slots.",
-                            "@coordinator Cota esgotada para @{node_key} nos slots configurados."
-                        ),
+                Ok(CodeTaskOutcome::SuspendedQuota {
+                    stage,
+                    resume_at,
+                    attempts,
+                    ..
+                }) => {
+                    let accounts = self.describe_unavailable_slots(&attempts).await;
+                    let when = describe_return(resume_at);
+                    let wait_note = if stage == PipelineStage::Reviewing {
+                        tr!(
+                            "@coordinator @{node_key} finished coding and waits for a reviewer. No reviewer account is free: {accounts}. {when} The work is kept.",
+                            "@coordinator @{node_key} terminou o código e espera um revisor. Nenhuma conta de revisor está livre: {accounts}. {when} O trabalho está guardado."
+                        )
+                    } else {
+                        tr!(
+                            "@coordinator @{node_key} waits for a coder account. None is free: {accounts}. {when}",
+                            "@coordinator @{node_key} espera uma conta de programador. Nenhuma está livre: {accounts}. {when}"
+                        )
                     };
                     (
                         SwarmNodeStage::Blocked,
@@ -4584,14 +4937,16 @@ impl SwarmRunner {
                 }
                 Ok(CodeTaskOutcome::Failed { reason, .. }) => {
                     let title = &node.title;
-                    let err_short = prune_output(&reason, 240);
+                    // Room for every finding a review left open.
+                    let err_short = prune_output(&reason, 1_400);
+                    let next = next_step(node_key);
                     (
                         SwarmNodeStage::Failed,
                         SwarmMemberState::Waiting,
                         SwarmMessageKind::Blocker,
                         tr!(
-                            "@coordinator Worker {title} failed: {err_short}",
-                            "@coordinator Worker {title} falhou: {err_short}"
+                            "@coordinator Worker {title} failed: {err_short} {next}",
+                            "@coordinator Worker {title} falhou: {err_short} {next}"
                         ),
                         "coordinator".to_owned(),
                         vec!["coordinator".to_owned()],
@@ -4699,18 +5054,373 @@ impl SwarmRunner {
             && let Some(verifier) = verifier_node
             && verifier.stage != SwarmNodeStage::Queued
         {
+            let target = std::slice::from_ref(&verifier.node_key);
             let _ = self
                 .wake_mentioned_nodes_locked(
                     swarm,
                     &all_nodes,
                     node_key,
-                    &mentions,
+                    target,
                     posted_seq,
                     &summary_text,
                     false,
                 )
                 .await;
         }
+    }
+
+    /// Deterministic zero-token self-heal pass for swarm nodes:
+    /// - Reconciles nodes whose `swarm_nodes.stage`/`member_state` drifted from
+    ///   a terminal `tasks.status` (e.g. `FAILED` left displaying `coding`/`working`).
+    /// - Releases orphaned `RUNNING` nodes that have no live worker task handle
+    ///   and have been idle for at least `min_orphan_age_secs`.
+    pub async fn reconcile_swarm_states(
+        &self,
+        min_orphan_age_secs: i64,
+    ) -> Result<Vec<SwarmHealAction>> {
+        let swarms = self.orch.ledger().list_recent_swarms(50).await?;
+        let now = epoch_secs();
+        let mut actions = Vec::new();
+
+        for sw in swarms {
+            if matches!(
+                sw.status,
+                SwarmStatus::Cancelled | SwarmStatus::Planning | SwarmStatus::AwaitingPlan
+            ) {
+                continue;
+            }
+            let _swarm_lock = self.acquire_swarm_lock(&sw.swarm_id).await;
+            let nodes = self.orch.ledger().list_swarm_nodes(&sw.swarm_id).await?;
+            let mut finished_here = false;
+            for node in nodes {
+                if node.member_state == SwarmMemberState::Killed {
+                    continue;
+                }
+                let is_active = {
+                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    // Dropping a paused wave aborts its JoinSet without a completion callback.
+                    let key = (sw.swarm_id.clone(), node.node_key.clone());
+                    if !rt.active_loops.contains(&sw.swarm_id) {
+                        rt.active_tasks.remove(&key);
+                        false
+                    } else {
+                        rt.active_tasks.contains_key(&key)
+                    }
+                };
+                if is_active {
+                    continue;
+                }
+                let Some(task) = self.orch.ledger().get_task(&node.task_id).await? else {
+                    continue;
+                };
+
+                let lost_for = now.saturating_sub(task.updated_at);
+                if task.status == TaskStatus::Running
+                    && lost_for >= min_orphan_age_secs
+                    && matches!(sw.status, SwarmStatus::Running | SwarmStatus::Paused)
+                    && self.requeue_lost_worker(&sw, &node, &task).await?
+                {
+                    let (project, key) = (&sw.project_id, &node.node_key);
+                    actions.push(SwarmHealAction {
+                        kind: WORKER_REQUEUED,
+                        swarm_id: sw.swarm_id.clone(),
+                        node_key: node.node_key.clone(),
+                        message: tr!(
+                            "Worker @{project}/{key} had lost its process and went back to the queue; it continues from the saved work.",
+                            "O worker @{project}/{key} tinha perdido o processo e voltou para a fila; ele continua do trabalho guardado."
+                        ),
+                    });
+                    continue;
+                }
+
+                let stale_working = node.member_state == SwarmMemberState::Working;
+                let target = match task.status {
+                    TaskStatus::Failed
+                        if !matches!(
+                            node.stage,
+                            SwarmNodeStage::Failed | SwarmNodeStage::Blocked
+                        ) || stale_working =>
+                    {
+                        Some((
+                            SwarmNodeStage::Failed,
+                            SwarmMemberState::Waiting,
+                            "swarm_node_reconciled",
+                            false,
+                            format!(
+                                "Swarm node @{}/{} was FAILED while still showing `{}`/`{}`; synced to failed/waiting.",
+                                sw.project_id,
+                                node.node_key,
+                                node.stage.as_str(),
+                                node.member_state.as_str()
+                            ),
+                        ))
+                    }
+                    TaskStatus::Done if node.stage != SwarmNodeStage::Done || stale_working => {
+                        Some((
+                            SwarmNodeStage::Done,
+                            SwarmMemberState::Waiting,
+                            "swarm_node_reconciled",
+                            false,
+                            format!(
+                                "Swarm node @{}/{} was DONE while still showing `{}`/`{}`; synced to done/waiting.",
+                                sw.project_id,
+                                node.node_key,
+                                node.stage.as_str(),
+                                node.member_state.as_str()
+                            ),
+                        ))
+                    }
+                    TaskStatus::Cancelled
+                        if node.stage != SwarmNodeStage::Failed || stale_working =>
+                    {
+                        Some((
+                            SwarmNodeStage::Failed,
+                            SwarmMemberState::Waiting,
+                            "swarm_node_reconciled",
+                            false,
+                            format!(
+                                "Swarm node @{}/{} was CANCELLED while still showing `{}`/`{}`; synced to failed/waiting.",
+                                sw.project_id,
+                                node.node_key,
+                                node.stage.as_str(),
+                                node.member_state.as_str()
+                            ),
+                        ))
+                    }
+                    TaskStatus::WaitingApproval
+                        if node.stage != SwarmNodeStage::AwaitingMerge || stale_working =>
+                    {
+                        Some((
+                            SwarmNodeStage::AwaitingMerge,
+                            SwarmMemberState::Waiting,
+                            "swarm_node_reconciled",
+                            false,
+                            format!(
+                                "Swarm node @{}/{} was WAITING_APPROVAL while still showing `{}`/`{}`; synced to awaiting_merge/waiting.",
+                                sw.project_id,
+                                node.node_key,
+                                node.stage.as_str(),
+                                node.member_state.as_str()
+                            ),
+                        ))
+                    }
+                    TaskStatus::Running if lost_for >= min_orphan_age_secs => {
+                        let (title, next) = (&node.title, next_step(&node.node_key));
+                        Some((
+                            SwarmNodeStage::Failed,
+                            SwarmMemberState::Waiting,
+                            "orphan_swarm_node_recovered",
+                            true,
+                            tr!(
+                                "Worker {title} stopped: its process was lost, which happens when theONEBOT restarts. What it saved is kept. {next}",
+                                "Worker {title} parou: o processo dele se perdeu, o que acontece quando o theONEBOT reinicia. O que ele salvou está guardado. {next}"
+                            ),
+                        ))
+                    }
+                    _ => None,
+                };
+
+                let Some((new_stage, new_state, kind, fail_task, msg)) = target else {
+                    continue;
+                };
+                if fail_task {
+                    match self
+                        .orch
+                        .ledger()
+                        .update_task_status_unless_cancelled(&node.task_id, TaskStatus::Failed)
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(e) => {
+                            tracing::warn!(task_id = %node.task_id, error = %e, "reconcile failed updating task status");
+                            continue;
+                        }
+                    }
+                }
+                if let Err(e) = self
+                    .orch
+                    .ledger()
+                    .update_swarm_node_stage(&sw.swarm_id, &node.node_key, new_stage)
+                    .await
+                {
+                    tracing::warn!(swarm_id = %sw.swarm_id, node_key = %node.node_key, error = %e, "reconcile failed updating node stage");
+                    continue;
+                }
+                if let Err(e) = self
+                    .orch
+                    .ledger()
+                    .update_swarm_node_state(&sw.swarm_id, &node.node_key, new_state)
+                    .await
+                {
+                    tracing::warn!(swarm_id = %sw.swarm_id, node_key = %node.node_key, error = %e, "reconcile failed updating node state");
+                    continue;
+                }
+                if fail_task {
+                    let _ = self
+                        .orch
+                        .ledger()
+                        .update_swarm_node_summary(&sw.swarm_id, &node.node_key, &msg)
+                        .await;
+                    let _ = self
+                        .orch
+                        .ledger()
+                        .append_swarm_message(&NewSwarmMessage {
+                            msg_id: &new_id("msg"),
+                            swarm_id: &sw.swarm_id,
+                            from_node: "monitor",
+                            to_node: "coordinator",
+                            kind: SwarmMessageKind::Blocker,
+                            body: &format!("@coordinator {msg}"),
+                            mentions: &["coordinator".to_owned(), node.node_key.clone()],
+                        })
+                        .await;
+                }
+                self.emit_swarm_event(
+                    &node.task_id,
+                    EventType::SwarmStage,
+                    json!({
+                        "swarm_id": sw.swarm_id,
+                        "node_key": node.node_key,
+                        "task_id": node.task_id,
+                        "stage": new_stage,
+                        "member_state": new_state,
+                        "project_id": sw.project_id,
+                    }),
+                )
+                .await;
+                finished_here |= new_stage == SwarmNodeStage::Done;
+                actions.push(SwarmHealAction {
+                    kind,
+                    swarm_id: sw.swarm_id.clone(),
+                    node_key: node.node_key.clone(),
+                    message: msg,
+                });
+            }
+            // A swarm that failed only because this node looked unfinished goes on;
+            // older failed swarms are never reopened.
+            let reopen = sw.status == SwarmStatus::Failed && finished_here;
+            if sw.status == SwarmStatus::Running || reopen {
+                let released = self.requeue_recovered_dependents(&sw.swarm_id).await?;
+                let ledger = self.orch.ledger();
+                let finished = reopen
+                    && ledger
+                        .list_swarm_nodes(&sw.swarm_id)
+                        .await?
+                        .iter()
+                        .all(|n| {
+                            n.stage == SwarmNodeStage::Done
+                                || n.member_state == SwarmMemberState::Killed
+                        });
+                if reopen && (finished || !released.is_empty()) {
+                    ledger
+                        .update_swarm_status(&sw.swarm_id, SwarmStatus::Running)
+                        .await?;
+                    ledger
+                        .update_task_status(&sw.root_task_id, TaskStatus::WaitingChildren)
+                        .await?;
+                }
+                if finished {
+                    self.try_finalize_swarm_locked(&sw.swarm_id).await?;
+                }
+                for node_key in released {
+                    actions.push(SwarmHealAction {
+                        kind: DEPENDENT_REQUEUED,
+                        swarm_id: sw.swarm_id.clone(),
+                        message: format!(
+                            "Swarm node @{}/{node_key} was blocked by a dependency that has recovered; back in the queue.",
+                            sw.project_id
+                        ),
+                        node_key,
+                    });
+                }
+            }
+        }
+        Ok(actions)
+    }
+
+    /// Puts a worker that nobody runs any more back in the queue, a bounded number
+    /// of times. False when it ran out of them or has no saved state.
+    async fn requeue_lost_worker(
+        &self,
+        swarm: &SwarmRecord,
+        node: &SwarmNodeRecord,
+        task: &nexus_ledger::Task,
+    ) -> Result<bool> {
+        let ledger = self.orch.ledger();
+        let queued = if node.workspace_mode == SwarmWorkspaceMode::Worktree {
+            let Some(mut cp) = task
+                .checkpoint_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<TaskCheckpoint>(raw).ok())
+                .filter(|cp| cp.interruptions < MAX_AUTO_RESUMES)
+            else {
+                return Ok(false);
+            };
+            cp.interruptions += 1;
+            ledger
+                .save_task_checkpoint(
+                    &node.task_id,
+                    TaskStatus::Queued,
+                    i64::from(cp.round),
+                    &serde_json::to_string(&cp)?,
+                    None,
+                )
+                .await?
+        } else {
+            {
+                let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                let count = rt
+                    .lost_counts
+                    .entry((swarm.swarm_id.clone(), node.node_key.clone()))
+                    .or_default();
+                if *count >= MAX_AUTO_RESUMES {
+                    return Ok(false);
+                }
+                *count += 1;
+            }
+            ledger
+                .update_task_status_unless_cancelled(&node.task_id, TaskStatus::Queued)
+                .await?
+        };
+        if !queued {
+            return Ok(false);
+        }
+        ledger
+            .update_swarm_node_stage(&swarm.swarm_id, &node.node_key, SwarmNodeStage::Queued)
+            .await?;
+        ledger
+            .update_swarm_node_state(&swarm.swarm_id, &node.node_key, SwarmMemberState::Waiting)
+            .await?;
+        self.emit_swarm_event(
+            &node.task_id,
+            EventType::SwarmStage,
+            json!({
+                "swarm_id": swarm.swarm_id,
+                "node_key": node.node_key,
+                "task_id": node.task_id,
+                "stage": SwarmNodeStage::Queued,
+                "member_state": SwarmMemberState::Waiting,
+                "project_id": swarm.project_id,
+            }),
+        )
+        .await;
+        Ok(true)
+    }
+
+    /// Starts the scheduler of a running swarm, or wakes it, so nodes that went
+    /// back to the queue outside a retry are dispatched.
+    pub async fn wake_swarm(&self, swarm_id: &str, project: &ProjectSpec) -> Result<()> {
+        let running = self
+            .orch
+            .ledger()
+            .get_swarm(swarm_id)
+            .await?
+            .is_some_and(|s| s.status == SwarmStatus::Running);
+        if running {
+            self.spawn_wave_loop(swarm_id.to_owned(), project.clone());
+        }
+        Ok(())
     }
 
     async fn try_finalize_swarm(&self, swarm_id: &str) -> Result<()> {
@@ -4844,7 +5554,9 @@ impl SwarmRunner {
                 Some("awaiting_merge")
             } else if n.stage == SwarmNodeStage::Blocked {
                 Some("blocked")
-            } else if in_flight.contains(&n.node_key) {
+            } else if in_flight.contains(&n.node_key)
+                && epoch_secs().saturating_sub(n.updated_at) >= self.stall_timeout.as_secs() as i64
+            {
                 Some("stalled")
             } else {
                 None
@@ -4955,7 +5667,7 @@ impl SwarmRunner {
         let fam = families.into_iter().next()?;
         let test_query = RouteQuery {
             role: role_name,
-            exclude_family: Some(&fam),
+            exclude_families: &[&fam],
             ..RouteQuery::role(role_name)
         };
         resolve_route(cfg, &test_query).ok().map(|_| fam)
@@ -5024,7 +5736,7 @@ enum InheritOutcome {
     },
     PausedQuota {
         retry_at: Option<i64>,
-        detail: String,
+        attempts: Vec<nexus_router::Attempt>,
     },
     Failed {
         reason: String,
@@ -5117,19 +5829,97 @@ fn format_board_transcript(messages: &[SwarmMessageRecord], max_chars: usize) ->
     prune_output(&joined, max_chars)
 }
 
-fn format_attempts_summary(attempts: &[nexus_router::Attempt], retry_at: Option<i64>) -> String {
-    if attempts.is_empty() {
-        return match retry_at {
-            Some(ts) => format!("retry at unix `{ts}`"),
-            None => "all configured slots unavailable".to_owned(),
-        };
+/// True while a dependency in this state keeps its dependents blocked. A worker
+/// paused by quota resumes by itself, so it only makes them wait.
+fn dependency_blocks(dep: Option<&(SwarmNodeStage, SwarmMemberState)>) -> bool {
+    match dep {
+        Some((SwarmNodeStage::Failed, _)) => true,
+        Some((SwarmNodeStage::Blocked, state)) => *state != SwarmMemberState::PausedQuota,
+        Some((stage, SwarmMemberState::Killed)) => *stage != SwarmNodeStage::Done,
+        _ => false,
     }
-    let parts: Vec<String> = attempts
-        .iter()
-        .take(4)
-        .map(|a| format!("{} ({})", a.slot_id, a.reason))
-        .collect();
-    parts.join(", ")
+}
+
+fn next_step(node_key: &str) -> String {
+    tr!(
+        "Next step: open @{node_key} and use Retry. If it stops again, use Switch provider.",
+        "Próximo passo: abra @{node_key} e use Tentar de novo. Se parar outra vez, use Trocar provedor."
+    )
+}
+
+/// Tells a blocked worker which worker stopped first along the chain, why, and
+/// what releases it.
+fn blocked_note(
+    nodes: &[SwarmNodeRecord],
+    states: &HashMap<String, (SwarmNodeStage, SwarmMemberState)>,
+    failed_dep: &str,
+) -> String {
+    let find = |key: &str| nodes.iter().find(|n| n.node_key == key);
+    let mut root = failed_dep;
+    // Bounded: a plan has no cycles, a damaged one might.
+    for _ in 0..nodes.len() {
+        let waits = states.get(root).is_some_and(|(stage, state)| {
+            *stage == SwarmNodeStage::Blocked && *state != SwarmMemberState::Killed
+        });
+        let Some(next) = find(root).filter(|_| waits).and_then(|n| {
+            n.depends_on
+                .iter()
+                .find(|d| dependency_blocks(states.get(d.as_str())))
+        }) else {
+            break;
+        };
+        root = next;
+    }
+    let node = find(root);
+    if node.is_some_and(|n| n.member_state == SwarmMemberState::Killed) {
+        return tr!(
+            "Blocked: @{root} was ended and will not finish. Next step: add a new worker for that part, or end this one too.",
+            "Bloqueado: @{root} foi encerrado e não vai terminar. Próximo passo: adicione um worker novo para essa parte ou encerre este também."
+        );
+    }
+    let mut why = node
+        .and_then(|n| n.summary_md.as_deref())
+        .map(|s| s.trim().trim_start_matches("@coordinator ").to_owned())
+        .unwrap_or_default();
+    let next = next_step(root);
+    if !why.contains(&next) {
+        why = format!("{} {next}", prune_output(&why, 400));
+    }
+    let why = why.trim();
+    tr!(
+        "Blocked: @{root} stopped. {why} This worker starts by itself once everything it depends on is done.",
+        "Bloqueado: @{root} parou. {why} Este worker começa sozinho quando tudo de que ele depende terminar."
+    )
+}
+
+/// Plain words for the skip reasons of the router (`skip(..)`), the breaker and
+/// `ProviderError::reason`.
+fn slot_wait_reason(reason: &str, out_of_quota: bool) -> String {
+    match reason {
+        _ if out_of_quota => tr!("out of quota", "sem cota"),
+        "cooldown" | "transient" => tr!("paused after an error", "em pausa após erro"),
+        "concurrency_limit" | "busy" | "probe_in_flight" => tr!("busy", "ocupada"),
+        "daily_cap_exceeded" | "daily_cap" => tr!("daily limit reached", "no limite diário"),
+        "auth" | "circuit_open" => tr!("needs sign-in", "precisa de login"),
+        _ => tr!("unavailable", "indisponível"),
+    }
+}
+
+fn local_time(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%d/%m %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn describe_return(retry_at: Option<i64>) -> String {
+    match retry_at.map(local_time) {
+        Some(at) => tr!("Next attempt: {at}.", "Próxima tentativa: {at}."),
+        None => tr!("No return time known.", "Sem horário de retorno conhecido."),
+    }
 }
 
 fn pick_inherit_role(config: &nexus_protocol::Config, node: &SwarmNodeRecord) -> Option<String> {
@@ -5175,23 +5965,25 @@ fn slot_matches_any_source(spec: &nexus_protocol::SlotSpec, source: &str) -> boo
 
 fn resolve_inherit_live_override(
     cfg: &nexus_protocol::Config,
+    role_name: &str,
     preferred_source: &str,
     model_override: Option<&str>,
+    prefer_tool_capable: bool,
 ) -> Option<Vec<String>> {
     let mut matched = Vec::new();
     let mut seen = HashSet::new();
-    let mut push = |id: &str| {
+    let mut slot_keys: Vec<&String> = cfg.accounts.slots.keys().collect();
+    slot_keys.sort();
+
+    let push_id = |id: &str, seen: &mut HashSet<String>, matched: &mut Vec<String>| {
         if seen.insert(id.to_owned()) {
             matched.push(id.to_owned());
         }
     };
 
-    let mut slot_keys: Vec<&String> = cfg.accounts.slots.keys().collect();
-    slot_keys.sort();
-
     if let Some(ov) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
         if cfg.accounts.slots.contains_key(ov) {
-            push(ov);
+            push_id(ov, &mut seen, &mut matched);
         } else {
             let ov_lower = ov.to_ascii_lowercase();
             for &sid in &slot_keys {
@@ -5199,7 +5991,7 @@ fn resolve_inherit_live_override(
                     && (spec.model.eq_ignore_ascii_case(ov)
                         || spec.model.to_ascii_lowercase().contains(&ov_lower))
                 {
-                    push(sid);
+                    push_id(sid, &mut seen, &mut matched);
                 }
             }
         }
@@ -5208,13 +6000,44 @@ fn resolve_inherit_live_override(
     let src = preferred_source.trim().to_ascii_lowercase();
     if !src.is_empty() && src != "auto" {
         if cfg.accounts.slots.contains_key(&src) {
-            push(&src);
+            push_id(&src, &mut seen, &mut matched);
         } else {
             for &sid in &slot_keys {
                 if let Some(spec) = cfg.accounts.slots.get(sid)
                     && slot_matches_any_source(spec, &src)
                 {
-                    push(sid);
+                    push_id(sid, &mut seen, &mut matched);
+                }
+            }
+        }
+    } else if matched.is_empty() && prefer_tool_capable {
+        // Only Claude Code currently exposes restricted Read/Glob/Grep + image vision
+        // in inherit mode, so prefer Claude slots first when `auto` is requested,
+        // keeping the role's chain order and falling back to non-Claude slots after.
+        let chain: &[String] = cfg
+            .routing
+            .roles
+            .get(role_name)
+            .map(|r| r.chain.as_slice())
+            .unwrap_or(&[]);
+        for sid in chain {
+            if let Some(spec) = cfg.accounts.slots.get(sid)
+                && spec.driver.as_deref() == Some("claude-code")
+            {
+                push_id(sid, &mut seen, &mut matched);
+            }
+        }
+        for &sid in &slot_keys {
+            if let Some(spec) = cfg.accounts.slots.get(sid)
+                && spec.driver.as_deref() == Some("claude-code")
+            {
+                push_id(sid, &mut seen, &mut matched);
+            }
+        }
+        if !matched.is_empty() {
+            for sid in chain {
+                if cfg.accounts.slots.contains_key(sid) {
+                    push_id(sid, &mut seen, &mut matched);
                 }
             }
         }
@@ -6393,6 +7216,11 @@ printf '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}\n
             approved_head_sha: None,
             target_branch: Some("main".into()),
             last_feedback: None,
+            coder_session: None,
+            interruptions: 0,
+            last_review: None,
+            earlier_authors: Vec::new(),
+            approved_tree: None,
         };
         let cp_json = serde_json::to_string(&cp).unwrap();
 
@@ -6565,6 +7393,14 @@ printf '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}\n
                 .objective
                 .contains("reports/mac-checkup/health.json")
         );
+    }
+
+    #[test]
+    fn blocked_worker_is_not_a_success() {
+        assert!(worker_blocked("@coordinator **BLOQUEADA: missing tools**"));
+        assert!(worker_blocked("BLOCKED: no access"));
+        assert!(worker_blocked("  "));
+        assert!(!worker_blocked("@coordinator Audit finished. No blockers."));
     }
 
     #[tokio::test]
@@ -6855,6 +7691,101 @@ chain = ["codex-sub", "claude-sub"]
             .await
             .unwrap();
 
+        // A separate suspended worktree must retain its checkpoint through a wake.
+        ledger
+            .insert_task(&NewTask {
+                task_id: "quota-root",
+                root_task_id: "quota-root",
+                parent_task_id: None,
+                role: "coder",
+                objective: "test",
+                status: TaskStatus::WaitingChildren,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+        ledger
+            .create_swarm(&NewSwarm {
+                swarm_id: "quota-swarm",
+                project_id: "dyn-proj",
+                root_task_id: "quota-root",
+                title: "Quota",
+                goal: "Quota",
+                autonomy_mode: SwarmAutonomyMode::Assisted,
+                status: SwarmStatus::Paused,
+                max_concurrency: 1,
+                plan_json: Some("{}"),
+            })
+            .await
+            .unwrap();
+        ledger
+            .insert_task(&NewTask {
+                task_id: "quota-task",
+                root_task_id: "quota-root",
+                parent_task_id: Some("quota-root"),
+                role: "coder",
+                objective: "test",
+                status: TaskStatus::SuspendedQuota,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+        ledger
+            .insert_swarm_node(&NewSwarmNode {
+                swarm_id: "quota-swarm",
+                task_id: "quota-task",
+                node_key: "review",
+                role: "coder",
+                fellow: "sage",
+                title: "Review",
+                objective: "test",
+                owned_paths: &[],
+                depends_on: &[],
+                preferred_source: "auto",
+                stage: SwarmNodeStage::Blocked,
+                workspace_mode: SwarmWorkspaceMode::Worktree,
+                member_kind: SwarmMemberKind::Worker,
+                member_state: SwarmMemberState::PausedQuota,
+                model_override: None,
+                sort_order: 0,
+            })
+            .await
+            .unwrap();
+        let cp = r#"{"stage":"reviewing","round":1}"#;
+        ledger
+            .save_task_checkpoint("quota-task", TaskStatus::SuspendedQuota, 1, cp, Some(20))
+            .await
+            .unwrap();
+        let node = ledger
+            .get_swarm_node_by_task_id("quota-task")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!runner.queue_due_node(&node, 20).await.unwrap());
+        ledger
+            .update_swarm_status("quota-swarm", SwarmStatus::Running)
+            .await
+            .unwrap();
+        assert!(!runner.queue_due_node(&node, 19).await.unwrap());
+        assert!(runner.queue_due_node(&node, 20).await.unwrap());
+        assert!(!runner.queue_due_node(&node, 20).await.unwrap());
+        let queued = ledger
+            .get_swarm_node_by_task_id("quota-task")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(queued.stage, SwarmNodeStage::Queued);
+        assert_eq!(
+            ledger
+                .get_task("quota-task")
+                .await
+                .unwrap()
+                .unwrap()
+                .checkpoint_json
+                .as_deref(),
+            Some(cp)
+        );
+
         // Start with 2 inherit workers: `healthy` on codex and `quota_hit` pinned to failing claude.
         runner
             .approve_plan(
@@ -7138,6 +8069,22 @@ chain = ["codex-sub", "claude-sub"]
         );
     }
 
+    #[test]
+    fn every_skip_reason_of_the_router_has_its_own_words() {
+        let unknown = slot_wait_reason("something_new", false);
+        for reason in [
+            "cooldown",
+            "transient",
+            "concurrency_limit",
+            "probe_in_flight",
+            "daily_cap_exceeded",
+            "auth",
+            "circuit_open",
+        ] {
+            assert_ne!(slot_wait_reason(reason, false), unknown, "{reason}");
+        }
+    }
+
     #[tokio::test]
     async fn watchdog_monitor_posts_single_zero_token_nudge_on_stall() {
         let tmp = tempfile::tempdir().unwrap();
@@ -7196,7 +8143,9 @@ chain = ["claude-sub"]
             WorktreeManager::new(tmp.path().join("worktrees")),
             DlpRedactor::new(DlpConfig::default()),
         );
-        let runner = SwarmRunner::new(orch).with_stall_timeout(Duration::from_millis(80));
+        // Long enough for the fake CLI to fail first, also on a loaded machine.
+        let stall = Duration::from_secs(1);
+        let runner = SwarmRunner::new(orch).with_stall_timeout(stall);
         let proj = ProjectSpec {
             repo_path: workspace.to_string_lossy().into_owned(),
             test_cmd: None,
@@ -7243,7 +8192,7 @@ chain = ["claude-sub"]
 
         // Wait for stuck_worker to pause on quota and watchdog `@monitor` to emit ONE nudge.
         let mut nudged = false;
-        for _ in 0..80 {
+        for _ in 0..250 {
             let cur = runner
                 .get_snapshot(&snap.swarm.swarm_id)
                 .await
@@ -7271,8 +8220,8 @@ chain = ["claude-sub"]
         }
         assert!(nudged, "watchdog @monitor did not post a stall nudge");
 
-        // Wait another 200ms and verify AT MOST ONE nudge was posted (no spam loop).
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Wait two more stall periods and verify AT MOST ONE nudge was posted (no spam loop).
+        tokio::time::sleep(stall * 2).await;
         let after = runner
             .get_snapshot(&snap.swarm.swarm_id)
             .await
@@ -7447,6 +8396,414 @@ chain = ["claude-sub"]
                 .iter()
                 .any(|m| m.from_node == "fix-1" && m.body.contains("Addressed verifier feedback"))
         );
+    }
+
+    #[test]
+    fn worker_blocked_catches_midtext_uppercase_tag_and_avoids_prose() {
+        assert!(worker_blocked("Checking notes.BLOCKED: missing file"));
+        assert!(worker_blocked(
+            "@coordinator: **o inventário de ícones continua bloqueado e não tenho nenhum id"
+        ));
+        assert!(worker_blocked("Checking...\n**BLOCKED:** no Read"));
+        assert!(!worker_blocked("The app correctly blocked access to keys."));
+        assert!(worker_blocked("Checking notes. BLOCKED: missing file"));
+        assert!(worker_blocked("Summary line\n  BLOCKED: no access"));
+        assert!(!worker_blocked("The issue is not blocked anymore."));
+        assert!(!worker_blocked("All tests passed without blockers."));
+    }
+
+    #[test]
+    fn resolve_inherit_prefers_claude_tools_on_auto_for_non_verifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("accounts.toml"),
+            r#"
+[slots.gemini-a]
+kind = "cli_sub"
+driver = "gemini-cli"
+model_family = "gemini"
+model = "gemini-4-neon"
+binary = "gemini"
+
+[slots.claude-a]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "claude-sonnet-5-6"
+binary = "claude"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 2
+default_task_budget_usd = 0.0
+
+[roles.architect]
+strategy = "dilute_quota"
+chain = ["gemini-a", "claude-a"]
+"#,
+        )
+        .unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(
+            resolve_inherit_live_override(&cfg, "architect", "auto", None, true),
+            Some(vec!["claude-a".to_owned(), "gemini-a".to_owned()])
+        );
+        assert_eq!(
+            resolve_inherit_live_override(&cfg, "architect", "auto", None, false),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn reconcile_swarm_states_repairs_desynced_and_orphaned_nodes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            "[slots.s]\nkind=\"local\"\nprovider=\"openai-compat\"\nmodel_family=\"local\"\nmodel=\"m\"\nbase_url=\"http://127.0.0.1:1\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            "[global]\nmax_delegation_depth=1\nmax_review_rounds=1\ndefault_task_budget_usd=0.0\n[roles.architect]\nstrategy=\"subscription_first\"\nchain=[\"s\"]\n",
+        )
+        .unwrap();
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let router = Arc::new(
+            Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+                .await
+                .unwrap(),
+        );
+        let runner = SwarmRunner::new(DagOrchestrator::new(
+            ledger.clone(),
+            router,
+            WorktreeManager::new(tmp.path().join("wt")),
+            DlpRedactor::new(DlpConfig::default()),
+        ));
+
+        for (id, status) in [
+            ("tsk_root", TaskStatus::WaitingChildren),
+            ("tsk_desync", TaskStatus::Failed),
+            ("tsk_orphan", TaskStatus::Running),
+        ] {
+            ledger
+                .insert_task(&NewTask {
+                    task_id: id,
+                    root_task_id: "tsk_root",
+                    parent_task_id: (id != "tsk_root").then_some("tsk_root"),
+                    role: "coder",
+                    objective: "test",
+                    status,
+                    sensitivity: Sensitivity::Standard,
+                })
+                .await
+                .unwrap();
+        }
+        ledger
+            .create_swarm(&NewSwarm {
+                swarm_id: "swm_heal",
+                project_id: "proj",
+                root_task_id: "tsk_root",
+                title: "Heal",
+                goal: "Heal",
+                autonomy_mode: SwarmAutonomyMode::Assisted,
+                status: SwarmStatus::Paused,
+                max_concurrency: 2,
+                plan_json: None,
+            })
+            .await
+            .unwrap();
+        for (idx, (tid, key)) in [("tsk_desync", "desync"), ("tsk_orphan", "orphan")]
+            .into_iter()
+            .enumerate()
+        {
+            ledger
+                .insert_swarm_node(&NewSwarmNode {
+                    swarm_id: "swm_heal",
+                    task_id: tid,
+                    node_key: key,
+                    role: "coder",
+                    fellow: "sage",
+                    title: key,
+                    objective: "test",
+                    owned_paths: &[],
+                    depends_on: &[],
+                    preferred_source: "auto",
+                    stage: SwarmNodeStage::Coding,
+                    workspace_mode: SwarmWorkspaceMode::Worktree,
+                    member_kind: SwarmMemberKind::Worker,
+                    member_state: SwarmMemberState::Working,
+                    model_override: None,
+                    sort_order: idx as i64,
+                })
+                .await
+                .unwrap();
+        }
+
+        // With a high orphan threshold, only the desynced FAILED node is repaired;
+        // the fresh RUNNING node is spared.
+        let first = runner.reconcile_swarm_states(120).await.unwrap();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(first[0].node_key, "desync");
+        let d = ledger
+            .get_swarm_node("swm_heal", "desync")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.stage, SwarmNodeStage::Failed);
+        assert_eq!(d.member_state, SwarmMemberState::Waiting);
+        assert_eq!(
+            ledger.get_task("tsk_orphan").await.unwrap().unwrap().status,
+            TaskStatus::Running
+        );
+
+        // Once past the orphan threshold, the orphaned RUNNING node is recovered too.
+        let second = runner.reconcile_swarm_states(0).await.unwrap();
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(second[0].node_key, "orphan");
+        let o = ledger
+            .get_swarm_node("swm_heal", "orphan")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.stage, SwarmNodeStage::Failed);
+        assert_eq!(o.member_state, SwarmMemberState::Waiting);
+        assert_eq!(
+            ledger.get_task("tsk_orphan").await.unwrap().unwrap().status,
+            TaskStatus::Failed
+        );
+
+        let cp = r#"{"stage":"reviewing","round":1}"#;
+        ledger
+            .update_swarm_node_stage("swm_heal", "orphan", SwarmNodeStage::Blocked)
+            .await
+            .unwrap();
+        ledger
+            .save_task_checkpoint("tsk_orphan", TaskStatus::SuspendedQuota, 1, cp, Some(20))
+            .await
+            .unwrap();
+        assert!(!runner.queue_due_node(&o, 20).await.unwrap());
+        ledger
+            .update_swarm_status("swm_heal", SwarmStatus::Running)
+            .await
+            .unwrap();
+        assert!(!runner.queue_due_node(&o, 19).await.unwrap());
+        assert!(runner.queue_due_node(&o, 20).await.unwrap());
+        assert!(!runner.queue_due_node(&o, 20).await.unwrap());
+        let queued = ledger
+            .get_swarm_node("swm_heal", "orphan")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(queued.stage, SwarmNodeStage::Queued);
+        assert_eq!(
+            ledger
+                .get_task("tsk_orphan")
+                .await
+                .unwrap()
+                .unwrap()
+                .checkpoint_json
+                .as_deref(),
+            Some(cp)
+        );
+    }
+
+    #[tokio::test]
+    async fn non_verifier_worker_mentions_do_not_rewake_finished_peers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let fake_cli = write_exec(
+            tmp.path(),
+            "fake-no-rewake",
+            r#"input=$(cat)
+if printf '%s' "$input" | grep -q "Your Identity: @report-worker"; then
+  msg="@coordinator Report done. Confirmed against @audit-done findings."
+else
+  msg="@coordinator Audit done."
+fi
+printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"%s"}}}\n' "$msg"
+printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":4,"output_tokens":4}}\n'"#,
+        );
+
+        let cfg_dir = tmp.path().join("cfg");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("accounts.toml"),
+            format!(
+                r#"
+[slots.claude-sub]
+kind = "cli_sub"
+driver = "claude-code"
+model_family = "claude"
+model = "claude-sonnet-4"
+binary = "{fake_cli}"
+"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            cfg_dir.join("routing.toml"),
+            r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 2
+default_task_budget_usd = 0.0
+
+[roles.architect]
+strategy = "subscription_first"
+chain = ["claude-sub"]
+"#,
+        )
+        .unwrap();
+
+        let cfg = Config::load(&cfg_dir).unwrap();
+        let ledger = Ledger::open(tmp.path().join("ledger.db")).await.unwrap();
+        let mut router = Router::new(cfg, ledger.clone(), Arc::new(MemoryStore::default()))
+            .await
+            .unwrap();
+        register_cli_drivers(&mut router);
+
+        let orch = DagOrchestrator::new(
+            ledger.clone(),
+            Arc::new(router),
+            WorktreeManager::new(tmp.path().join("worktrees")),
+            DlpRedactor::new(DlpConfig::default()),
+        );
+        let runner = SwarmRunner::new(orch);
+        let proj = ProjectSpec {
+            repo_path: workspace.to_string_lossy().into_owned(),
+            test_cmd: None,
+            lint_cmd: None,
+            role_overrides: BTreeMap::new(),
+        };
+
+        let snap = runner
+            .create_and_plan(
+                "no-rewake-proj",
+                &proj,
+                CreateSwarmRequest {
+                    goal: "Audit then report".into(),
+                    autonomy_mode: SwarmAutonomyMode::Assisted,
+                    max_concurrency: 2,
+                    auto_start: false,
+                    source_hint: Some("claude".into()),
+                    hierarchy_prompt: None,
+                    regent_role: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        runner
+            .approve_plan(
+                &snap.swarm.swarm_id,
+                &proj,
+                Some(vec![
+                    PlannedNode {
+                        node_key: "audit-done".into(),
+                        role: "auditor".into(),
+                        fellow: Some("sage".into()),
+                        title: "Audit".into(),
+                        objective: "Perform audit".into(),
+                        owned_paths: Vec::new(),
+                        depends_on: Vec::new(),
+                        preferred_source: "claude".into(),
+                        workspace_mode: Some(SwarmWorkspaceMode::Inherit),
+                        member_kind: Some(SwarmMemberKind::Worker),
+                    },
+                    PlannedNode {
+                        node_key: "report-worker".into(),
+                        role: "auditor".into(),
+                        fellow: Some("wren".into()),
+                        title: "Report".into(),
+                        objective: "Cite audit-done in report".into(),
+                        owned_paths: Vec::new(),
+                        depends_on: vec!["audit-done".into()],
+                        preferred_source: "claude".into(),
+                        workspace_mode: Some(SwarmWorkspaceMode::Inherit),
+                        member_kind: Some(SwarmMemberKind::Worker),
+                    },
+                ]),
+            )
+            .await
+            .unwrap();
+
+        let mut done_snap = None;
+        for _ in 0..120 {
+            let cur = runner
+                .get_snapshot(&snap.swarm.swarm_id)
+                .await
+                .unwrap()
+                .unwrap();
+            if cur.swarm.status == SwarmStatus::Done {
+                done_snap = Some(cur);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let done = done_snap.expect("swarm did not reach DONE");
+        // Allow any accidental re-wake task to start and emit a message.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let report_msg = done
+            .messages
+            .iter()
+            .find(|m| m.from_node == "report-worker")
+            .expect("report-worker posted report");
+        assert!(report_msg.mentions.contains(&"audit-done".to_owned()));
+        let after = runner
+            .get_snapshot(&snap.swarm.swarm_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after
+                .messages
+                .iter()
+                .filter(|m| m.from_node == "audit-done")
+                .count(),
+            1,
+            "regular worker prose mention must not re-wake @audit-done"
+        );
+
+        // Non-verifier board post citing `@audit-done` must not wake it either.
+        runner
+            .post_board_message(
+                &snap.swarm.swarm_id,
+                &proj,
+                PostBoardRequest {
+                    from_node: "report-worker".into(),
+                    to_node: None,
+                    kind: SwarmMessageKind::Handoff,
+                    body: "Cross-ref @audit-done for context.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let after_post = runner
+            .get_snapshot(&snap.swarm.swarm_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after_post
+                .messages
+                .iter()
+                .filter(|m| m.from_node == "audit-done")
+                .count(),
+            1,
+            "non-verifier post_board_message must not re-wake @audit-done"
+        );
+        assert_eq!(after_post.swarm.status, SwarmStatus::Done);
     }
 
     #[tokio::test]

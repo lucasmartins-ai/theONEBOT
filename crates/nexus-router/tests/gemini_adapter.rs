@@ -60,6 +60,8 @@ async fn streams_text_with_key_in_header_only() {
         max_tokens: Some(50),
         temperature: Some(0.5),
         cli_session: None,
+        audit_root: None,
+        review_copy: false,
     };
     let events = run(&mock, &req).await.unwrap();
     assert_eq!(

@@ -409,6 +409,44 @@ impl SelfHealHub {
             }
         }
 
+        // 3b. Reconcile drifted/orphaned swarm nodes (0 LLM tokens).
+        match state.swarm_runner.reconcile_swarm_states(min_age).await {
+            Ok(healed) => {
+                let mut to_wake: Vec<String> = healed
+                    .iter()
+                    .filter(|a| a.needs_wake())
+                    .map(|a| a.swarm_id.clone())
+                    .collect();
+                to_wake.dedup();
+                for swarm_id in to_wake {
+                    let Ok(Some(swarm)) = state.ledger.get_swarm(&swarm_id).await else {
+                        continue;
+                    };
+                    let Some(project) = state.resolve_project_spec(&swarm.project_id).await else {
+                        continue;
+                    };
+                    if let Err(e) = state.swarm_runner.wake_swarm(&swarm_id, &project).await {
+                        tracing::warn!(swarm_id, error = %e, "could not wake swarm");
+                    }
+                }
+                for act in healed {
+                    let ev = HealEvent {
+                        ts: now,
+                        source: source.to_owned(),
+                        kind: act.kind.into(),
+                        target: format!("{}/{}", act.swarm_id, act.node_key),
+                        outcome: "healed".into(),
+                        message: act.message,
+                    };
+                    self.append_event(ev.clone());
+                    actions.push(ev);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "self-heal swarm reconciliation failed");
+            }
+        }
+
         // 4. WhatsApp sidecar IPC connectivity check.
         if self.whatsapp_enabled {
             let connected = state.outbound_tx.receiver_count() > 0;
@@ -751,7 +789,7 @@ impl SelfHealHub {
     /// `launchd` watchdog can verify liveness without hitting SQLite directly.
     pub async fn write_heartbeat(&self, state: &DaemonState, now: i64) {
         let crons = state.ledger.list_cron_jobs().await.unwrap_or_default();
-        let slots = state.ledger.all_slot_health().await.unwrap_or_default();
+        let slots = configured_slots(state).await.unwrap_or_default();
         let in_flight = state.watchdog.in_flight_ids();
 
         let enabled_crons = crons.iter().filter(|c| c.enabled).count();
@@ -873,7 +911,7 @@ impl SelfHealHub {
         state: &DaemonState,
         now: i64,
     ) -> nexus_ledger::Result<Value> {
-        let slots = state.ledger.all_slot_health().await?;
+        let slots = configured_slots(state).await?;
         let approvals = state.ledger.list_pending_approvals().await?.len();
         let crons = state.ledger.list_cron_jobs().await?;
         let in_flight = state.watchdog.in_flight_ids();
@@ -898,7 +936,37 @@ impl SelfHealHub {
             .filter(|s| s.circuit_state == CircuitState::Closed)
             .count();
 
-        let overall = compute_overall(
+        let (active_swarms, failed_swarm_nodes) = match state.ledger.list_recent_swarms(50).await {
+            Ok(swarms) => {
+                let mut active = 0usize;
+                let mut failed = 0usize;
+                for sw in swarms {
+                    if matches!(
+                        sw.status,
+                        nexus_protocol::SwarmStatus::Running
+                            | nexus_protocol::SwarmStatus::Planning
+                            | nexus_protocol::SwarmStatus::AwaitingPlan
+                    ) {
+                        active += 1;
+                    }
+                    if sw.status != nexus_protocol::SwarmStatus::Cancelled
+                        && let Ok(nodes) = state.ledger.list_swarm_nodes(&sw.swarm_id).await
+                    {
+                        failed += nodes
+                            .iter()
+                            .filter(|n| {
+                                n.member_state != nexus_protocol::SwarmMemberState::Killed
+                                    && n.stage == nexus_protocol::SwarmNodeStage::Failed
+                            })
+                            .count();
+                    }
+                }
+                (active, failed)
+            }
+            Err(_) => (0, 0),
+        };
+
+        let base_overall = compute_overall(
             tick_age,
             self.whatsapp_enabled,
             wa_connected,
@@ -907,6 +975,11 @@ impl SelfHealHub {
             ready_slots,
             slots.len(),
         );
+        let overall = if base_overall == "healthy" && failed_swarm_nodes > 0 {
+            "degraded"
+        } else {
+            base_overall
+        };
 
         Ok(json!({
             "status": "ok",
@@ -919,6 +992,8 @@ impl SelfHealHub {
             "enabled_crons": enabled.len(),
             "failing_crons": failing_crons,
             "overdue_crons": overdue_crons,
+            "active_swarms": active_swarms,
+            "failed_swarm_nodes": failed_swarm_nodes,
             "whatsapp_enabled": self.whatsapp_enabled,
             "whatsapp_connected": wa_connected,
         }))
@@ -931,7 +1006,7 @@ impl SelfHealHub {
         state: &DaemonState,
         now: i64,
     ) -> nexus_ledger::Result<Value> {
-        let slots = state.ledger.all_slot_health().await?;
+        let slots = configured_slots(state).await?;
         let approvals = state.ledger.list_pending_approvals().await?.len();
         let crons = state.ledger.list_cron_jobs().await?;
         let in_flight = state.watchdog.in_flight_ids();
@@ -1117,6 +1192,17 @@ impl SelfHealHub {
             "recent_heals": recent_heals,
         }))
     }
+}
+
+/// The ledger keeps a row for every account ever used; only the ones in the
+/// configuration say something about health now.
+async fn configured_slots(
+    state: &DaemonState,
+) -> nexus_ledger::Result<Vec<nexus_ledger::SlotHealth>> {
+    let mut slots = state.ledger.all_slot_health().await?;
+    let cfg = state.router.config();
+    slots.retain(|s| cfg.accounts.slots.contains_key(&s.slot_id));
+    Ok(slots)
 }
 
 fn compute_overall(

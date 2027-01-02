@@ -110,7 +110,6 @@ pub struct Router {
     config: std::sync::RwLock<Arc<Config>>,
     ledger: Ledger,
     secrets: Arc<dyn SecretStore>,
-    http: reqwest::Client,
     adapters: HashMap<String, Arc<dyn ChatProvider>>,
     in_flight: Arc<Mutex<HashMap<String, u32>>>,
     clock: Clock,
@@ -171,7 +170,6 @@ impl Router {
             config: std::sync::RwLock::new(Arc::new(config)),
             ledger,
             secrets,
-            http: http.clone(),
             adapters: HashMap::new(),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             clock: Arc::new(system_clock),
@@ -210,11 +208,6 @@ impl Router {
                 .await?;
         }
         Ok(())
-    }
-
-    /// The one HTTP client every adapter must share.
-    pub fn http_client(&self) -> &reqwest::Client {
-        &self.http
     }
 
     /// Registers (or replaces) the adapter for an [`adapter_key`].
@@ -305,19 +298,19 @@ impl Router {
         Ok(true)
     }
 
-    /// Routes one call with failover, concurrency enforcement, daily USD caps,
-    /// and weighted quota dilution (`dilute_quota`). Events go to `on_event` as
-    /// they arrive; a slot failing before its first event is recorded
-    /// (`SLOT_SWITCH`) and the next candidate is tried. `task_id` must exist in `tasks`.
-    pub async fn call(
+    /// Share quota pressure and cache affinity between chat and worktree workers.
+    pub async fn ordered_candidates<'c>(
         &self,
-        task_id: &str,
+        cfg: &'c Config,
         query: &RouteQuery<'_>,
-        request: &ChatRequest,
-        on_event: &mut (dyn FnMut(&StreamEvent) + Send),
-    ) -> Result<RoutedResponse, RouterError> {
-        let cfg = self.config();
-        let mut candidates = resolve_route(&cfg, query)?;
+    ) -> Result<Vec<Candidate<'c>>, RouterError> {
+        let paid = |s: &SlotSpec| {
+            [s.daily_cap_usd, s.cost_per_1m_in, s.cost_per_1m_out]
+                .into_iter()
+                .flatten()
+                .any(|rate| rate > 0.0)
+        };
+        let mut candidates = resolve_route(cfg, query)?;
         let now = (self.clock)();
         let has_override = query.live_override.is_some_and(|s| !s.is_empty())
             || query.project_override.is_some_and(|s| !s.is_empty());
@@ -392,10 +385,7 @@ impl Router {
 
                     // Tier 0: $0 subscriptions. Tier 1: paid API slots (daily_cap_usd / token cost).
                     // Never promote a paid API fallback ahead of healthy $0 subscriptions.
-                    let is_paid_api = u8::from(
-                        c.spec.daily_cap_usd.is_some_and(|cap| cap > 0.0)
-                            || c.spec.cost_per_1m_in.is_some_and(|cost| cost > 0.0),
-                    );
+                    let is_paid_api = u8::from(paid(c.spec));
                     let is_fallback_driver = u8::from(c.spec.driver.as_deref() == Some("hermes"));
                     let health_tier = health_tier_map.get(c.slot_id).copied().unwrap_or(0);
 
@@ -462,17 +452,7 @@ impl Router {
         {
             let allow_warm = {
                 let spec = candidates[pos].spec;
-                let warm_is_paid = spec.daily_cap_usd.is_some_and(|cap| cap > 0.0)
-                    || spec.cost_per_1m_in.is_some_and(|cost| cost > 0.0);
-                let first_is_free = candidates[0]
-                    .spec
-                    .daily_cap_usd
-                    .is_none_or(|cap| cap <= 0.0)
-                    && candidates[0]
-                        .spec
-                        .cost_per_1m_in
-                        .is_none_or(|cost| cost <= 0.0);
-                if warm_is_paid && first_is_free {
+                if paid(spec) && !paid(candidates[0].spec) {
                     false
                 } else if is_dilute {
                     let sw_opt = match &cached_slot_windows {
@@ -506,6 +486,22 @@ impl Router {
                 candidates.insert(0, warm);
             }
         }
+        Ok(candidates)
+    }
+
+    /// Routes one call with failover, concurrency enforcement, daily USD caps,
+    /// and weighted quota dilution (`dilute_quota`). Events go to `on_event` as
+    /// they arrive; a slot failing before its first event is recorded
+    /// (`SLOT_SWITCH`) and the next candidate is tried. `task_id` must exist in `tasks`.
+    pub async fn call(
+        &self,
+        task_id: &str,
+        query: &RouteQuery<'_>,
+        request: &ChatRequest,
+        on_event: &mut (dyn FnMut(&StreamEvent) + Send),
+    ) -> Result<RoutedResponse, RouterError> {
+        let cfg = self.config();
+        let candidates = self.ordered_candidates(&cfg, query).await?;
         let mut attempts = Vec::new();
         let mut pending: Option<Switch> = None;
 

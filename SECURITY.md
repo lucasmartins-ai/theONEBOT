@@ -46,6 +46,10 @@ Read these before you point an agent at something you do not trust.
 - **Code tasks run code before you review them.** A task started with `code.run_task` works in
   a separate git worktree. The project's CLI settings load and its test and lint commands run
   there. Your approval comes before the merge, not before those commands.
+- **The reviewer of a code task runs commands too.** It works in a temporary copy of the task's
+  files, inside the sandbox of its own CLI, and the copy is deleted afterwards. Ignored files
+  and `.env*` files are not in that copy. If the task changed a tracked `.env*` file, the
+  reviewer receives that change as text, after the redactor, and so does its provider.
 - **The redactor is a safety net, not a guarantee.** It removes known secret formats from text
   that goes through the model router and to WhatsApp. Messages you send straight to a CLI
   session and what you type in the terminal are not redacted.

@@ -136,6 +136,15 @@ export function SwarmCommandCenter({
     void swarmStore.loadSwarm(activeSwarmId).catch(() => {});
   }, [activeSwarmId]);
 
+  // The plan arrives after the swarm does. Poll until it is here.
+  useEffect(() => {
+    if (!activeSwarmId || swarm?.status !== 'PLANNING') return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void swarmStore.loadSwarm(activeSwarmId).catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [activeSwarmId, swarm?.status]);
+
   // Reset to Board when switching swarms, EXCEPT when landing directly on Diff (mobile conflict flow).
   useEffect(() => {
     setLeftView('board');
@@ -299,7 +308,10 @@ export function SwarmCommandCenter({
   const failedCount = planNodes.filter(
     (n) => n.stage === 'failed' && effectiveMemberState(n) !== 'killed',
   ).length;
-  const canRecruit = swarm.status !== 'AWAITING_PLAN' && swarm.status !== 'CANCELLED';
+  const canRecruit =
+    swarm.status !== 'PLANNING' &&
+    swarm.status !== 'AWAITING_PLAN' &&
+    swarm.status !== 'CANCELLED';
   const canRetryFailed = failedCount > 0 && swarm.status !== 'CANCELLED';
   const canPause = swarm.status === 'RUNNING';
   const canResume = swarm.status === 'PAUSED';

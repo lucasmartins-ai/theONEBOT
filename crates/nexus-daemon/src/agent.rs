@@ -1586,7 +1586,7 @@ async fn run_loop_inner(
             role: step_role,
             live_override,
             project_override: None,
-            exclude_family: None,
+            exclude_families: &[],
             // Later steps stay on the slot that holds the CLI session (P1b),
             // within the same quota limits the router applies to warm slots.
             cache_affinity_slot: if ls.step == 0 {
@@ -1888,7 +1888,7 @@ async fn run_loop_inner(
                     role: ls.role.as_str(),
                     live_override,
                     project_override: None,
-                    exclude_family: None,
+                    exclude_families: &[],
                     cache_affinity_slot: None,
                     sensitivity: Sensitivity::Standard,
                 };

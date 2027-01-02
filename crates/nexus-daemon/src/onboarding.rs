@@ -10,8 +10,8 @@ use std::time::Duration;
 use axum::Json;
 use axum::http::header::CACHE_CONTROL;
 use axum::response::{IntoResponse, Response};
-use nexus_harness::{CliKind, expand_tilde};
-use nexus_protocol::os;
+use nexus_harness::CliKind;
+use nexus_protocol::os::{self, expand_tilde};
 use serde::Serialize;
 use serde_json::{Value, json};
 

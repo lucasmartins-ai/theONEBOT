@@ -9,8 +9,8 @@ pub struct RouteQuery<'a> {
     pub live_override: Option<&'a [String]>,
     /// Project or cron override, ordered slot ids.
     pub project_override: Option<&'a [String]>,
-    /// Drop slots of this `model_family` (author != reviewer).
-    pub exclude_family: Option<&'a str>,
+    /// Drop slots of these `model_family`s (author != reviewer).
+    pub exclude_families: &'a [&'a str],
     /// Preferred warm slot for prompt/KV-cache locality on active threads.
     /// Promoted to position 0 when already present in the resolved candidates.
     pub cache_affinity_slot: Option<&'a str>,
@@ -24,7 +24,7 @@ impl<'a> RouteQuery<'a> {
             role,
             live_override: None,
             project_override: None,
-            exclude_family: None,
+            exclude_families: &[],
             cache_affinity_slot: None,
             sensitivity: Sensitivity::Standard,
         }
@@ -86,15 +86,13 @@ pub fn resolve_route<'c>(
             return Err(RouteError::NoLocalSlot(q.role.to_owned()));
         }
     }
-    if let Some(family) = q.exclude_family {
-        out.retain(|c| c.spec.model_family != family);
-    }
+    out.retain(|c| !q.exclude_families.contains(&c.spec.model_family.as_str()));
     if out.is_empty() {
         return Err(RouteError::NoCandidates(q.role.to_owned()));
     }
 
     match role.strategy {
-        // `different_family_than_author` relies on the caller's `exclude_family`.
+        // `different_family_than_author` relies on the caller's `exclude_families`.
         // `round_robin` and `least_recently_used` are ordered by `slot_health.last_used_at`
         // inside `Router::call`, where the ledger is available.
         Strategy::CheapestHealthy
@@ -245,18 +243,18 @@ mod tests {
     }
 
     #[test]
-    fn exclude_family_applies_to_overrides_too() {
+    fn exclude_families_applies_to_overrides_too() {
         let c = config();
         let live = v(&["api-claude", "api-gemini", "cli-claude"]);
         let q = RouteQuery {
             live_override: Some(&live),
-            exclude_family: Some("claude"),
+            exclude_families: &["claude"],
             ..RouteQuery::role("reviewer")
         };
         assert_eq!(ids(resolve_route(&c, &q)), ["api-gemini"]);
 
         let q = RouteQuery {
-            exclude_family: Some("claude"),
+            exclude_families: &["claude"],
             ..RouteQuery::role("reviewer")
         };
         assert_eq!(ids(resolve_route(&c, &q)), ["api-gemini", "local-a"]);
@@ -264,7 +262,7 @@ mod tests {
         let only_claude = v(&["api-claude"]);
         let q = RouteQuery {
             live_override: Some(&only_claude),
-            exclude_family: Some("claude"),
+            exclude_families: &["claude"],
             ..RouteQuery::role("reviewer")
         };
         assert_eq!(
@@ -300,10 +298,10 @@ mod tests {
             RouteError::NoLocalSlot("remote".into())
         );
 
-        // local_only + exclude_family emptying the list is still an error.
+        // local_only + exclude_families emptying the list is still an error.
         let q = RouteQuery {
             sensitivity: Sensitivity::LocalOnly,
-            exclude_family: Some("local"),
+            exclude_families: &["local"],
             ..RouteQuery::role("reviewer")
         };
         assert!(resolve_route(&c, &q).is_err());

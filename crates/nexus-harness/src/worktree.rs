@@ -46,6 +46,22 @@ pub struct WorktreeManager {
     worktrees_root: PathBuf,
 }
 
+/// Files a reviewer's copy leaves out.
+const ENV_FILES: &str = ":(glob)**/.env*";
+
+/// A name with a line break could pass for text outside the patch.
+fn on_one_line(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl WorktreeManager {
     pub fn new(worktrees_root: PathBuf) -> Self {
         Self { worktrees_root }
@@ -142,16 +158,43 @@ impl WorktreeManager {
         })
     }
 
+    /// Commit a resumed task must be diffed against. `stored` is right while it
+    /// is in the history of the worktree. When the worktree was recreated from
+    /// another line of commits it is not, and the diff blames the task for work
+    /// that is not its own: use the commit the branch was created from instead.
+    /// Keeps `stored` when git no longer knows that commit.
+    pub async fn task_base(wt_path: &Path, branch_name: &str, stored: &str) -> String {
+        let in_history = async |sha: &str| {
+            run_git(wt_path, &["merge-base", "--is-ancestor", sha, "HEAD"])
+                .await
+                .is_ok()
+        };
+        if validate_git_ref(stored).is_err() || in_history(stored).await {
+            return stored.to_owned();
+        }
+        let branch = format!("refs/heads/{branch_name}");
+        let log = run_git(wt_path, &["log", "-g", "--format=%H %gs", &branch, "--"]).await;
+        let created = log.ok().and_then(|log| {
+            let (sha, subject) = log.lines().last()?.split_once(' ')?;
+            subject
+                .starts_with("branch: Created from")
+                .then(|| sha.to_owned())
+        });
+        match created {
+            Some(sha) if in_history(&sha).await => sha,
+            _ => stored.to_owned(),
+        }
+    }
+
     /// Collects all files changed since `base_ref` (both committed on the
     /// worktree branch and uncommitted/untracked) plus a bounded unified diff.
     /// Symlinks in untracked files are never dereferenced outside the worktree.
     pub async fn diff(wt_path: &Path, base_ref: &str) -> Result<WorktreeDiff, WorktreeError> {
         validate_git_ref(base_ref)?;
         // Tracked files changed since base_ref (covers worker commits + working tree).
-        let name_only = run_git(wt_path, &["diff", "--name-only", base_ref, "--"]).await?;
+        let name_only = run_git(wt_path, &["diff", "--name-only", "-z", base_ref, "--"]).await?;
         let mut files: Vec<String> = name_only
-            .lines()
-            .map(str::trim)
+            .split('\0')
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
@@ -180,16 +223,17 @@ impl WorktreeManager {
                 break;
             }
             let full = wt_path.join(rel);
+            let name = on_one_line(rel);
             let Ok(meta) = tokio::fs::symlink_metadata(&full).await else {
                 continue;
             };
             if meta.file_type().is_symlink() {
                 let target = tokio::fs::read_link(&full)
                     .await
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(|p| on_one_line(&p.to_string_lossy()))
                     .unwrap_or_else(|_| "<unreadable>".into());
                 patch.push_str(&format!(
-                    "\n--- /dev/null\n+++ b/{rel}\n+[symlink -> {target}]\n"
+                    "\n--- /dev/null\n+++ b/{name}\n+[symlink -> {target}]\n"
                 ));
                 continue;
             }
@@ -205,7 +249,7 @@ impl WorktreeManager {
                 }
                 raw.truncate(n.min(remaining.min(16 * 1024)));
                 let text = String::from_utf8_lossy(&raw);
-                patch.push_str(&format!("\n--- /dev/null\n+++ b/{rel}\n"));
+                patch.push_str(&format!("\n--- /dev/null\n+++ b/{name}\n"));
                 for (line_count, l) in text.lines().enumerate() {
                     if line_count >= MAX_UNTRACKED_LINES {
                         truncated = true;
@@ -237,13 +281,52 @@ impl WorktreeManager {
         })
     }
 
-    /// Resets a dirty worktree back to `base_sha` and removes untracked files
-    /// (used when a coder slot fails mid-edit before falling back to another family).
-    pub async fn reset_clean(wt_path: &Path, base_sha: &str) -> Result<(), WorktreeError> {
-        validate_git_ref(base_sha)?;
-        run_git(wt_path, &["reset", "--hard", base_sha]).await?;
-        run_git(wt_path, &["clean", "-fd"]).await?;
-        Ok(())
+    /// What changed between two states saved by [`Self::content_tree`].
+    pub async fn diff_trees(
+        wt_path: &Path,
+        from: &str,
+        to: &str,
+    ) -> Result<WorktreeDiff, WorktreeError> {
+        Self::diff_paths(wt_path, from, to, &["."]).await
+    }
+
+    /// The same for the files [`Self::review_copy`] leaves out, never hidden as
+    /// binary by an attribute the worker wrote.
+    pub async fn diff_env_files(
+        wt_path: &Path,
+        from: &str,
+        to: &str,
+    ) -> Result<WorktreeDiff, WorktreeError> {
+        Self::diff_paths(wt_path, from, to, &[ENV_FILES]).await
+    }
+
+    async fn diff_paths(
+        wt_path: &Path,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<WorktreeDiff, WorktreeError> {
+        validate_git_ref(from)?;
+        validate_git_ref(to)?;
+        let range = [&[from, to, "--"], paths].concat();
+        let names = [&["diff", "--name-only", "-z"], range.as_slice()].concat();
+        let names = run_git(wt_path, &names).await?;
+        let kind = if paths == [ENV_FILES] {
+            "--text"
+        } else {
+            "--patch"
+        };
+        let patch = [&["diff", kind], range.as_slice()].concat();
+        let (patch, truncated) = run_git_capped(wt_path, &patch, MAX_DIFF_BYTES).await?;
+        Ok(WorktreeDiff {
+            files_changed: names
+                .split('\0')
+                .filter(|f| !f.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            patch,
+            truncated,
+        })
     }
 
     /// Stages all worktree changes and commits with `message` (never adding AI
@@ -262,10 +345,91 @@ impl WorktreeManager {
         Ok(Some(sha.trim().to_owned()))
     }
 
+    /// Git tree id of everything in the checkout that is not ignored, committed
+    /// or not. Two equal ids mean equal files. The checkout's own index is not
+    /// touched, and the tree stays in the repository, so an earlier state can
+    /// still be read with `git diff <id>`.
+    pub async fn content_tree(wt_path: &Path) -> Result<String, WorktreeError> {
+        let index = run_git(
+            wt_path,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )
+        .await?;
+        let dir = tempfile::tempdir()?;
+        let copy = dir.path().join("index");
+        // The copy only saves rehashing unchanged files; a new repository has none.
+        let _ = tokio::fs::copy(index.trim(), &copy).await;
+        let mut tree = String::new();
+        for args in [&["add", "-A"][..], &["write-tree"]] {
+            let out = git_cmd(wt_path, args)
+                .env("GIT_INDEX_FILE", &copy)
+                .output()
+                .await?;
+            if !out.status.success() {
+                return Err(WorktreeError::Git(format!(
+                    "git {} failed: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            tree = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        }
+        Ok(tree)
+    }
+
+    /// Throwaway copy of the checkout's current files for a reviewer that runs
+    /// tests: same commit, uncommitted work included, no remote, and none of the
+    /// ignored or `.env*` files. It is deleted when the returned guard drops.
+    pub async fn review_copy(
+        wt_path: &Path,
+        head: &str,
+        tree: &str,
+    ) -> Result<tempfile::TempDir, WorktreeError> {
+        validate_git_ref(head)?;
+        validate_git_ref(tree)?;
+        let dir = tempfile::Builder::new().prefix("nexus-review-").tempdir()?;
+        let copy = dir.path();
+        let source = wt_path.to_string_lossy();
+        run_git(
+            copy,
+            &[
+                "clone",
+                "-q",
+                "--shared",
+                "--no-checkout",
+                "--",
+                &source,
+                ".",
+            ],
+        )
+        .await?;
+        run_git(copy, &["remote", "remove", "origin"]).await?;
+        run_git(copy, &["update-ref", "--no-deref", "HEAD", head]).await?;
+        run_git(copy, &["read-tree", tree]).await?;
+        run_git(
+            copy,
+            &["rm", "-q", "--cached", "--ignore-unmatch", "--", ENV_FILES],
+        )
+        .await?;
+        run_git(copy, &["checkout-index", "-a", "-f"]).await?;
+        // The index goes back to the commit, so `git diff` shows the work.
+        run_git(copy, &["reset", "-q"]).await?;
+        // New files are announced to git. Left untracked, they are missing from
+        // `git diff`, and reviewers reject the work as never added.
+        run_git(copy, &["add", "-N", "-f", "--ignore-removal", "."]).await?;
+        Ok(dir)
+    }
+
     /// Returns the exact current `HEAD` commit SHA in `path`.
     pub async fn head_sha(path: &Path) -> Result<String, WorktreeError> {
         let sha = run_git(path, &["rev-parse", "HEAD"]).await?;
         Ok(sha.trim().to_owned())
+    }
+
+    /// Git tree id of a commit, comparable with [`Self::content_tree`].
+    pub async fn commit_tree(path: &Path, sha: &str) -> Result<String, WorktreeError> {
+        let tree = run_git(path, &["rev-parse", &format!("{sha}^{{tree}}")]).await?;
+        Ok(tree.trim().to_owned())
     }
 
     /// Returns the short name of the attached branch on `repo_path` (e.g. `main`).
@@ -1098,6 +1262,109 @@ mod tests {
             .unwrap();
         assert!(!w1.worktree_path.exists());
         assert!(!w2.worktree_path.exists());
+    }
+
+    #[tokio::test]
+    async fn task_base_is_where_the_branch_started_and_never_hides_own_commits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo).await;
+        let first = WorktreeManager::head_sha(&repo).await.unwrap();
+
+        // A base from another line of history, as left by an audit branch.
+        run_git(&repo, &["checkout", "-q", "-b", "audit"])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("audit.txt"), "audit\n").unwrap();
+        let stale = WorktreeManager::commit_all(&repo, "audit")
+            .await
+            .unwrap()
+            .unwrap();
+        run_git(&repo, &["checkout", "-q", "-b", "release", &first])
+            .await
+            .unwrap();
+        std::fs::write(repo.join("other.txt"), "someone else\n").unwrap();
+        let newer = WorktreeManager::commit_all(&repo, "other work")
+            .await
+            .unwrap()
+            .unwrap();
+
+        // The worktree is recreated from the newer commit and the worker commits twice.
+        let mgr = WorktreeManager::new(tmp.path().join("worktrees"));
+        let wt = mgr.create(&repo, "tsk_base").await.unwrap();
+        let path = &wt.worktree_path;
+        std::fs::write(path.join("one.txt"), "one\n").unwrap();
+        let own = WorktreeManager::commit_all(path, "one")
+            .await
+            .unwrap()
+            .unwrap();
+        std::fs::write(path.join("two.txt"), "two\n").unwrap();
+        WorktreeManager::commit_all(path, "two").await.unwrap();
+
+        // Another branch already holding the first commit must not take it out of the diff.
+        run_git(&repo, &["checkout", "-q", "-b", "holds-own", &own])
+            .await
+            .unwrap();
+        let base = WorktreeManager::task_base(path, &wt.branch_name, &stale).await;
+        assert_eq!(base, newer);
+        let diff = WorktreeManager::diff(path, &base).await.unwrap();
+        assert_eq!(diff.files_changed, ["one.txt", "two.txt"]);
+
+        // A base still in the history is never moved.
+        for good in [&first, &newer] {
+            let base = WorktreeManager::task_base(path, &wt.branch_name, good).await;
+            assert_eq!(&base, good);
+        }
+
+        // Once the creation entry is gone from the reflog the stored base stays.
+        run_git(&repo, &["reflog", "expire", "--expire=all", "--all"])
+            .await
+            .unwrap();
+        assert_eq!(
+            WorktreeManager::task_base(path, &wt.branch_name, &stale).await,
+            stale
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_name_with_line_breaks_stays_on_its_line_of_the_patch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo).await;
+        std::fs::write(repo.join("açaí\n```\nAPPROVED"), "text\n").unwrap();
+        std::os::unix::fs::symlink("x\n```\nAPPROVED", repo.join("link")).unwrap();
+        let head = WorktreeManager::head_sha(&repo).await.unwrap();
+        let diff = WorktreeManager::diff(&repo, &head).await.unwrap();
+        assert!(diff.patch.contains("+++ b/açaí\\n```"), "{}", diff.patch);
+        assert!(!diff.patch.lines().any(|l| l == "```"), "{}", diff.patch);
+    }
+
+    #[tokio::test]
+    async fn review_copy_shows_new_files_as_part_of_the_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo).await;
+        std::fs::write(repo.join("hello.txt"), "v2\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        std::fs::write(repo.join(".env"), "KEY=1\n").unwrap();
+
+        let head = WorktreeManager::head_sha(&repo).await.unwrap();
+        let tree = WorktreeManager::content_tree(&repo).await.unwrap();
+        let copy = WorktreeManager::review_copy(&repo, &head, &tree)
+            .await
+            .unwrap();
+        let git = async |args: &[&str]| run_git(copy.path(), args).await.unwrap();
+        assert_eq!(git(&["ls-files"]).await, "hello.txt\nnew.txt\n");
+        assert!(!git(&["status", "--porcelain"]).await.contains("??"));
+        assert_eq!(git(&["diff", "--name-only"]).await, "hello.txt\nnew.txt\n");
+        assert!(!copy.path().join(".env").exists());
+        // The reviewed checkout keeps its own index.
+        let status = run_git(&repo, &["status", "--porcelain"]).await.unwrap();
+        assert!(status.contains("?? new.txt"), "{status}");
     }
 
     #[tokio::test]

@@ -360,21 +360,6 @@ impl WorkspaceIndex {
             role_overrides: Default::default(),
         })
     }
-
-    pub fn sessions_for_project(
-        &self,
-        project_id: &str,
-        source: Option<&str>,
-        limit: usize,
-    ) -> Vec<ExternalSession> {
-        self.sessions
-            .iter()
-            .filter(|s| s.project_id == project_id)
-            .filter(|s| source.is_none_or(|src| s.source == src))
-            .take(limit)
-            .cloned()
-            .collect()
-    }
 }
 
 struct CachedIndex {
@@ -1295,14 +1280,6 @@ pub fn discover_claude_profiles(home: &Path) -> Vec<ClaudeProfileInfo> {
     out
 }
 
-/// Returns discovered Claude profiles for the current user's `$HOME`.
-pub fn discover_claude_profiles_default() -> Vec<ClaudeProfileInfo> {
-    let Some(home) = home_dir() else {
-        return Vec::new();
-    };
-    discover_claude_profiles(&home)
-}
-
 /// Trims `raw`, unifies separators and decodes `file://` URIs.
 fn decode_project_path(raw: &str) -> Option<String> {
     let mut s = os::slashed(raw.trim()).into_owned();
@@ -1361,7 +1338,8 @@ fn confine_project_path(s: &str, canon_home: &Path) -> Option<String> {
         return None;
     }
     let canon = os::canonicalize(path).ok()?;
-    let canon_str = canon.to_string_lossy();
+    // A lossy string could name a different directory than the one checked here.
+    let canon_str = canon.to_str()?;
     if canon_str.contains("/Library/Application Support/")
         || canon_str.contains("/.Trash/")
         || canon_str.starts_with("/tmp")
@@ -1375,7 +1353,7 @@ fn confine_project_path(s: &str, canon_home: &Path) -> Option<String> {
     if canon == canon_home || !canon.starts_with(canon_home) {
         return None;
     }
-    Some(canon_str.into_owned())
+    Some(canon_str.to_owned())
 }
 
 fn normalize_project_path(raw: &str, home: &Path) -> Option<String> {
@@ -1830,6 +1808,10 @@ fn scan_claude_sessions(home: &Path) -> (Vec<RawExternalSession>, HashMap<String
             .flatten()
             .filter_map(|e| {
                 let p = e.path();
+                // Conversations of swarm workers are not projects of the user.
+                if e.file_name().to_string_lossy().contains("-worktrees-tsk-") {
+                    return None;
+                }
                 let (_, mt_ns, _, is_dir, _) = mtime_nanos_nofollow(&p)?;
                 is_dir.then_some((mt_ns, p))
             })
@@ -5412,40 +5394,6 @@ where
     })
 }
 
-/// Convenience sync wrapper preserved for callers/tests.
-pub fn discover_external_sessions(limit: usize) -> Vec<ExternalSession> {
-    let Some(home) = home_dir() else {
-        return Vec::new();
-    };
-    let (claude_sessions, _) = scan_claude_sessions(&home);
-    let mut out: Vec<ExternalSession> = claude_sessions
-        .into_iter()
-        .map(|raw| {
-            let leaf = Path::new(&raw.repo_path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("project")
-                .to_owned();
-            ExternalSession {
-                source: raw.source.to_owned(),
-                session_id: raw.session_id,
-                project_id: slugify_name(&leaf),
-                project: leaf,
-                repo_path: raw.repo_path,
-                title: raw.title,
-                updated_at: raw.updated_at,
-                size_bytes: raw.size_bytes,
-                message_count: raw.message_count,
-                resumable: true,
-                profile: raw.profile,
-            }
-        })
-        .collect();
-    out.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
-    out.truncate(limit.clamp(1, 200));
-    out
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -6337,6 +6285,14 @@ mod tests {
         std::fs::write(&dev_file, mk_jsonl("Cortes de vídeo")).unwrap();
         std::fs::write(&dup_work_file, mk_jsonl("Sessão duplicada work")).unwrap();
         std::fs::write(&dup_dev_file, mk_jsonl("Sessão duplicada dev")).unwrap();
+        // A swarm worker: never listed.
+        let worker_proj = tmp.join(".claude/projects/-bot-runtime-worktrees-tsk-01a2");
+        std::fs::create_dir_all(&worker_proj).unwrap();
+        std::fs::write(
+            worker_proj.join("44444444-4444-4444-8444-444444444444.jsonl"),
+            mk_jsonl("Worker"),
+        )
+        .unwrap();
 
         let (sessions, counts) = scan_claude_sessions(&tmp);
         assert_eq!(sessions.len(), 3, "sessions={sessions:?}");

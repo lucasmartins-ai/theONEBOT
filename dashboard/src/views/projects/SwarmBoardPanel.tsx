@@ -319,7 +319,8 @@ export function SwarmBoardPanel({
       followOffByHand.current = false;
       setFollow(true);
     } catch (err) {
-      setDraft(trimmed);
+      // Keep what was typed while the send was failing.
+      setDraft((current) => (current ? `${trimmed}\n${current}` : trimmed));
       setPostError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
