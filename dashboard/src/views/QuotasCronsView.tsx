@@ -22,6 +22,7 @@ import {
   type TriggerItem,
 } from '../api/client';
 import { getLocale, useT } from '../i18n';
+import { cacheShare, quotaLevel } from '../utils/tokenUsage';
 import { quotasMsg } from '../i18n/messages/quotas';
 import { categorizeCron, friendlyCronStatus } from '../utils/humanize';
 
@@ -53,7 +54,8 @@ const CIRCUIT_LABEL = {
   OPEN: 'circuitDown',
 } as const;
 
-const ROUTE_WORDS: Record<string, 'routeSubscriptionFirst' | 'routeRoundRobin'> = {
+const ROUTE_WORDS: Record<string, 'routeSubscriptionFirst' | 'routeRoundRobin' | 'routeDilute'> = {
+  dilute_quota: 'routeDilute',
   subscription_first: 'routeSubscriptionFirst',
   round_robin: 'routeRoundRobin',
 };
@@ -277,12 +279,12 @@ export function QuotasCronsView({
               <div className="neu-well p-3">
                 <div className="text-2xs lb-text-muted">{t('cacheHit')}</div>
                 <div className="mt-1 text-xl font-semibold tabular-nums">
-                  {Math.round(telemetry.window_24h.cache_hit_ratio * 100)}%
+                  {cacheShare(telemetry.window_24h.tokens_in, telemetry.window_24h.cache_read_tokens)}
                 </div>
                 <div className="mt-0.5 text-2xs lb-text-dim tabular-nums">
                   {t('cachedTok', {
                     k: fmtK(telemetry.window_24h.cache_read_tokens),
-                    pct: Math.round(telemetry.window_7d.cache_hit_ratio * 100),
+                    pct: cacheShare(telemetry.window_7d.tokens_in, telemetry.window_7d.cache_read_tokens),
                   })}
                 </div>
               </div>
@@ -323,6 +325,13 @@ export function QuotasCronsView({
                 </div>
               </div>
             </div>
+            <p className="mt-3 text-xs lb-text-muted tabular-nums">
+              {t('tokenDetail', {
+                input: fmtK(telemetry.window_24h.tokens_in),
+                output: fmtK(telemetry.window_24h.tokens_out),
+                written: telemetry.window_24h.cache_write_tokens == null ? '—' : fmtK(telemetry.window_24h.cache_write_tokens),
+              })}
+            </p>
           </section>
         )}
 
@@ -411,6 +420,7 @@ export function QuotasCronsView({
               </button>
             )}
           </div>
+          <p className="mb-3 text-xs lb-text-muted">{t('softLimits')}</p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {slots.map((s) => (
               <div key={s.slot_id} className="neu-card rounded-2xl p-4">
@@ -430,16 +440,39 @@ export function QuotasCronsView({
                   </span>
                 </div>
 
-                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs lb-text-muted tabular-nums">
-                  <span>
-                    {t('callsIn', {
-                      n: s.window_5h_call_cap
-                        ? `${s.calls_5h ?? 0}/${s.window_5h_call_cap}`
-                        : (s.calls_5h ?? 0),
-                      h: 5,
-                    })}
-                  </span>
-                  <span>{t('callsIn', { n: s.calls_24h ?? 0, h: 24 })}</span>
+                <div className="mt-3 space-y-2 text-xs tabular-nums">
+                  {([
+                    [t('calls5'), s.calls_5h, s.window_5h_call_cap],
+                    [t('calls24'), s.calls_24h, s.daily_call_cap],
+                    [t('token24'), s.tokens_24h, s.daily_token_cap],
+                    [t('spendToday'), s.spent_today_usd, s.daily_cap_usd],
+                  ] as const).map(([label, used, cap], index) => {
+                    const level = quotaLevel(used, cap);
+                    if (index === 3 && !cap && !used) return null;
+                    const format = (value: number) => value.toLocaleString(getLocale(), index === 3 ? { minimumFractionDigits: 2, maximumFractionDigits: 4 } : {});
+                    return (
+                      <div key={label}>
+                        <div className="flex flex-wrap justify-between gap-x-2">
+                          <span className="lb-text-muted">{label}</span>
+                          <span className={level?.reached ? 'font-semibold text-[var(--lb-danger)]' : ''}>
+                            {used == null ? '—' : format(used)}{cap && cap > 0 ? ' / ' + format(cap) : ' · ' + t('noTarget')}
+                          </span>
+                        </div>
+                        {level?.reached && <span className="font-semibold">{t('reached')}</span>}
+                        {level && (
+                          <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
+                            aria-valuenow={level.width} className="mt-1 h-1.5 overflow-hidden rounded-full bg-current/10">
+                            <div className="h-full rounded-full" style={{
+                              width: level.width + '%',
+                              backgroundColor: level.reached ? 'var(--lb-danger)' : level.near ? 'var(--lb-warning, #c88a20)' : 'var(--lb-accent-text)',
+                            }} />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="mt-3 text-2xs lb-text-muted tabular-nums">
                   {s.cooldown_remaining_secs ? (
                     <span className="text-[var(--lb-accent-text)]">
                       {t('backIn', { s: s.cooldown_remaining_secs })}

@@ -890,6 +890,8 @@ async fn list_slots(State(st): State<DaemonState>) -> Result<Json<Value>, (Statu
             "max_concurrency": spec.max_concurrency,
             "in_flight": active,
             "window_5h_call_cap": spec.window_5h_call_cap,
+            "daily_call_cap": spec.daily_call_cap,
+            "daily_token_cap": spec.daily_token_cap,
             "calls_5h": sw.map_or(0, |w| w.calls_5h),
             "tokens_5h": sw.map_or(0, |w| w.tokens_5h),
             "calls_24h": sw.map_or(0, |w| w.calls_24h),
