@@ -2,9 +2,9 @@
 
 [Português](README.pt-BR.md) · [Back to the README](../README.md) · [Changelog](../CHANGELOG.md)
 
-theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. Everything stays on your computer. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
+theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. theONEBOT stores its data on your computer and sends no telemetry of its own; the CLIs send your prompts to their vendors. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
 
-> **Status:** early (v0.6.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
+> **Status:** early (v0.7.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
 
 **Contents:** [Core promises](#core-promises) · [Install](#install) · [How it works](#how-it-works) · [Connect WhatsApp](#connect-whatsapp) · [What it does](#what-it-does) · [What it does not do](#what-it-does-not-do) · [On Windows](#on-windows) · [Run from source](#run-from-source) · [Security](#security)
 
@@ -153,6 +153,8 @@ Full environment variables, Whisper setup and troubleshooting are in [docs/WHATS
 - **Ship Apple/Microsoft code-signed binaries yet.** First launch shows an OS security prompt; verify downloads against `SHA256SUMS.txt`.
 
 ### What does connect to the internet
+
+theONEBOT sends no analytics, crash reports or update checks. These do connect:
 
 - **The CLIs.** Prompts you send go to the vendor of the CLI that answers. Those CLIs may also send their own telemetry unless you turn it off in each CLI's settings. For Claude Code, set `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1` in the `env` block of its settings (its docs note this can make Remote Control unavailable).
 - **What agents run.** Shell commands you allow, scripts, browser tools and MCP servers you configure can reach any address.

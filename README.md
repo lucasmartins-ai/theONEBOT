@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.6.0)</b></a> ·
+  <a href="https://github.com/lucasmartins-ai/theONEBOT/releases/latest"><b>Download (v0.7.0)</b></a> ·
   <a href="#install">Install</a> ·
   <a href="docs/MANUAL.md">Manual</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
@@ -23,9 +23,9 @@
 
 <p align="center"><sub>Sample projects and chats.</sub></p>
 
-theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. Everything stays on your computer. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
+theONEBOT is a small desktop app with a local Rust daemon behind it. It launches the official coding CLIs you installed and signed into, keeps one list of their sessions, routes around rate limits, and shows what each agent is doing, what it changed and what waits for your approval. theONEBOT stores its data on your computer and sends no telemetry of its own; the CLIs send your prompts to their vendors. Your phone can reach it over your own Tailscale network, or over WhatsApp when running from source on macOS and Linux.
 
-> **Status:** early (v0.6.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
+> **Status:** early (v0.7.0). macOS is the platform used every day. The Windows and Linux packages are installed, opened and removed by an automated test, but nobody has used them day to day yet: please report what breaks.
 
 ## Why theONEBOT
 
@@ -67,15 +67,7 @@ Prefer the source? With [Rust](https://rustup.rs) installed, clone the repositor
 
 ## What does connect to the internet
 
-theONEBOT sends no analytics, crash reports or update checks. These do connect:
-
-- **The CLIs,** to their vendors, with the prompts you send. They may also send their own telemetry.
-- **What agents run:** shell commands you allow, scripts, browser tools and MCP servers.
-- **Features you turn on:** HTTP API models, the WhatsApp bridge and Tailscale phone access.
-- **A second Claude profile,** if you configure one: a short usage check when you open the limits panel.
-- **The Windows installer,** to download WebView2 if it is missing.
-
-[Full details](docs/MANUAL.md#what-does-connect-to-the-internet).
+See [what connects to the internet](docs/MANUAL.md#what-does-connect-to-the-internet).
 
 ## Português
 
