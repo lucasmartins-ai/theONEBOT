@@ -1,9 +1,18 @@
 # Push a tag like v0.1.0 to test it, build every installer and attach them to a
 # DRAFT release. A person reads the draft and presses Publish.
 #
-# If a system had no runner or its build broke, the draft holds the other
-# packages and lists what is missing. Build the rest later, from the tag itself:
-#   gh workflow run release.yml --ref v0.1.0 -f tag=v0.1.0 -f target=aarch64-apple-darwin
+# The tests must pass on all three systems, or there is no draft. If a system has
+# no runner for them, re-run this run's unfinished jobs when the runner is back.
+# If the packaging of a system failed or lost its runner, the draft holds the other
+# packages and lists what is missing. Cancelling the whole run gives no draft.
+# The draft waits for every packaging job to end: a job still queued for a runner
+# delays it until the runner takes it or GitHub gives up on the job.
+# Build one missing target later, from the tag itself:
+#   gh workflow run release.yml --ref v0.7.0 -f tag=v0.7.0 -f target=aarch64-apple-darwin
+# A run from any other ref is refused: ci.yml and desktop.yml check out the commit
+# that started the run, so only then are the tested and the packaged code the same.
+# So a tag from before this file cannot be rebuilt here; it needs a new version.
+# If the tag moves after the run starts, the draft is not touched.
 name: release
 
 on:
@@ -29,20 +38,24 @@ concurrency:
 
 jobs:
   check:
-    name: Tag matches the app version
+    name: Tag is ready to build
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
-      # The called workflows check out the ref that started this run. Any other
-      # ref would attach packages that were not built from the tag.
       - name: Run started from the tag
         run: |
           test "$GITHUB_REF" = "refs/tags/$TAG" || {
             echo "started from $GITHUB_REF; run it from the tag: --ref $TAG" >&2; exit 1; }
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Commit that is tested and built
+        id: commit
+        run: echo "sha=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
 
       - name: Tag matches the app version
         run: |
@@ -53,14 +66,31 @@ jobs:
     needs: check
     uses: ./.github/workflows/ci.yml
 
-  package:
+  build:
     needs: check
     uses: ./.github/workflows/desktop.yml
     with:
       target: ${{ inputs.target }}
 
+  # One job without a runner makes the whole build "cancelled", even when the other
+  # systems uploaded packages. This job turns that into a failure, which draft accepts.
+  package:
+    name: Packaging result
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every target was packaged
+        env:
+          RESULT: ${{ needs.build.result }}
+        run: |
+          echo "build result: $RESULT"
+          test "$RESULT" = success
+
   draft:
-    needs: [tests, package]
+    needs: [check, tests, package]
     # Tests must pass. Packaging may fail on some systems: the draft gets the rest.
     if: ${{ !cancelled() && needs.tests.result == 'success' && (needs.package.result == 'success' || needs.package.result == 'failure') }}
     runs-on: ubuntu-latest
@@ -70,7 +100,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      SHA: ${{ needs.check.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -95,17 +126,51 @@ jobs:
             exit 1
           fi
 
+          # The packages and tests are from $SHA, so the tag must still point to it.
+          tag_sha="$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)"
+          if [[ "$tag_sha" != "$SHA" ]]; then
+            echo "tag $TAG moved from $SHA to $tag_sha; start a new run" >&2
+            exit 1
+          fi
+
           # Empty: no release yet. A published release is never changed.
           is_draft="$(gh release list --limit 1000 --json tagName,isDraft \
             --jq '.[] | select(.tagName == env.TAG) | .isDraft')"
           case "$is_draft" in
-            "") cp "../docs/releases/$TAG.md" ../notes.md ;;
+            "")
+              cp "../docs/releases/$TAG.md" ../notes.md
+              printf '\n%s\n' "<!-- built-from: $SHA -->" >> ../notes.md
+              ;;
             true)
+              # Packages from another commit, or from an unknown one, are never mixed
+              # with these. Without the mark only a draft with no files is used.
+              gh release view "$TAG" --json body --jq .body > ../old.md
+              files="$(gh release view "$TAG" --json assets --jq '.assets | length')"
+              old_sha="$(sed -n 's/.*<!-- built-from: \([0-9a-f]*\) -->.*/\1/p' ../old.md | head -1)"
+              if [[ -z "$old_sha" && "$files" == 0 ]]; then
+                printf '\n%s\n' "<!-- built-from: $SHA -->" >> ../old.md
+              elif [[ "$old_sha" != "$SHA" ]]; then
+                echo "the draft's files are from ${old_sha:-an unknown commit}, not $SHA;" \
+                  "delete the draft and build every target again" >&2
+                exit 1
+              fi
               # Keep the draft's other packages and any edits to its text, but
               # drop the old note about missing packages.
-              gh release download "$TAG" --skip-existing
-              gh release view "$TAG" --json body --jq .body |
-                sed '/<!-- missing-packages -->/,/<!-- \/missing-packages -->/d' > ../notes.md
+              # An upload that broke off can leave an empty file that cannot be
+              # downloaded. Remove those and take only the complete files.
+              gh release view "$TAG" --json assets \
+                --jq '.assets[] | select(.state != "uploaded") | .name' > ../broken.txt
+              while read -r file; do
+                gh release delete-asset "$TAG" "$file" --yes < /dev/null
+              done < ../broken.txt
+              assets="$(gh release view "$TAG" --json assets \
+                --jq '.assets[] | select(.state == "uploaded") | .name')"
+              # The download fails on a draft with no files, so skip it there.
+              if [[ -n "$assets" ]]; then
+                gh release download "$TAG" --skip-existing
+              fi
+              sed '/<!-- missing-packages -->/,/<!-- \/missing-packages -->/d' \
+                ../old.md > ../notes.md
               ;;
             *) echo "$TAG is already published, or has more than one release" >&2; exit 1 ;;
           esac
@@ -114,11 +179,43 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+          # $1: file with the text of the block that goes after the release notes.
+          with_block() {
+            cat ../notes.md
+            printf '\n%s\n' "<!-- missing-packages -->"
+            cat "$1"
+            echo "<!-- /missing-packages -->"
+          }
+
+          # Until every upload is confirmed the draft says it is incomplete, so a
+          # failed upload never leaves a wrong list of missing packages.
+          printf '%s\n' "## Upload not finished" \
+            "Do not publish: some packages may not be attached. Re-run the draft job." > ../block.md
+          with_block ../block.md > ../body.md
+          if [[ -z "$is_draft" ]]; then
+            gh release create "$TAG" --draft --verify-tag \
+              --title "theONEBOT $TAG" --notes-file ../body.md
+          else
+            gh release edit "$TAG" --draft --notes-file ../body.md
+            # The old checksums go first: better none than wrong ones.
+            if grep -qxF SHA256SUMS.txt <<< "$assets"; then
+              gh release delete-asset "$TAG" SHA256SUMS.txt --yes
+            fi
+          fi
+          gh release upload "$TAG" --clobber -- "${built[@]}"
+          gh release upload "$TAG" --clobber -- SHA256SUMS.txt
+
+          # What is missing comes from the files the draft really has.
           # File names come from apps/desktop/scripts/package.sh.
+          attached="$(gh release view "$TAG" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | .name')"
+          for file in "${built[@]}" SHA256SUMS.txt; do
+            grep -qxF -e "$file" <<< "$attached" || { echo "$file is not on the draft" >&2; exit 1; }
+          done
           version="${TAG#v}"
           missing=""
           while read -r target file; do
-            [[ -f "$file" ]] || missing+="- \`$target\`: \`$file\`"$'\n'
+            grep -qxF -e "$file" <<< "$attached" || missing+="- \`$target\`: \`$file\`"$'\n'
           done <<LIST
           aarch64-apple-darwin theONEBOT-$version-macos-apple-silicon.dmg
           x86_64-apple-darwin theONEBOT-$version-macos-intel.dmg
@@ -129,14 +226,10 @@ jobs:
           LIST
           if [[ -n "$missing" ]]; then
             echo "::warning::Draft $TAG is missing packages; the release notes list them"
-            printf '\n%s\n' "<!-- missing-packages -->" "## Missing packages" \
-              "These were not built for this release:" "$missing<!-- /missing-packages -->" >> ../notes.md
-          fi
-
-          if [[ -z "$is_draft" ]]; then
-            gh release create "$TAG" --draft --verify-tag \
-              --title "theONEBOT $TAG" --notes-file ../notes.md -- *
+            printf '%s\n' "## Missing packages" \
+              "These were not built for this release:" "" "${missing%$'\n'}" > ../block.md
+            with_block ../block.md > ../body.md
           else
-            gh release upload "$TAG" --clobber -- "${built[@]}" SHA256SUMS.txt
-            gh release edit "$TAG" --draft --notes-file ../notes.md
+            cp ../notes.md ../body.md
           fi
+          gh release edit "$TAG" --draft --notes-file ../body.md
