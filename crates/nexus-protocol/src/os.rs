@@ -319,7 +319,39 @@ struct ProcessRow {
     started: String,
 }
 
-#[cfg(unix)]
+/// `ps` prints whole seconds of CPU here, too coarse for two looks close together.
+#[cfg(target_os = "linux")]
+fn process_table() -> Option<Vec<ProcessRow>> {
+    // SAFETY: plain system call without pointers.
+    let hz = u32::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|&hz| hz > 0)?;
+    let rows = std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().as_encoded_bytes()[0].is_ascii_digit())
+        .filter_map(|e| std::fs::read(e.path().join("stat")).ok())
+        .filter_map(|stat| parse_proc_stat(&String::from_utf8_lossy(&stat), hz))
+        .collect();
+    Some(rows)
+}
+
+/// A line of `/proc/<pid>/stat`, whose times count `hz` ticks a second.
+#[cfg(all(unix, any(target_os = "linux", test)))]
+fn parse_proc_stat(stat: &str, hz: u32) -> Option<ProcessRow> {
+    // The program's name is in parentheses and may hold spaces and parentheses.
+    let (head, rest) = stat.rsplit_once(") ")?;
+    let cols: Vec<&str> = rest.split_whitespace().collect();
+    let ticks = cols.get(11)?.parse::<u64>().ok()? + cols.get(12)?.parse::<u64>().ok()?;
+    Some(ProcessRow {
+        pid: head.split_once(' ')?.0.parse().ok()?,
+        parent: cols.get(1)?.parse().ok()?,
+        cpu: std::time::Duration::from_secs(ticks) / hz,
+        started: (*cols.get(19)?).to_owned(),
+    })
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn process_table() -> Option<Vec<ProcessRow>> {
     let out = Command::new("ps")
         .args(["-axo", "pid=,ppid=,time=,lstart="])
@@ -343,7 +375,7 @@ fn process_table() -> Option<Vec<ProcessRow>> {
 }
 
 /// `[[dd-]hh:]mm:ss[.cc]`, as `ps` prints CPU time.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn parse_cpu_time(text: &str) -> Option<std::time::Duration> {
     let (days, clock) = match text.split_once('-') {
         Some((d, rest)) => (d.parse::<u32>().ok()?, rest),
@@ -700,13 +732,25 @@ mod tests {
     #[test]
     fn cpu_time_and_process_tree_are_read_from_the_process_table() {
         use std::time::Duration;
-        assert_eq!(parse_cpu_time("0:01.50"), Some(Duration::from_millis(1500)));
-        assert_eq!(parse_cpu_time("01:02:03"), Some(Duration::from_secs(3723)));
-        assert_eq!(
-            parse_cpu_time("1-00:00:01"),
-            Some(Duration::from_secs(86_401))
-        );
-        assert_eq!(parse_cpu_time("?"), None);
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(parse_cpu_time("0:01.50"), Some(Duration::from_millis(1500)));
+            assert_eq!(parse_cpu_time("01:02:03"), Some(Duration::from_secs(3723)));
+            assert_eq!(
+                parse_cpu_time("1-00:00:01"),
+                Some(Duration::from_secs(86_401))
+            );
+            assert_eq!(parse_cpu_time("?"), None);
+        }
+        let stat = "42 (a) b (c) S 7 42 42 0 -1 4194560 9 0 0 0 123 27 0 0 20 0 1 0 98765 1 2";
+        let read = parse_proc_stat(stat, 100).unwrap();
+        assert_eq!((read.pid, read.parent, read.started.as_str()), (42, 7, "98765"));
+        assert_eq!(read.cpu, Duration::from_millis(1500));
+        // The real table holds this process, below the one that started it.
+        let me = std::process::id();
+        let table = process_table().unwrap();
+        let mine = table.iter().find(|r| r.pid == me).unwrap();
+        assert!(mine.parent > 0 && !mine.started.is_empty());
         let row = |pid, parent, started: &str| ProcessRow {
             pid,
             parent,
