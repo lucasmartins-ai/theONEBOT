@@ -54,6 +54,16 @@ pub fn home_var() -> Result<String, std::env::VarError> {
     std::env::var("HOME")
 }
 
+/// `~/x` inside the home folder. Anything else stays as it is.
+pub fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Ok(home) = home_var()
+    {
+        return format!("{home}/{rest}");
+    }
+    path.to_owned()
+}
+
 /// `std::fs::canonicalize` without the `\\?\` prefix Windows adds. `cmd.exe`
 /// refuses such a path as its folder and the CLIs name project folders after the
 /// plain one. Every path check must use this one function: a plain path never
@@ -104,6 +114,30 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     }
     #[cfg(not(windows))]
     Command::new(program)
+}
+
+/// [`command`] for work nobody is waiting in front of: on macOS the program and
+/// everything it starts give way to the apps in use. It keeps its process id.
+pub fn background_command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg(target_os = "macos")]
+    if is_installed(program.as_ref()) {
+        let mut cmd = Command::new("/usr/sbin/taskpolicy");
+        cmd.args(["-c", "utility"]).arg(program);
+        return cmd;
+    }
+    command(program)
+}
+
+/// `taskpolicy` reports a missing program as its own exit code, which would hide
+/// that a CLI is not installed.
+#[cfg(target_os = "macos")]
+fn is_installed(program: &OsStr) -> bool {
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        return path.is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|dirs| std::env::split_paths(&dirs).any(|d| d.join(path).is_file()))
 }
 
 /// Keeps a console child of a windowed app from opening a console.
@@ -276,6 +310,226 @@ pub fn kill_group(pid: Option<u32>) {
     }
 }
 
+#[cfg(unix)]
+struct ProcessRow {
+    pid: u32,
+    parent: u32,
+    cpu: std::time::Duration,
+    /// With the id it names one process: ids are reused.
+    started: String,
+}
+
+/// `ps` prints whole seconds of CPU here, too coarse for two looks close together.
+#[cfg(target_os = "linux")]
+fn process_table() -> Option<Vec<ProcessRow>> {
+    // SAFETY: plain system call without pointers.
+    let hz = u32::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+        .ok()
+        .filter(|&hz| hz > 0)?;
+    let rows = std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().as_encoded_bytes()[0].is_ascii_digit())
+        .filter_map(|e| std::fs::read(e.path().join("stat")).ok())
+        .filter_map(|stat| parse_proc_stat(&String::from_utf8_lossy(&stat), hz))
+        .collect();
+    Some(rows)
+}
+
+/// A line of `/proc/<pid>/stat`, whose times count `hz` ticks a second.
+#[cfg(all(unix, any(target_os = "linux", test)))]
+fn parse_proc_stat(stat: &str, hz: u32) -> Option<ProcessRow> {
+    // The program's name is in parentheses and may hold spaces and parentheses.
+    let (head, rest) = stat.rsplit_once(") ")?;
+    let cols: Vec<&str> = rest.split_whitespace().collect();
+    let ticks = cols.get(11)?.parse::<u64>().ok()? + cols.get(12)?.parse::<u64>().ok()?;
+    Some(ProcessRow {
+        pid: head.split_once(' ')?.0.parse().ok()?,
+        parent: cols.get(1)?.parse().ok()?,
+        cpu: std::time::Duration::from_secs(ticks) / hz,
+        started: (*cols.get(19)?).to_owned(),
+    })
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_table() -> Option<Vec<ProcessRow>> {
+    let out = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,time=,lstart="])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let rows = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            Some(ProcessRow {
+                pid: cols.next()?.parse().ok()?,
+                parent: cols.next()?.parse().ok()?,
+                cpu: parse_cpu_time(cols.next()?)?,
+                started: cols.collect::<Vec<_>>().join(" "),
+            })
+        })
+        .collect();
+    Some(rows)
+}
+
+/// `[[dd-]hh:]mm:ss[.cc]`, as `ps` prints CPU time.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parse_cpu_time(text: &str) -> Option<std::time::Duration> {
+    let (days, clock) = match text.split_once('-') {
+        Some((d, rest)) => (d.parse::<u32>().ok()?, rest),
+        None => (0, text),
+    };
+    let mut secs = 0.0_f64;
+    for part in clock.split(':') {
+        secs = secs * 60.0 + part.parse::<f64>().ok()?;
+    }
+    std::time::Duration::try_from_secs_f64(secs + f64::from(days) * 86_400.0).ok()
+}
+
+/// Every process below `roots`, which are not included.
+#[cfg(unix)]
+fn below<'t>(table: &'t [ProcessRow], roots: &[u32]) -> Vec<&'t ProcessRow> {
+    let mut seen: std::collections::HashSet<u32> = roots.iter().copied().collect();
+    let mut parents = roots.to_vec();
+    let mut found = Vec::new();
+    while let Some(parent) = parents.pop() {
+        for row in table.iter().filter(|r| r.parent == parent) {
+            if seen.insert(row.pid) {
+                parents.push(row.pid);
+                found.push(row);
+            }
+        }
+    }
+    found
+}
+
+/// The programs a child started. It remembers them, because one whose parent
+/// ended no longer shows whose it was. Empty on Windows, where [`ProcessTree`]
+/// keeps track.
+#[derive(Debug, Default)]
+pub struct StartedPrograms {
+    #[cfg(unix)]
+    seen: std::collections::HashMap<u32, String>,
+}
+
+impl StartedPrograms {
+    /// Looks again and returns the CPU time each one has used. `None` when the
+    /// system cannot tell.
+    pub fn cpu(
+        &mut self,
+        child: Option<u32>,
+    ) -> Option<std::collections::HashMap<u32, std::time::Duration>> {
+        #[cfg(unix)]
+        return process_table().map(|table| {
+            self.find(&table, child)
+                .iter()
+                .map(|r| (r.pid, r.cpu))
+                .collect()
+        });
+        #[cfg(not(unix))]
+        {
+            let _ = child;
+            None
+        }
+    }
+
+    #[cfg(unix)]
+    fn find<'t>(&mut self, table: &'t [ProcessRow], child: Option<u32>) -> Vec<&'t ProcessRow> {
+        let mut found: Vec<&ProcessRow> = table
+            .iter()
+            .filter(|r| self.seen.get(&r.pid) == Some(&r.started))
+            .collect();
+        let roots: Vec<u32> = found.iter().map(|r| r.pid).chain(child).collect();
+        found.extend(below(table, &roots));
+        found.retain(|r| Some(r.pid) != child);
+        self.seen = found.iter().map(|r| (r.pid, r.started.clone())).collect();
+        found
+    }
+
+    /// Kills `child`, when it is still a child of this process, and everything it
+    /// started, including what moved to a process group of its own, which
+    /// [`kill_group`] misses.
+    #[cfg(unix)]
+    pub fn kill(&mut self, child: Option<u32>) {
+        let Some(table) = process_table() else {
+            return;
+        };
+        let ours = std::process::id();
+        let child = child.filter(|&c| table.iter().any(|r| r.pid == c && r.parent == ours));
+        // The child goes first, so it cannot start anything new meanwhile.
+        signal_all(
+            child
+                .into_iter()
+                .chain(self.find(&table, child).iter().map(|r| r.pid)),
+            libc::SIGKILL,
+        );
+    }
+}
+
+#[cfg(unix)]
+fn signal_all(pids: impl Iterator<Item = u32>, signal: i32) {
+    for pid in pids
+        .filter_map(|p| i32::try_from(p).ok())
+        .filter(|&p| p > 1)
+    {
+        // SAFETY: plain system call on a process listed a moment ago.
+        unsafe {
+            libc::kill(pid, signal);
+        }
+    }
+}
+
+/// Whether a line of `ps` holds `args` up to the end of its last argument.
+#[cfg(unix)]
+fn has_args(line: &str, args: &str) -> bool {
+    line.match_indices(args).any(|(at, _)| {
+        line[at + args.len()..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+    })
+}
+
+/// Kills every program started with one of `args` in its command line whose
+/// parent is gone, and everything below it. Returns how many such programs.
+#[cfg(unix)]
+pub fn kill_orphans_started_with(args: &[String]) -> usize {
+    let out = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .env("LC_ALL", "C")
+        .output();
+    // In a container this process may be number 1, the parent of its own workers.
+    let (Ok(out), true) = (out, std::process::id() != 1) else {
+        return 0;
+    };
+    let orphans: Vec<u32> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| args.iter().any(|a| has_args(line, a)))
+        .filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            let pid = cols.next()?.parse().ok()?;
+            (cols.next()? == "1").then_some(pid)
+        })
+        .collect();
+    // Each one is stopped before its children are listed, so none starts unseen.
+    let mut all = orphans.clone();
+    let mut next = orphans.clone();
+    while !next.is_empty() {
+        signal_all(next.iter().copied(), libc::SIGSTOP);
+        let table = process_table().unwrap_or_default();
+        next = below(&table, &all)
+            .iter()
+            .map(|r| r.pid)
+            .filter(|pid| !all.contains(pid))
+            .collect();
+        all.extend(&next);
+    }
+    signal_all(all.into_iter(), libc::SIGKILL);
+    orphans.len()
+}
+
 #[cfg(windows)]
 impl Drop for ProcessTree {
     fn drop(&mut self) {
@@ -431,6 +685,25 @@ mod tests {
         assert!(command("cmd").get_program().to_string_lossy().to_lowercase().ends_with("cmd.exe"));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_work_and_what_it_starts_run_below_the_apps_in_use() {
+        let grandchild = |mut cmd: Command| -> i32 {
+            let out = cmd.args(["-c", "sh -c 'ps -o pri= -p $$'; :"]).output();
+            let text = String::from_utf8(out.unwrap().stdout).unwrap();
+            text.trim().parse().unwrap()
+        };
+        // What an app in use runs at (`BASEPRI_DEFAULT`). Not the caller's own level: a CI
+        // runner or a daemon may already be lowered, and then both would be equal.
+        const APPS_IN_USE: i32 = 31;
+        let (lowered, caller) = (grandchild(background_command("sh")), grandchild(command("sh")));
+        assert!(lowered < APPS_IN_USE, "lowered {lowered}, caller {caller}");
+        for missing in ["nexus-no-such-cli", "/nonexistent/claude"] {
+            let error = background_command(missing).spawn().unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{missing}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn killing_a_group_takes_the_grandchild_and_spares_the_caller() {
@@ -457,5 +730,58 @@ mod tests {
         assert!(tree.job.is_some());
         drop(tree);
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cpu_time_and_process_tree_are_read_from_the_process_table() {
+        use std::time::Duration;
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(parse_cpu_time("0:01.50"), Some(Duration::from_millis(1500)));
+            assert_eq!(parse_cpu_time("01:02:03"), Some(Duration::from_secs(3723)));
+            assert_eq!(
+                parse_cpu_time("1-00:00:01"),
+                Some(Duration::from_secs(86_401))
+            );
+            assert_eq!(parse_cpu_time("?"), None);
+        }
+        let stat = "42 (a) b (c) S 7 42 42 0 -1 4194560 9 0 0 0 123 27 0 0 20 0 1 0 98765 1 2";
+        let read = parse_proc_stat(stat, 100).unwrap();
+        assert_eq!((read.pid, read.parent, read.started.as_str()), (42, 7, "98765"));
+        assert_eq!(read.cpu, Duration::from_millis(1500));
+        // The real table holds this process, below the one that started it.
+        let me = std::process::id();
+        let table = process_table().unwrap();
+        let mine = table.iter().find(|r| r.pid == me).unwrap();
+        assert!(mine.parent > 0 && !mine.started.is_empty());
+        let row = |pid, parent, started: &str| ProcessRow {
+            pid,
+            parent,
+            cpu: Duration::ZERO,
+            started: started.into(),
+        };
+        let orphan = "  7     1 claude --resume 0199 --add-dir /w/task -p";
+        assert!(has_args(orphan, "--resume 0199 --add-dir /w/task"));
+        assert!(has_args(orphan, "/w/task -p"));
+        assert!(!has_args(orphan, "--resume 0199 --add-dir /w/ta"));
+        let mut programs = StartedPrograms::default();
+        let mut find = |table: &[ProcessRow], child| {
+            let mut pids: Vec<u32> = programs.find(table, child).iter().map(|r| r.pid).collect();
+            pids.sort_unstable();
+            pids
+        };
+        let table = [
+            row(10, 1, "a"),
+            row(11, 10, "a"),
+            row(12, 11, "a"),
+            row(20, 1, "a"),
+        ];
+        assert_eq!(find(&table, Some(10)), [11, 12]);
+        // The child and 11 ended: 12 is still known, and brings what it started.
+        let table = [row(12, 1, "a"), row(13, 12, "b"), row(20, 1, "a")];
+        assert_eq!(find(&table, None), [12, 13]);
+        // The same id used again by someone else.
+        assert!(find(&[row(12, 1, "c")], None).is_empty());
     }
 }

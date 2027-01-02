@@ -130,6 +130,8 @@ async fn fragmented_tool_input_thinking_and_cache_usage() {
         max_tokens: Some(64),
         temperature: Some(0.2),
         cli_session: None,
+        audit_root: None,
+        review_copy: false,
     };
     let events = run(&mock, &req).await.unwrap();
     let r = ChatResponse::from_events(&events);

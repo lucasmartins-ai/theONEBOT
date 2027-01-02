@@ -877,57 +877,44 @@ pub fn tokenize_fuzzy(input: &str) -> Vec<String> {
     tokens
 }
 
-pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
-    let a_bytes = a.as_bytes();
-    let b_bytes = b.as_bytes();
-    let n = a_bytes.len();
-    let m = b_bytes.len();
-    if n == 0 {
-        return m;
-    }
-    if m == 0 {
-        return n;
-    }
-    let mut d = vec![vec![0usize; m + 1]; n + 1];
-    for (i, row) in d.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in d[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=n {
-        for j in 1..=m {
-            let cost = usize::from(a_bytes[i - 1] != b_bytes[j - 1]);
-            let del = d[i - 1][j] + 1;
-            let ins = d[i][j - 1] + 1;
-            let sub = d[i - 1][j - 1] + cost;
-            let mut best = del.min(ins).min(sub);
-            if i > 1
-                && j > 1
-                && a_bytes[i - 1] == b_bytes[j - 2]
-                && a_bytes[i - 2] == b_bytes[j - 1]
-            {
+const LONGEST_COMPARED_WORD: usize = 32;
+
+/// Edit distance between two words of at most `LONGEST_COMPARED_WORD` bytes.
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    let mut d = [[0u8; LONGEST_COMPARED_WORD + 1]; LONGEST_COMPARED_WORD + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            if i == 0 || j == 0 {
+                d[i][j] = (i + j) as u8;
+                continue;
+            }
+            let cost = u8::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 best = best.min(d[i - 2][j - 2] + 1);
             }
             d[i][j] = best;
         }
     }
-    d[n][m]
+    d[a.len()][b.len()].into()
 }
 
 fn trigram_jaccard(a: &str, b: &str) -> f64 {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() < 3 || bb.len() < 3 {
-        return 0.0;
+    fn distinct(word: &[u8]) -> impl Iterator<Item = &[u8]> {
+        word.windows(3)
+            .enumerate()
+            .filter(|(i, t)| !word.windows(3).take(*i).any(|earlier| earlier == *t))
+            .map(|(_, t)| t)
     }
-    let set_a: HashSet<&[u8]> = ab.windows(3).collect();
-    let set_b: HashSet<&[u8]> = bb.windows(3).collect();
-    if set_a.is_empty() || set_b.is_empty() {
-        return 0.0;
-    }
-    let inter = set_a.intersection(&set_b).count();
-    let union = set_a.len() + set_b.len() - inter;
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let inter = distinct(a)
+        .filter(|t| b.windows(3).any(|u| u == *t))
+        .count();
+    let union = distinct(a).count() + distinct(b).count() - inter;
     if union == 0 {
         0.0
     } else {
@@ -947,9 +934,10 @@ pub fn fuzzy_word_similarity(a: &str, b: &str) -> f64 {
     if min_len >= 4 && (a.starts_with(b) || b.starts_with(a)) {
         return 0.90;
     }
-    if max_len <= 32 {
+    // The distance is never below the difference in length, and only 1 and 2 count.
+    if min_len >= 4 && max_len <= LONGEST_COMPARED_WORD && max_len - min_len <= 2 {
         let dist = damerau_levenshtein(a, b);
-        if dist == 1 && min_len >= 4 {
+        if dist == 1 {
             return 0.85;
         }
         if dist == 2 && min_len >= 7 {
@@ -991,6 +979,7 @@ pub fn score_fuzzy_match(
     let mut hit_scores = Vec::new();
     let mut matched_keywords = Vec::new();
     let mut seen_kw = HashSet::new();
+    let mut candidate_in_domain: HashMap<&str, bool> = HashMap::new();
 
     for qt in query_or_context_tokens {
         let mut best = 0.0f64;
@@ -1014,9 +1003,10 @@ pub fn score_fuzzy_match(
             } else {
                 // Also allow matching synonym expansion inside candidate domain lexicon.
                 if let Some((_, syns)) = DOMAIN_LEXICON.iter().find(|(d, _)| *d == dom) {
-                    let cand_hits_dom = candidate_tokens.iter().any(|ct| {
-                        syns.iter()
-                            .any(|s| fuzzy_word_similarity(ct, s) >= 0.85)
+                    let cand_hits_dom = *candidate_in_domain.entry(dom).or_insert_with(|| {
+                        candidate_tokens
+                            .iter()
+                            .any(|ct| syns.iter().any(|s| fuzzy_word_similarity(ct, s) >= 0.85))
                     });
                     if cand_hits_dom {
                         let weighted = dom_sim * 0.88;
@@ -2863,14 +2853,9 @@ R  old name.txt -> \"new name.txt\"
 
     #[test]
     fn git_metadata_confinement_rejects_external_gitdir_and_commondir() {
-        let target_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("target");
+        let target_parent = crate::home_fixture_parent();
         let confined = tempfile::Builder::new()
-            .prefix("nexus_git_confine_")
+            .prefix(".nexus_git_confine_")
             .tempdir_in(&target_parent)
             .unwrap();
         let outside = tempfile::tempdir().unwrap();

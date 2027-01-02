@@ -4,7 +4,7 @@
 
 **Um bot para a todos governar.**
 
-O theONEBOT roda Claude Code, Codex, Antigravity e Grok Build em um painel local único, usando as assinaturas que você já paga. É um app desktop com um daemon Rust local que abre as CLIs oficiais em que você já fez login, reúne todas as sessões em uma lista, contorna limites de cota com failover, e mostra em tempo real o que cada agente está fazendo, o que alterou e o que espera sua aprovação. Tudo fica no seu computador. O celular acessa pela sua rede privada Tailscale, ou pelo WhatsApp ao rodar pelo código no macOS e no Linux.
+O theONEBOT roda Claude Code, Codex, Antigravity e Grok Build em um painel local único, usando as assinaturas que você já paga. É um app desktop com um daemon Rust local que abre as CLIs oficiais em que você já fez login, reúne todas as sessões em uma lista, contorna limites de cota com failover, e mostra em tempo real o que cada agente está fazendo, o que alterou e o que espera sua aprovação. O theONEBOT guarda os dados no seu computador e não envia telemetria própria; as CLIs enviam seus prompts aos respectivos provedores. O celular acessa pela sua rede privada Tailscale, ou pelo WhatsApp ao rodar pelo código no macOS e no Linux.
 
 ## Principais promessas
 

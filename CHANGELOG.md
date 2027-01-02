@@ -2,12 +2,20 @@
 
 Version history, newest first. Each version links to its full notes. Downloads are on the [releases page](https://github.com/lucasmartins-ai/theONEBOT/releases).
 
-## Unreleased
+## [0.7.0](docs/releases/v0.7.0.md)
 
-- Keep stopped swarm members retired when delayed startup events arrive.
-- Validate the actual project directory for swarm operations, including symlinked worktrees.
-- Update Linux D-Bus dependencies and keep test projects inside the runner profile.
-- Check tests, dependencies and dashboard assets before drafting release packages.
+- A swarm worker that hangs or is closed from outside goes on from the work it had saved, up to 3 times, before it asks for you. After a restart, press **Resume** and the workers go on from there.
+- A worker with a long quiet build gets hours instead of minutes.
+- Reviews build on each other: the first is asked for every blocking finding, the next ones check that list and what changed since.
+- A reviewer that stops halfway is replaced. If none is free and one has a known return time, the work waits for it.
+- The code review of a task never uses a kind of model that edited the work, also after a switch of provider.
+- Work that changes between its approval and its commit is reviewed again.
+- A coding worker that stops usually says why, that the work is kept and what to do next.
+- Creating a swarm no longer waits for the plan: it opens at once and shows the plan when it is ready.
+- Accounts show calls, tokens and USD against the limits you set.
+- A worker you stopped no longer comes back by itself, and swarms check the real project folder, symlinks included.
+- Updated a Linux system library (D-Bus). Release packages are always built from the exact code that was tested.
+- **Before you upgrade:** close the app and copy its data folder, because this release makes a small change to the local database.
 
 ## [0.6.0](docs/releases/v0.6.0.md)
 

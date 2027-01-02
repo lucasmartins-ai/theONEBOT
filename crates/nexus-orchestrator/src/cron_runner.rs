@@ -144,16 +144,6 @@ impl CronWatchdog {
             .unwrap_or_default()
     }
 
-    /// Number of cron jobs currently executing in-flight.
-    pub fn in_flight_count(&self) -> usize {
-        self.active.load(Ordering::Acquire)
-    }
-
-    /// Configured script execution timeout in seconds.
-    pub fn script_timeout_secs(&self) -> u64 {
-        script_timeout().as_secs()
-    }
-
     fn try_enter_in_flight(&self, cron_id: &str) -> Option<InFlightGuard> {
         let mut set = self.in_flight.lock().ok()?;
         if !set.insert(cron_id.to_owned()) {

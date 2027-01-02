@@ -44,6 +44,8 @@ fn request() -> ChatRequest {
         max_tokens: Some(100),
         temperature: Some(0.0),
         cli_session: None,
+        audit_root: None,
+        review_copy: false,
     }
 }
 

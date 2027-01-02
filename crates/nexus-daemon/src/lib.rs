@@ -30,6 +30,23 @@ pub mod tools;
 pub mod voice;
 pub mod wa_router;
 
+/// Parent folder for test projects, which must sit inside HOME: `target/`, or HOME
+/// itself when the checkout is elsewhere (Windows CI builds on `D:`).
+#[cfg(test)]
+pub(crate) fn home_fixture_parent() -> std::path::PathBuf {
+    let home = std::path::PathBuf::from(
+        nexus_protocol::os::home_var_os().expect("HOME or USERPROFILE must be set"),
+    );
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    match (
+        nexus_protocol::os::canonicalize(&target),
+        nexus_protocol::os::canonicalize(&home),
+    ) {
+        (Ok(target), Ok(home)) if target.starts_with(&home) => target,
+        _ => home,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1955,6 +1972,11 @@ chain = ["gemini-sub"]
             approved_head_sha: None,
             target_branch: None,
             last_feedback: None,
+            coder_session: None,
+            interruptions: 0,
+            last_review: None,
+            earlier_authors: Vec::new(),
+            approved_tree: None,
         };
         let cp_json = serde_json::to_string(&cp).unwrap();
         ledger
@@ -5134,6 +5156,19 @@ chain = ["gemini-sub"]
         let router = Arc::new(router);
 
         let now = crate::state::now_secs();
+        // An account that left the configuration keeps its row; health ignores it.
+        ledger
+            .sync_slot(
+                &nexus_ledger::SlotRow {
+                    slot_id: "old-sub",
+                    provider_kind: nexus_protocol::ProviderKind::CliSub,
+                    model_family: "gemini",
+                    daily_cap_usd: None,
+                },
+                now,
+            )
+            .await
+            .unwrap();
         // 1) Orphaned RUNNING cron claimed 200s ago (not in watchdog in_flight)
         ledger
             .upsert_cron_job(&nexus_ledger::UpsertCronJob {
@@ -5316,6 +5351,7 @@ chain = ["gemini-sub"]
         let det_json: Value = serde_json::from_str(&det_body).unwrap();
         assert_eq!(det_json["overall"], "degraded");
         assert_eq!(det_json["scheduler"]["failing"], 1);
+        assert_eq!(det_json["slots_summary"]["total"], 1, "{det_json}");
         let issues = det_json["issues"].as_array().unwrap();
         assert!(
             issues.iter().any(|i| i["name"] == "instagram-dm-check"
@@ -6573,14 +6609,9 @@ chain = ["codex-rev", "arch-slot"]
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
-        let target_parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("target");
+        let target_parent = crate::home_fixture_parent();
         let confined_tmp = tempfile::Builder::new()
-            .prefix("nexus_rules_http_")
+            .prefix(".nexus_rules_http_")
             .tempdir_in(&target_parent)
             .unwrap();
         let repo_in_home = confined_tmp.path().join("demo_repo");
@@ -7068,33 +7099,20 @@ chain = ["codex-rev", "arch-slot"]
         use std::collections::BTreeMap;
 
         let tmp = tempfile::tempdir().unwrap();
-        let target_parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("target");
-        let home_base = nexus_protocol::os::home_var()
-            .ok()
-            .map(std::path::PathBuf::from)
-            .and_then(|p| nexus_protocol::os::canonicalize(&p).ok().or(Some(p)));
-        let temp_parent = match home_base.as_deref() {
-            Some(h)
-                if !nexus_protocol::os::canonicalize(&target_parent).is_ok_and(|tp| {
-                    tp.starts_with(h)
-                        && !tp
-                            .to_string_lossy()
-                            .replace('\\', "/")
-                            .contains("/runtime/worktrees/")
-                }) =>
-            {
-                h.to_path_buf()
-            }
-            _ => target_parent,
-        };
+        let mut target_parent = crate::home_fixture_parent();
+        // The radar skips `/runtime/worktrees/`, where swarm workers run this very test;
+        // from there use HOME, since git probes are confined to it.
+        if target_parent
+            .to_string_lossy()
+            .contains("/runtime/worktrees/")
+        {
+            target_parent = nexus_protocol::os::home_var_os()
+                .expect("HOME must be set")
+                .into();
+        }
         let confined_tmp = tempfile::Builder::new()
             .prefix(".theonebot_radar_http_")
-            .tempdir_in(&temp_parent)
+            .tempdir_in(&target_parent)
             .unwrap();
         let repo_in_home = confined_tmp.path().join("radar_demo");
         std::fs::create_dir_all(&repo_in_home).unwrap();

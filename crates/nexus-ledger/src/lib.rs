@@ -1161,13 +1161,19 @@ impl Ledger {
 
     /// Tasks that were mid-flight across a crash/reboot (`RUNNING`) or whose
     /// quota suspension window (`SUSPENDED_QUOTA`) has now elapsed.
+    ///
+    /// Checkpoint-less `SUSPENDED_QUOTA` swarm workers are excluded: the swarm
+    /// runner owns them (switch model / retry), and the generic sweep would
+    /// otherwise fail them as "unrecoverable" seconds after the quota pause.
     pub async fn list_recoverable_tasks(&self, now: i64) -> Result<Vec<Task>> {
         sqlx::query(concat!(
             "SELECT ",
             task_columns!(),
             " FROM tasks
               WHERE status = 'RUNNING'
-                 OR (status = 'SUSPENDED_QUOTA' AND COALESCE(resume_at, 0) <= ?)
+                 OR (status = 'SUSPENDED_QUOTA' AND COALESCE(resume_at, 0) <= ?
+                     AND NOT (checkpoint_json IS NULL
+                              AND task_id IN (SELECT task_id FROM swarm_nodes)))
               ORDER BY created_at ASC"
         ))
         .bind(now)
@@ -2869,23 +2875,6 @@ impl Ledger {
 
     // --- slot_usage_events (quota dilution + rolling 5h/24h windows + daily USD spend)
 
-    /// Records one completed model call into `slot_usage_events` and refreshes
-    /// `slot_health.spent_today_usd` for the current UTC day.
-    pub async fn record_slot_usage(
-        &self,
-        slot_id: &str,
-        quota_pool: &str,
-        tokens_in: u64,
-        tokens_out: u64,
-        cost_usd: f64,
-        ts: i64,
-    ) -> Result<()> {
-        self.record_slot_usage_with_cache(
-            slot_id, quota_pool, tokens_in, tokens_out, 0, cost_usd, ts,
-        )
-        .await
-    }
-
     /// Records one completed model call (including `cache_read_tokens`) into
     /// `slot_usage_events` and refreshes `slot_health.spent_today_usd`.
     #[allow(clippy::too_many_arguments)]
@@ -2993,9 +2982,9 @@ impl Ledger {
             "SELECT slot_id,
                     MAX(quota_pool) AS quota_pool,
                     SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END) AS calls_5h,
-                    SUM(CASE WHEN created_at >= ?1 THEN tokens_in + tokens_out ELSE 0 END) AS tokens_5h,
+                    SUM(CASE WHEN created_at >= ?1 THEN MAX(tokens_in, cache_read_tokens + cache_write_tokens) + tokens_out ELSE 0 END) AS tokens_5h,
                     COUNT(*) AS calls_24h,
-                    SUM(tokens_in + tokens_out) AS tokens_24h,
+                    SUM(MAX(tokens_in, cache_read_tokens + cache_write_tokens) + tokens_out) AS tokens_24h,
                     COALESCE(SUM(cost_usd), 0.0) AS cost_24h_usd
              FROM slot_usage_events
              WHERE created_at >= ?2
@@ -3026,9 +3015,9 @@ impl Ledger {
         let rows = sqlx::query(
             "SELECT quota_pool,
                     SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END) AS calls_5h,
-                    SUM(CASE WHEN created_at >= ?1 THEN tokens_in + tokens_out ELSE 0 END) AS tokens_5h,
+                    SUM(CASE WHEN created_at >= ?1 THEN MAX(tokens_in, cache_read_tokens + cache_write_tokens) + tokens_out ELSE 0 END) AS tokens_5h,
                     COUNT(*) AS calls_24h,
-                    SUM(tokens_in + tokens_out) AS tokens_24h,
+                    SUM(MAX(tokens_in, cache_read_tokens + cache_write_tokens) + tokens_out) AS tokens_24h,
                     COALESCE(SUM(cost_usd), 0.0) AS cost_24h_usd
              FROM slot_usage_events
              WHERE created_at >= ?2
@@ -3593,13 +3582,13 @@ impl Ledger {
         let slot_row = sqlx::query(
             "SELECT
                 SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END) AS calls_24h,
-                COALESCE(SUM(CASE WHEN created_at >= ?1 THEN tokens_in ELSE 0 END), 0) AS in_24h,
+                COALESCE(SUM(CASE WHEN created_at >= ?1 THEN MAX(tokens_in, cache_read_tokens + cache_write_tokens) ELSE 0 END), 0) AS in_24h,
                 COALESCE(SUM(CASE WHEN created_at >= ?1 THEN tokens_out ELSE 0 END), 0) AS out_24h,
                 COALESCE(SUM(CASE WHEN created_at >= ?1 THEN cache_read_tokens ELSE 0 END), 0) AS cache_24h,
                 COALESCE(SUM(CASE WHEN created_at >= ?1 THEN cache_write_tokens ELSE 0 END), 0) AS cache_write_24h,
                 COALESCE(SUM(CASE WHEN created_at >= ?1 THEN cost_usd ELSE 0.0 END), 0.0) AS cost_24h,
                 COUNT(*) AS calls_7d,
-                COALESCE(SUM(tokens_in), 0) AS in_7d,
+                COALESCE(SUM(MAX(tokens_in, cache_read_tokens + cache_write_tokens)), 0) AS in_7d,
                 COALESCE(SUM(tokens_out), 0) AS out_7d,
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_7d,
                 COALESCE(SUM(cache_write_tokens), 0) AS cache_write_7d,
@@ -3623,6 +3612,7 @@ impl Ledger {
                 COALESCE(SUM(CASE WHEN created_at >= ?1 THEN
                     tokens_in + CASE WHEN json_extract(payload_json, '$.source') IN ('claude-code', 'grok-build')
                         THEN COALESCE(CAST(json_extract(payload_json, '$.cache_read_tokens') AS INTEGER), 0)
+                           + COALESCE(CAST(json_extract(payload_json, '$.cache_write_tokens') AS INTEGER), 0)
                         ELSE 0 END
                 ELSE 0 END), 0) AS in_24h,
                 COALESCE(SUM(CASE WHEN created_at >= ?1 THEN tokens_out ELSE 0 END), 0) AS out_24h,
@@ -3632,6 +3622,7 @@ impl Ledger {
                 COALESCE(SUM(
                     tokens_in + CASE WHEN json_extract(payload_json, '$.source') IN ('claude-code', 'grok-build')
                         THEN COALESCE(CAST(json_extract(payload_json, '$.cache_read_tokens') AS INTEGER), 0)
+                           + COALESCE(CAST(json_extract(payload_json, '$.cache_write_tokens') AS INTEGER), 0)
                         ELSE 0 END
                 ), 0) AS in_7d,
                 COALESCE(SUM(tokens_out), 0) AS out_7d,
@@ -5063,6 +5054,11 @@ mod tests {
         assert_eq!(summary.window_24h.cache_write_tokens, 4_321);
         assert_eq!(summary.window_7d.cache_write_tokens, 4_321);
         assert_eq!(summary.window_24h.cache_read_tokens, 2_515);
+        // For old, inconsistent records use at least the known reads + writes.
+        assert_eq!(summary.window_24h.tokens_in, 6_839);
+        assert_eq!(summary.window_7d.tokens_in, 6_839);
+        assert_eq!(ledger.slot_usage_windows(now_ts).await.unwrap()[0].tokens_24h, 6_964);
+        assert_eq!(ledger.pool_usage_windows(now_ts).await.unwrap()[0].tokens_5h, 6_964);
     }
 
     #[tokio::test]

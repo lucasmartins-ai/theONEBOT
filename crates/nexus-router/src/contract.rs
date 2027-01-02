@@ -20,6 +20,13 @@ pub struct ChatRequest {
     /// is read from cache. Every other backend ignores it (P1b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_session: Option<CliSession>,
+    /// Internal only. A resolved project root, never accepted from a wire request.
+    #[serde(skip)]
+    pub audit_root: Option<std::path::PathBuf>,
+    /// Internal only. `audit_root` is a throwaway copy: the reviewer may write
+    /// there, so it can run tests and builds. The rest stays read-only.
+    #[serde(skip)]
+    pub review_copy: bool,
 }
 
 /// Session hint for one model call of an agent loop. See [`CliSession::plan`].

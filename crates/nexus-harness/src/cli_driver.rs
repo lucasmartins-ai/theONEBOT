@@ -17,7 +17,8 @@ use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use nexus_protocol::{SlotSpec, os};
+use nexus_protocol::SlotSpec;
+use nexus_protocol::os::{self, expand_tilde};
 use nexus_router::{
     BoxFuture, ChatProvider, ChatRequest, EventStream, Message, Part, ProviderCall, ProviderError,
     Role, StopReason, StreamEvent, Usage,
@@ -28,6 +29,7 @@ use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
 use crate::quota::{classify_cli_failure, is_rate_limit_message};
+use crate::worker_watch::WorkerActivity;
 
 /// Max stderr bytes retained for failure classification.
 const MAX_STDERR_BYTES: usize = 16 * 1024;
@@ -111,7 +113,75 @@ pub async fn run_cli_worker_in_worktree(
     worktree_path: &std::path::Path,
     request: &ChatRequest,
 ) -> Result<(String, Option<Usage>), ProviderError> {
-    run_cli_worker_in_worktree_streaming(slot, worktree_path, request, |_| {}).await
+    run_cli_worker_in_worktree_streaming(slot, worktree_path, request, WorkerRun::default(), |_| {})
+        .await
+}
+
+/// A Claude conversation that a later run can continue.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkerSession<'a> {
+    /// UUID chosen by the caller.
+    pub id: &'a str,
+    pub resume: bool,
+}
+
+/// What a caller that watches a worker passes to the run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WorkerRun<'a> {
+    /// Ignored by CLIs other than Claude Code.
+    pub session: Option<WorkerSession<'a>>,
+    /// Cut the worker, and what it started, once it shows no sign of work for
+    /// this long. The error then starts with [`WORKER_HUNG`].
+    pub watch: Option<(&'a Arc<WorkerActivity>, std::time::Duration)>,
+}
+
+/// Starts the detail of the error of a worker cut by [`WorkerRun::watch`].
+pub const WORKER_HUNG: &str = "worker hung";
+
+/// Whether `slot` can name a conversation now and continue it later.
+pub fn supports_worker_session(slot: &SlotSpec) -> bool {
+    slot.driver.as_deref().and_then(CliKind::from_driver_key) == Some(CliKind::ClaudeCode)
+}
+
+/// How long ago the conversation `id`, saved in the profile of `slot`, was last
+/// used. `None` when it is not there.
+pub fn worker_session_idle(slot: &SlotSpec, id: &str) -> Option<std::time::Duration> {
+    // Same order as the spawn: `env` wins over `profile_dir`.
+    let var = CliKind::ClaudeCode.profile_env_var();
+    let profile = slot
+        .env
+        .get(var)
+        .or(slot.profile_dir.as_ref())
+        .cloned()
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| std::env::var(var).ok().filter(|d| !d.trim().is_empty()))
+        .unwrap_or_else(|| "~/.claude".into());
+    let projects = std::path::PathBuf::from(expand_tilde(&profile)).join("projects");
+    let last_used = std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .filter_map(|d| std::fs::metadata(d.path().join(format!("{id}.jsonl"))).ok())
+        .find(|file| file.is_file())?
+        .modified()
+        .ok()?;
+    Some(last_used.elapsed().unwrap_or_default())
+}
+
+/// Ends the CLI of conversation `id` in `worktree_path` when it outlived the
+/// daemon that started it, so that two never work in the same folder.
+pub async fn end_orphan_worker(id: &str, worktree_path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        // As `build_worker_invocation` writes them, so nothing else matches.
+        let args = ["--session-id", "--resume"]
+            .map(|flag| format!("{flag} {id} --add-dir {}", worktree_path.display()));
+        let ended = tokio::task::spawn_blocking(move || os::kill_orphans_started_with(&args)).await;
+        if let Ok(1..) = ended {
+            tracing::warn!(conversation = id, "ended a worker left by a dead daemon");
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (id, worktree_path);
 }
 
 /// Like [`run_cli_worker_in_worktree`], forwarding parsed [`StreamEvent`]s as
@@ -120,6 +190,7 @@ pub async fn run_cli_worker_in_worktree_streaming<F>(
     slot: &SlotSpec,
     worktree_path: &std::path::Path,
     request: &ChatRequest,
+    run: WorkerRun<'_>,
     mut on_event: F,
 ) -> Result<(String, Option<Usage>), ProviderError>
 where
@@ -138,13 +209,14 @@ where
 
     #[cfg_attr(not(windows), allow(unused_mut))]
     let (mut args, mut stdin_payload) =
-        build_worker_invocation(driver, slot, worktree_path, request);
+        build_worker_invocation(driver, slot, worktree_path, request, run.session);
     #[cfg(not(windows))]
     let prompt_file = None;
     #[cfg(windows)]
     let prompt_file = windows_prompt(&mut args, &mut stdin_payload)
         .map_err(|e| ProviderError::from_spawn(binary, None, &e))?;
-    let mut cmd = Command::from(os::command(binary));
+    let watch = run.watch;
+    let mut cmd = Command::from(os::background_command(binary));
     cmd.args(&args)
         .current_dir(worktree_path)
         .stdin(Stdio::piped())
@@ -233,6 +305,10 @@ where
         leading_ws: String::new(),
         last_usage: None,
         last_codex_error: None,
+        activity: watch.map(|(a, _)| Arc::clone(a)),
+        background_jobs: false,
+        awaiting_jobs: false,
+        new_message: false,
         non_json_tail: VecDeque::new(),
         streamed: String::new(),
         claude_account: claude_account_for_slot(driver, slot),
@@ -240,19 +316,59 @@ where
         tree,
     };
 
+    // A run that is cut leaves nothing behind: the next one works in the same folder.
+    let mut cut = KillTreeOnDrop {
+        child: stream.child.id(),
+        activity: watch.map(|(a, _)| Arc::clone(a)),
+    };
+    if let (Some(activity), Some(pid)) = (&cut.activity, cut.child) {
+        activity.started(pid);
+    }
     let mut text = String::new();
     let mut usage = None;
-    while let Some(item) = stream.next().await {
-        let ev = item?;
-        on_event(&ev);
-        match ev {
-            StreamEvent::TextDelta(t) => text.push_str(&t),
-            StreamEvent::Usage(u) => usage = Some(u),
-            StreamEvent::Done { .. } => break,
-            StreamEvent::Reasoning(_) | StreamEvent::ToolCall(_) => {}
+    let hung = async {
+        match watch {
+            Some((a, silence)) => a.until_hung(worktree_path, silence).await,
+            None => std::future::pending().await,
         }
+    };
+    tokio::pin!(hung);
+    let result = loop {
+        let item = tokio::select! {
+            biased;
+            item = stream.next() => item,
+            () = &mut hung => {
+                cut.child = stream.child.id();
+                // The answer is complete; only a program it left open is idle.
+                if stream.awaiting_jobs {
+                    return Ok((text, usage.or(stream.last_usage)));
+                }
+                let quiet = watch.map_or(0, |(_, silence)| silence.as_secs());
+                return Err(ProviderError::transient(
+                    format!("{WORKER_HUNG}: no sign of work for {quiet}s"),
+                    None,
+                ));
+            }
+        };
+        match item {
+            Some(Ok(ev)) => {
+                on_event(&ev);
+                match ev {
+                    StreamEvent::TextDelta(t) => text.push_str(&t),
+                    StreamEvent::Usage(u) => usage = Some(u),
+                    StreamEvent::Done { .. } => break Ok((text, usage)),
+                    StreamEvent::Reasoning(_) | StreamEvent::ToolCall(_) => {}
+                }
+            }
+            Some(Err(e)) => break Err(e),
+            None => break Ok((text, usage)),
+        }
+    };
+    cut.child = None;
+    if result.is_ok() {
+        cut.activity = None;
     }
-    Ok((text, usage))
+    result
 }
 
 fn build_worker_invocation(
@@ -260,6 +376,7 @@ fn build_worker_invocation(
     slot: &SlotSpec,
     worktree_path: &std::path::Path,
     request: &ChatRequest,
+    session: Option<WorkerSession<'_>>,
 ) -> (Vec<String>, String) {
     let mut args = Vec::new();
     let transcript = format_messages(&request.messages);
@@ -274,14 +391,20 @@ fn build_worker_invocation(
                     "stream-json",
                     "--verbose",
                     "--include-partial-messages",
-                    "--no-session-persistence",
                     "--permission-mode",
                     "auto",
-                    "--add-dir",
                 ]
                 .into_iter()
                 .map(String::from),
             );
+            match session {
+                Some(s) => {
+                    args.push(if s.resume { "--resume" } else { "--session-id" }.into());
+                    args.push(s.id.to_owned());
+                }
+                None => args.push("--no-session-persistence".into()),
+            }
+            args.push("--add-dir".into());
             args.push(worktree_path.to_string_lossy().into_owned());
             if let Some(m) = use_explicit_model(&slot.model) {
                 args.push("--model".into());
@@ -524,7 +647,12 @@ async fn spawn_cli(
     {
         system_file = Some(file);
     }
-    let mut cmd = Command::from(os::command(binary));
+    // A reviewer runs tests and builds; any other call may have a person waiting.
+    let mut cmd = Command::from(if request.review_copy {
+        os::background_command(binary)
+    } else {
+        os::command(binary)
+    });
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -627,6 +755,10 @@ async fn spawn_cli(
         leading_ws: String::new(),
         last_usage: None,
         last_codex_error: None,
+        activity: None,
+        background_jobs: false,
+        awaiting_jobs: false,
+        new_message: false,
         non_json_tail: VecDeque::new(),
         streamed: String::new(),
         claude_account: claude_account_for_slot(kind, slot),
@@ -660,10 +792,12 @@ fn build_invocation(
     slot: &SlotSpec,
     request: &ChatRequest,
 ) -> Invocation {
+    // Write access and a shell only ever go with a named throwaway copy.
+    let review_copy = request.review_copy && request.audit_root.is_some();
     let mut args = Vec::new();
     let mut transcript = format_messages(&request.messages);
     let mut system_file = None;
-    let mut cwd = None;
+    let mut cwd = request.audit_root.clone();
 
     let stdin_payload = match kind {
         CliKind::ClaudeCode => {
@@ -675,24 +809,74 @@ fn build_invocation(
                     "--verbose",
                     "--include-partial-messages",
                     "--tools",
-                    "",
+                    if review_copy {
+                        "Read,Glob,Grep,Bash"
+                    } else if request.audit_root.is_some() {
+                        "Read,Glob,Grep"
+                    } else {
+                        ""
+                    },
                 ]
                 .into_iter()
                 .map(String::from),
             );
+            if request.audit_root.is_some() {
+                // Confine built-in reads to cwd. Do not import profile hooks, MCP
+                // or extra flags that could expand the available tools.
+                let deny: Vec<_> = [
+                    "./.env*",
+                    "./**/.env*",
+                    "./runtime/**",
+                    "./config/*.local.*",
+                    "./.git/**",
+                    "./**/*.pem",
+                    "./**/*.key",
+                    "./**/credentials*",
+                    "./.ssh/**",
+                    "./.aws/**",
+                    "./.npmrc",
+                ]
+                .into_iter()
+                .flat_map(|path| ["Read", "Grep", "Glob"].map(|tool| format!("{tool}({path})")))
+                .collect();
+                args.extend(
+                    [
+                        "--restricted",
+                        "--permission-mode",
+                        "dontAsk",
+                        "--strict-mcp-config",
+                        "--settings",
+                    ]
+                    .map(String::from),
+                );
+                let mut settings =
+                    serde_json::json!({"disableAllHooks":true,"permissions":{"deny":deny}});
+                if review_copy {
+                    // Commands write only inside the copy.
+                    settings["sandbox"] = serde_json::json!({
+                        "enabled": true,
+                        "autoAllowBashIfSandboxed": true,
+                        "allowUnsandboxedCommands": false,
+                    });
+                }
+                args.push(settings.to_string());
             // `--tools ""` also turns off Claude's deferred tool search, so every
             // MCP server of the profile gets loaded and its schemas sent inline:
             // with a profile of many servers, ~746k context tokens and
             // 4.5-16 s to first token per call, vs ~12k and ~1.5 s without MCP.
             // This chat path runs no tools, so drop the profile's MCP servers
             // unless the slot already chose (an explicit `--mcp-config` still loads).
-            if !slot.extra_args.iter().any(|a| a == "--strict-mcp-config") {
+            } else if !slot.extra_args.iter().any(|a| a == "--strict-mcp-config") {
                 args.push("--strict-mcp-config".into());
             }
             // P1b: an agent loop keeps one Claude session per slot and sends
             // only the new messages; the rest is read from cache. Without a
             // hint, nothing is saved to disk, as before.
-            match request.cli_session.as_ref() {
+            match request
+                .cli_session
+                .as_ref()
+                .filter(|_| request.audit_root.is_none())
+            {
                 Some(hint) => {
                     if let Some(dir) = hint.cwd.as_deref().filter(|d| !d.trim().is_empty()) {
                         let dir = std::path::PathBuf::from(expand_tilde(dir));
@@ -739,7 +923,9 @@ fn build_invocation(
                 args.push("--model".into());
                 args.push(m.into());
             }
-            args.extend(slot.extra_args.iter().cloned());
+            if request.audit_root.is_none() {
+                args.extend(slot.extra_args.iter().cloned());
+            }
             // A system prompt with a static/dynamic boundary goes in a 0600
             // temp file through `--system-prompt-file`, so Claude caches the
             // static prefix across loop steps and turns (P1a). Otherwise, or if
@@ -768,7 +954,12 @@ fn build_invocation(
                     "--ephemeral",
                     "--skip-git-repo-check",
                     "--sandbox",
-                    "read-only",
+                    // Writes stay inside the throwaway copy, with no network.
+                    if review_copy {
+                        "workspace-write"
+                    } else {
+                        "read-only"
+                    },
                 ]
                 .into_iter()
                 .map(String::from),
@@ -799,6 +990,26 @@ fn build_invocation(
             // Chat/router slots must stay read-only (matching `codex --sandbox read-only`
             // and `claude --tools ""`) so pre-output failover can never repeat a
             // workspace file mutation.
+            // Its shell still writes in the working folder and temp, but nowhere
+            // else, so code reviews hand it a throwaway copy.
+            // Without the shell it cannot even list files, so audits of a real
+            // checkout keep it.
+            let mut deny = vec!["write_file(*)"];
+            if request.audit_root.is_some() {
+                // Nothing leaves the machine without approval.
+                deny.extend([
+                    "mcp(*)",
+                    "command(git push)",
+                    "command(gh)",
+                    "command(curl)",
+                    "command(wget)",
+                    "command(ssh)",
+                    "command(scp)",
+                    "command(rsync)",
+                    "command(nc)",
+                    "command(osascript)",
+                ]);
+            }
             args.extend(
                 [
                     "--output-format",
@@ -806,16 +1017,17 @@ fn build_invocation(
                     "--disable-slash-commands",
                     "--sandbox",
                     "--settings",
-                    r#"{"permissions":{"deny":["write_file(*)"]}}"#,
                 ]
-                .into_iter()
                 .map(String::from),
             );
+            args.push(serde_json::json!({"permissions":{"deny":deny}}).to_string());
             if let Some(m) = use_explicit_model(&slot.model) {
                 args.push("--model".into());
                 args.push(m.into());
             }
-            args.extend(slot.extra_args.iter().cloned());
+            if request.audit_root.is_none() {
+                args.extend(slot.extra_args.iter().cloned());
+            }
             args.push(format!("-p={prompt}"));
             String::new()
         }
@@ -835,22 +1047,56 @@ fn build_invocation(
                     "--deny",
                     "MCPTool",
                     "--deny",
-                    "Bash",
-                    "--deny",
-                    "Edit",
-                    "--deny",
-                    "Write",
-                    "--deny",
                     "WebFetch",
                 ]
                 .into_iter()
                 .map(String::from),
             );
+            if !review_copy {
+                args.extend(["--deny", "Edit", "--deny", "Write"].map(String::from));
+            }
+            if request.audit_root.is_some() {
+                for rule in [
+                    "Read(**/.env*)",
+                    "Read(**/config/*.local.*)",
+                    "Read(~/.ssh/**)",
+                    "Read(~/.aws/**)",
+                ] {
+                    args.push("--deny".into());
+                    args.push(rule.into());
+                }
+            }
+            if review_copy {
+                // Reviewers use tools. The shell runs inside the
+                // read-only sandbox, which leaves only temp folders writable, so
+                // the copy can run tests and the original cannot change.
+                // Secrets and commands that send data out stay refused.
+                for rule in [
+                    "Bash(*.env*)",
+                    "Bash(*.local.toml*)",
+                    "Bash(*git*push*)",
+                    "Bash(gh *)",
+                    "Bash(*curl *)",
+                    "Bash(*wget *)",
+                    "Bash(*ssh *)",
+                    "Bash(*scp *)",
+                    "Bash(*rsync *)",
+                    "Bash(nc *)",
+                    "Bash(*osascript*)",
+                ] {
+                    args.push("--deny".into());
+                    args.push(rule.into());
+                }
+            } else {
+                args.extend(["--deny", "Bash"].map(String::from));
+            }
             if let Some(m) = use_explicit_model(&slot.model) {
                 args.push("-m".into());
                 args.push(m.into());
             }
-            args.extend(slot.extra_args.iter().cloned());
+            if request.audit_root.is_none() {
+                args.extend(slot.extra_args.iter().cloned());
+            }
             prepend_system(request.system.as_deref(), &transcript)
         }
         CliKind::Hermes => {
@@ -1033,21 +1279,42 @@ fn claude_account_for_slot(kind: CliKind, slot: &SlotSpec) -> Option<String> {
     Some(crate::quota_probe::claude_account_key(dir.as_deref()))
 }
 
-pub fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/")
-        && let Ok(home) = os::home_var()
-    {
-        return format!("{home}/{rest}");
-    }
-    path.to_owned()
-}
-
 enum ParseError {
     Failure(String),
     /// The slot aborted this specific turn without producing output (e.g.
     /// headless tool permission auto-denied); fail over without cooling down
     /// the slot for unrelated prompts.
     Rejected(String),
+}
+
+/// Longest silence accepted while a finished turn waits for its background jobs.
+const BACKGROUND_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 8 } else { 600 });
+
+/// Whether an output line shows the worker moving on. Claude also prints timers
+/// for a command that is still running and retries of a request that got no answer.
+fn is_progress(kind: CliKind, v: &Value) -> bool {
+    kind != CliKind::ClaudeCode
+        || matches!(
+            v["type"].as_str(),
+            Some("stream_event" | "assistant" | "user" | "result")
+        )
+}
+
+/// Kills what a worker started when its run is dropped halfway.
+struct KillTreeOnDrop {
+    child: Option<u32>,
+    activity: Option<Arc<WorkerActivity>>,
+}
+
+impl Drop for KillTreeOnDrop {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(activity) = &self.activity {
+            let mut programs = activity.programs.lock().unwrap_or_else(|e| e.into_inner());
+            programs.kill(self.child);
+        }
+    }
 }
 
 struct CliEventStream {
@@ -1066,6 +1333,14 @@ struct CliEventStream {
     leading_ws: String,
     last_usage: Option<Usage>,
     last_codex_error: Option<String>,
+    /// Set when the caller watches the run and decides how long it may be quiet.
+    activity: Option<Arc<WorkerActivity>>,
+    /// Claude only: jobs left in the background keep the CLI alive after `result`.
+    background_jobs: bool,
+    /// The turn already reported `result` and only waits for those jobs.
+    awaiting_jobs: bool,
+    /// Grok only: a tool ran, so the next text is a new message.
+    new_message: bool,
     non_json_tail: VecDeque<String>,
     /// Text already streamed (Hermes only), to stitch a `replay_gap` result.
     streamed: String,
@@ -1079,6 +1354,7 @@ struct CliEventStream {
 
 impl CliEventStream {
     async fn finish_and_stderr(&mut self) -> (Option<i32>, String) {
+        self.awaiting_jobs = false;
         // Drain any remaining stdout lines before waiting so the child can
         // never block on a full stdout pipe after emitting its final JSON line.
         let drain_result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1099,8 +1375,14 @@ impl CliEventStream {
                 None
             }
         };
+        if let Some(activity) = &self.activity {
+            activity.ended();
+        }
         let stderr = match self.stderr_task.take() {
-            Some(h) => h.await.unwrap_or_default(),
+            // A program left open may hold this pipe long after the CLI is gone.
+            Some(h) => tokio::time::timeout(std::time::Duration::from_secs(5), h)
+                .await
+                .map_or_else(|_| String::new(), Result::unwrap_or_default),
             None => String::new(),
         };
         (status, stderr)
@@ -1123,6 +1405,13 @@ impl CliEventStream {
             self.non_json_tail.push_back(trimmed.to_owned());
             return Ok(false);
         };
+        if let Some(activity) = &self.activity
+            && is_progress(self.kind, &v)
+        {
+            activity.touch();
+            // It went back to work after the answer, or the answer is an error.
+            self.awaiting_jobs = false;
+        }
 
         match self.kind {
             CliKind::ClaudeCode => self.handle_claude(&v),
@@ -1168,6 +1457,27 @@ impl CliEventStream {
     }
 
     fn handle_claude(&mut self, v: &Value) -> Result<bool, ParseError> {
+        // Already executed by the CLI. Never forward arguments or request a second execution.
+        if v["type"] == "assistant"
+            && let Some(parts) = v["message"]["content"].as_array()
+        {
+            for part in parts {
+                if part["type"] == "tool_use"
+                    && let Some(name) = part["name"].as_str()
+                    && (1..=100).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                {
+                    self.pending
+                        .push_back(StreamEvent::Reasoning(nexus_router::Reasoning {
+                            text: format!("[tool:{name}]"),
+                            signature: None,
+                            redacted: false,
+                        }));
+                }
+            }
+        }
         match v.get("type").and_then(Value::as_str) {
             Some("stream_event") => {
                 let ev = v.get("event");
@@ -1237,6 +1547,12 @@ impl CliEventStream {
                     self.pending
                         .push_back(StreamEvent::TextDelta(res.to_owned()));
                 }
+                // Not the end yet: the CLI reports again when its background jobs finish.
+                self.awaiting_jobs = self.background_jobs;
+                if self.awaiting_jobs {
+                    self.last_usage = v.get("usage").and_then(parse_usage).or(self.last_usage);
+                    return Ok(false);
+                }
                 if self.reject_empty && !self.saw_text {
                     return Err(ParseError::Failure(
                         "claude-code returned empty response".into(),
@@ -1255,6 +1571,15 @@ impl CliEventStream {
                     raw,
                 });
                 Ok(true)
+            }
+            Some("system")
+                if v.get("subtype").and_then(Value::as_str) == Some("background_tasks_changed") =>
+            {
+                self.background_jobs = v
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|jobs| !jobs.is_empty());
+                Ok(false)
             }
             Some("rate_limit_event") => {
                 let windows = crate::quota_probe::parse_claude_rate_limit_windows(v, unix_now());
@@ -1502,6 +1827,16 @@ impl CliEventStream {
                 if let Some(t) = v.get("data").and_then(Value::as_str)
                     && !t.is_empty()
                 {
+                    // Keep messages distinct, as for Codex: a verdict must not be glued
+                    // to the sentence said before the tools ran.
+                    if std::mem::take(&mut self.new_message) && self.saw_text {
+                        self.pending
+                            .push_back(StreamEvent::Reasoning(nexus_router::Reasoning {
+                                text: "[codex:message_boundary]".into(),
+                                signature: None,
+                                redacted: false,
+                            }));
+                    }
                     // No rate-limit sniffing here: Grok streams 1-3 char chunks
                     // and reports quota failures as an `error` event instead.
                     self.push_text_chunk(t, true);
@@ -1509,6 +1844,7 @@ impl CliEventStream {
                 Ok(false)
             }
             Some(kind @ ("thought" | "tool_call")) => {
+                self.new_message |= kind == "tool_call";
                 // Heartbeat only: resets the router idle timer while Grok
                 // thinks or runs a tool, without surfacing reasoning text.
                 let text = match v.get("toolName").and_then(Value::as_str) {
@@ -1525,7 +1861,7 @@ impl CliEventStream {
             }
             Some("usage") => {
                 // Per-round usage: accumulate as a fallback for an `end` without totals.
-                if let Some(u) = v.get("usage").and_then(parse_usage) {
+                if let Some(u) = v.get("usage").and_then(parse_separate_usage) {
                     self.last_usage = Some(match self.last_usage.take() {
                         Some(acc) => Usage {
                             input_tokens: acc.input_tokens + u.input_tokens,
@@ -1559,7 +1895,7 @@ impl CliEventStream {
                 // `end.usage` is the prompt total; per-round `usage` is only a fallback.
                 let usage = v
                     .get("usage")
-                    .and_then(parse_usage)
+                    .and_then(parse_separate_usage)
                     .or(self.last_usage.take());
                 if let Some(u) = usage {
                     self.pending.push_back(StreamEvent::Usage(u));
@@ -1672,7 +2008,21 @@ impl CliEventStream {
             if self.finished {
                 return None;
             }
-            match self.lines.next_line().await {
+            let read = if self.awaiting_jobs && self.activity.is_none() {
+                let Ok(read) = tokio::time::timeout(BACKGROUND_WAIT, self.lines.next_line()).await
+                else {
+                    self.finished = true;
+                    let _ = self.finish_and_stderr().await;
+                    return Some(Err(ProviderError::transient(
+                        "background job still running long after the turn ended",
+                        None,
+                    )));
+                };
+                read
+            } else {
+                self.lines.next_line().await
+            };
+            match read {
                 Ok(Some(line)) => match self.parse_line(&line) {
                     Ok(done) => {
                         if done {
@@ -1752,6 +2102,16 @@ fn unix_now() -> i64 {
 }
 
 fn parse_usage(v: &Value) -> Option<Usage> {
+    // Claude reports uncached input separately. OpenAI includes cached input.
+    parse_cli_usage(v, v.get("cache_read_input_tokens").is_some()
+        || v.get("cache_creation_input_tokens").is_some())
+}
+
+fn parse_separate_usage(v: &Value) -> Option<Usage> {
+    parse_cli_usage(v, true)
+}
+
+fn parse_cli_usage(v: &Value, separate: bool) -> Option<Usage> {
     let input = v
         .get("input_tokens")
         .or_else(|| v.get("prompt_tokens"))
@@ -1767,6 +2127,8 @@ fn parse_usage(v: &Value) -> Option<Usage> {
         .or_else(|| v.get("cache_read_tokens"))
         .or_else(|| v.get("cached_input_tokens"))
         .or_else(|| v.get("cached"))
+        .or_else(|| v.pointer("/prompt_tokens_details/cached_tokens"))
+        .or_else(|| v.pointer("/input_tokens_details/cached_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let cache_write = v
@@ -1782,8 +2144,9 @@ fn parse_usage(v: &Value) -> Option<Usage> {
     if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 && reasoning == 0 {
         return None;
     }
+    let cached = cache_read.saturating_add(cache_write);
     Some(Usage {
-        input_tokens: input,
+        input_tokens: if separate { input.saturating_add(cached) } else { input.max(cached) },
         output_tokens: output,
         cache_read_tokens: cache_read,
         cache_write_tokens: cache_write,
@@ -1847,6 +2210,17 @@ fn extract_error_text(v: &Value) -> Option<String> {
 // The fake CLIs below are `#!/bin/sh` scripts.
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn cache_usage_includes_separate_input_once() {
+        let separate = serde_json::json!({"input_tokens":10,"cache_read_input_tokens":80,"cache_creation_input_tokens":10});
+        let inclusive = serde_json::json!({"input_tokens":100,"cached_input_tokens":80});
+        let nested = serde_json::json!({"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80}});
+        for value in [separate, inclusive, nested] {
+            let usage = super::parse_usage(&value).unwrap();
+            assert_eq!((usage.input_tokens, usage.cache_read_tokens), (100, 80));
+        }
+    }
+
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -1861,6 +2235,84 @@ mod tests {
             "kind = \"cli_sub\"\ndriver = \"{driver}\"\nmodel_family = \"x\"\nmodel = \"default\"\nbinary = \"/bin/true\"\n"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn audit_reads_are_scoped_and_do_not_inherit_extra_tools() {
+        let mut slot = slot_from_toml("claude-code");
+        slot.extra_args = vec!["--dangerously-skip-permissions".into()];
+        let req = ChatRequest {
+            audit_root: Some("fixture".into()),
+            ..Default::default()
+        };
+        let inv = build_invocation(CliKind::ClaudeCode, "test", &slot, &req);
+        assert_eq!(inv.cwd, req.audit_root);
+        assert!(inv.args.iter().any(|a| a == "--restricted"));
+        assert!(
+            inv.args
+                .windows(2)
+                .any(|a| a == ["--tools", "Read,Glob,Grep"])
+        );
+        assert!(!inv.args.contains(&slot.extra_args[0]));
+        for tool in ["Read", "Grep", "Glob"] {
+            assert!(
+                inv.args
+                    .iter()
+                    .any(|arg| arg.contains(&format!("{tool}(./runtime/**)")))
+            );
+        }
+    }
+
+    #[test]
+    fn every_reviewer_can_run_commands_in_a_throwaway_copy() {
+        let args = |kind: CliKind, driver: &str, review_copy: bool| {
+            let req = ChatRequest {
+                audit_root: Some("fixture".into()),
+                review_copy,
+                ..Default::default()
+            };
+            build_invocation(kind, "s", &slot_from_toml(driver), &req)
+                .args
+                .join(" ")
+        };
+        let claude = args(CliKind::ClaudeCode, "claude-code", true);
+        assert!(claude.contains("--tools Read,Glob,Grep,Bash"));
+        assert!(claude.contains(r#""allowUnsandboxedCommands":false"#));
+        assert!(!args(CliKind::ClaudeCode, "claude-code", false).contains("Bash"));
+        assert!(args(CliKind::CodexCli, "codex-cli", true).contains("--sandbox workspace-write"));
+        assert!(args(CliKind::CodexCli, "codex-cli", false).contains("--sandbox read-only"));
+        let grok = args(CliKind::GrokBuild, "grok-build", true);
+        assert!(grok.contains("--sandbox read-only") && !grok.contains("--deny Bash "));
+        assert!(!grok.contains("--deny Edit"));
+        let agy = args(CliKind::AntigravityCli, "antigravity-cli", true);
+        assert!(agy.contains("--sandbox") && agy.contains("command(git push)"));
+        for args in [&claude, &grok, &agy] {
+            assert!(!args.contains("dangerously") && !args.contains("--always-approve"));
+        }
+    }
+
+    #[test]
+    fn writes_need_a_named_throwaway_copy() {
+        let args = |kind: CliKind, driver: &str, root: bool, review_copy: bool| {
+            let req = ChatRequest {
+                audit_root: root.then(|| "fixture".into()),
+                review_copy,
+                ..Default::default()
+            };
+            build_invocation(kind, "s", &slot_from_toml(driver), &req)
+                .args
+                .join(" ")
+        };
+        for (root, copy) in [(true, false), (false, false), (false, true)] {
+            let grok = args(CliKind::GrokBuild, "grok-build", root, copy);
+            for tool in ["Edit", "Write", "Bash", "MCPTool"] {
+                assert!(grok.contains(&format!("--deny {tool}")), "{tool}");
+            }
+            assert!(
+                args(CliKind::CodexCli, "codex-cli", root, copy).contains("--sandbox read-only")
+            );
+            assert!(!args(CliKind::ClaudeCode, "claude-code", root, copy).contains("Bash"));
+        }
     }
 
     #[test]
@@ -2883,6 +3335,77 @@ chain = ["grok-old", "grok-new"]
         assert_eq!(resp.response.usage.unwrap().input_tokens, 20);
     }
 
+    /// Reviews open with a sentence, use tools, then give the verdict. Without a
+    /// boundary the two were glued ("git tracking.APPROVED") and five approvals
+    /// were once read as rejections.
+    #[tokio::test]
+    async fn grok_text_after_a_tool_call_starts_a_new_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = write_script(
+            dir.path(),
+            "fake-grok-review",
+            r#"cat >/dev/null
+printf '{"type":"tool_call","toolName":"list_dir"}\n'
+printf '{"type":"text","data":"I will check git "}\n'
+printf '{"type":"text","data":"tracking."}\n'
+printf '{"type":"tool_call","toolName":"read_file"}\n'
+printf '{"type":"thought","data":"ok"}\n'
+printf '{"type":"text","data":"APPRO"}\n'
+printf '{"type":"text","data":"VED"}\n'
+printf '{"type":"end","stopReason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}\n'"#,
+        );
+        let accounts = format!(
+            "[slots.grok]\nkind = \"cli_sub\"\ndriver = \"grok-build\"\nmodel_family = \"xai\"\nmodel = \"default\"\nbinary = \"{fake}\"\n"
+        );
+        let routing = r#"
+[global]
+max_delegation_depth = 2
+max_review_rounds = 3
+default_task_budget_usd = 0.0
+
+[roles.chat]
+strategy = "subscription_first"
+chain = ["grok"]
+"#;
+        let (ledger, router) = router_with_config(dir.path(), &accounts, routing).await;
+        ledger
+            .insert_task(&NewTask {
+                task_id: "tsk_boundary",
+                root_task_id: "tsk_boundary",
+                parent_task_id: None,
+                role: "chat",
+                objective: "review",
+                status: TaskStatus::Running,
+                sensitivity: Sensitivity::Standard,
+            })
+            .await
+            .unwrap();
+        let req = ChatRequest {
+            messages: vec![Message::user("review")],
+            ..ChatRequest::default()
+        };
+        let resp = router
+            .call("tsk_boundary", &RouteQuery::role("chat"), &req, &mut |_| {})
+            .await
+            .unwrap();
+        let parts = &resp.response.parts;
+        let [
+            ..,
+            nexus_router::Part::Reasoning(boundary),
+            nexus_router::Part::Text(last),
+        ] = parts.as_slice()
+        else {
+            panic!("no boundary before the verdict: {parts:?}");
+        };
+        assert_eq!(boundary.text, "[codex:message_boundary]");
+        assert_eq!(last, "APPROVED");
+        let boundaries = parts
+            .iter()
+            .filter(|p| matches!(p, nexus_router::Part::Reasoning(r) if r.text == boundary.text))
+            .count();
+        assert_eq!(boundaries, 1);
+    }
+
     #[tokio::test]
     async fn hermes_credit_error_fails_over_and_replay_gap_is_stitched() {
         let dir = tempfile::tempdir().unwrap();
@@ -3066,6 +3589,128 @@ chain = ["grok-empty"]
             .await
             .unwrap_err();
         assert!(format!("{err:?}").contains("empty"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn claude_tool_activity_is_visible_without_replaying_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = write_script(
+            dir.path(),
+            "fake-tools",
+            r#"cat >/dev/null
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"checking"}}}' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"private"}}]}}' '{"type":"result","subtype":"success","result":"done"}'"#,
+        );
+        let slot: SlotSpec = toml::from_str(&format!(
+            "kind = \"cli_sub\"\ndriver = \"claude-code\"\nmodel_family = \"claude\"\nmodel = \"default\"\nbinary = \"{fake}\"\nprofile_dir = \"{}\"",dir.path().display()
+        )).unwrap();
+        let mut events = Vec::new();
+        run_cli_worker_in_worktree_streaming(
+            &slot,
+            dir.path(),
+            &ChatRequest::default(),
+            WorkerRun::default(),
+            |ev| events.push(format!("{ev:?}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            events.iter().filter(|x| x.contains("[tool:Read]")).count(),
+            1
+        );
+        assert!(
+            events
+                .iter()
+                .all(|x| !x.contains("private") && !x.contains("ToolCall"))
+        );
+    }
+
+    async fn run_fake_claude_with_a_background_job(
+        after_first_result: &str,
+        watch: Option<(&Arc<WorkerActivity>, std::time::Duration)>,
+    ) -> Result<(String, Option<Usage>), ProviderError> {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("claude-work");
+        std::fs::create_dir_all(&profile).unwrap();
+        let body = format!(
+            "{}\n{after_first_result}",
+            r#"cat >/dev/null
+printf '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash"}]}\n'
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"started. "}]}}\n'
+printf '{"type":"result","subtype":"success","usage":{"input_tokens":1,"output_tokens":1}}\n'"#
+        );
+        let fake = write_script(dir.path(), "fake-claude-background", &body);
+        let slot: SlotSpec = toml::from_str(&format!(
+            "kind = \"cli_sub\"\ndriver = \"claude-code\"\nmodel_family = \"claude\"\nmodel = \"default\"\nbinary = \"{fake}\"\nprofile_dir = \"{}\"",
+            profile.display()
+        ))
+        .unwrap();
+        let req = ChatRequest {
+            messages: vec![Message::user("render")],
+            ..ChatRequest::default()
+        };
+        let run = WorkerRun {
+            session: None,
+            watch,
+        };
+        run_cli_worker_in_worktree_streaming(&slot, dir.path(), &req, run, |_| {}).await
+    }
+
+    /// A turn that leaves a background job running reports `result`, stays alive
+    /// and reports again when the job ends. Killing it at the first `result` failed
+    /// healthy swarm workers.
+    #[tokio::test]
+    async fn claude_with_a_background_job_is_not_killed_at_the_first_result() {
+        let (text, usage) = run_fake_claude_with_a_background_job(
+            r#"sleep 6
+printf '{"type":"system","subtype":"background_tasks_changed","tasks":[]}\n'
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"job done"}]}}\n'
+printf '{"type":"result","subtype":"success","usage":{"input_tokens":12,"output_tokens":4}}\n'"#,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            text.contains("started.") && text.contains("job done"),
+            "{text}"
+        );
+        assert_eq!(usage.unwrap().input_tokens, 12);
+    }
+
+    #[tokio::test]
+    async fn claude_with_a_background_job_that_never_ends_does_not_hang() {
+        let err = run_fake_claude_with_a_background_job("exec sleep 40", None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("background job"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_watched_worker_that_answered_is_done_even_if_it_left_a_program_open() {
+        let activity = Arc::new(WorkerActivity::default());
+        let silence = std::time::Duration::from_millis(800);
+        let (text, usage) =
+            run_fake_claude_with_a_background_job("exec sleep 40", Some((&activity, silence)))
+                .await
+                .unwrap();
+        assert!(text.contains("started."), "{text}");
+        assert!(usage.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_watched_worker_that_went_back_to_work_and_hung_is_not_done() {
+        let activity = Arc::new(WorkerActivity::default());
+        let silence = std::time::Duration::from_millis(800);
+        let again = r#"printf '{"type":"assistant","message":{"content":[]}}\n'; exec sleep 40"#;
+        let err = run_fake_claude_with_a_background_job(again, Some((&activity, silence)))
+            .await
+            .unwrap_err();
+        assert!(err.detail().starts_with(WORKER_HUNG), "{err}");
+
+        let activity = Arc::new(WorkerActivity::default());
+        let failed = r#"printf '{"type":"error","message":"boom"}\n'; exec sleep 40"#;
+        run_fake_claude_with_a_background_job(failed, Some((&activity, silence)))
+            .await
+            .unwrap_err();
     }
 }
 

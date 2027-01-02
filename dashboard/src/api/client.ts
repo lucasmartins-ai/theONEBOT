@@ -99,6 +99,8 @@ export interface SlotStatus {
   max_concurrency?: number;
   in_flight?: number;
   window_5h_call_cap?: number | null;
+  daily_call_cap?: number | null;
+  daily_token_cap?: number | null;
   calls_5h?: number;
   tokens_5h?: number;
   calls_24h?: number;
@@ -631,6 +633,7 @@ export interface TokenWindowTelemetry {
   tokens_in: number;
   tokens_out: number;
   cache_read_tokens: number;
+  cache_write_tokens?: number;
   cache_hit_ratio: number;
   cost_usd: number;
 }

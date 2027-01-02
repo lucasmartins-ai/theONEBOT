@@ -611,7 +611,17 @@ fn spawn_recovery_sweep(
                 .await
             {
                 Ok(None) => {}
-                Ok(Some(_)) => continue,
+                Ok(Some(node)) => {
+                    if trigger == "quota_wakeup"
+                        && item.task.status == nexus_protocol::TaskStatus::SuspendedQuota
+                        && let Some(id) = item.task.project_id.as_deref()
+                        && let Some(project) = state.resolve_project_spec(id).await
+                        && let Err(e) = state.swarm_runner.wake_due_node(&node, &project).await
+                    {
+                        tracing::warn!(error = %e, "swarm quota recovery failed");
+                    }
+                    continue;
+                }
                 Err(e) => {
                     tracing::warn!(
                         task_id = %item.task.task_id,

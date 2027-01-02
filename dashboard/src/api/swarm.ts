@@ -254,12 +254,14 @@ export const swarmApi = {
   createSwarm: (projectId: string, body: CreateSwarmInput) =>
     call<SwarmSnapshot>(`/api/v1/projects/${encodeURIComponent(projectId)}/swarms`, {
       method: 'POST',
+      headers: { Prefer: 'respond-async' },
       body: JSON.stringify(body),
     }),
 
   dispatchSwarm: (body: DispatchSwarmInput) =>
     call<DispatchSwarmResponse>('/api/v1/swarms/dispatch', {
       method: 'POST',
+      headers: { Prefer: 'respond-async' },
       body: JSON.stringify(body),
     }),
 

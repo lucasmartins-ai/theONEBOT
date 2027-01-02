@@ -346,3 +346,29 @@ cost_per_1m_out = 75.0
         "pool-b should get half the calls (max weight, not sum): {counts:?}"
     );
 }
+
+#[tokio::test]
+async fn cache_affinity_does_not_promote_output_only_paid_slot() {
+    let paid = Mock::start(|_| text_reply(&["paid"], 10, 2)).await;
+    let free = Mock::start(|_| text_reply(&["free"], 10, 2)).await;
+    let accounts = format!(r#"
+[slots.free]
+kind = "local"
+provider = "openai-compat"
+model_family = "fam-a"
+model = "m-a"
+base_url = "{}"
+[slots.paid]
+kind = "local"
+provider = "openai-compat"
+model_family = "fam-b"
+model = "m-b"
+base_url = "{}"
+cost_per_1m_out = 60.0
+"#, free.base_url, paid.base_url);
+    let f = fixture(config_with_strategy(&accounts, "dilute_quota", &["free", "paid"]), &[]).await;
+    let mut q = RouteQuery::role("triage");
+    q.cache_affinity_slot = Some("paid");
+    let out = f.router.call("t1", &q, &ask(), &mut |_| {}).await.unwrap();
+    assert_eq!(out.slot_id, "free");
+}

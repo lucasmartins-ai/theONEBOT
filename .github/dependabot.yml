@@ -5,6 +5,8 @@ updates:
     schedule:
       interval: weekly
 
+  # npm does not update bun.lock, which ci.yml installs frozen: run `bun install`
+  # in dashboard/ on these pull requests and commit the lockfile.
   - package-ecosystem: npm
     directory: /dashboard
     schedule:

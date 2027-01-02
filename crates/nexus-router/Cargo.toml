@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+chrono.workspace = true
 nexus-ledger.workspace = true
 nexus-protocol.workspace = true
 nexus-security.workspace = true

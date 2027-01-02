@@ -2,6 +2,9 @@
 
 use nexus_router::{ProviderError, sanitize};
 
+/// Starts the detail of a failure where the CLI was killed, not where it gave up.
+pub const KILLED_BY_SIGNAL: &str = "cli terminated by signal";
+
 /// Classifies a CLI subscription failure (non-zero exit or JSON error payload)
 /// into the router's [`ProviderError`] taxonomy so the circuit breaker handles
 /// CLI quota windows and expired logins identically to HTTP APIs.
@@ -21,8 +24,11 @@ pub fn classify_cli_failure(
     let raw = if parts.is_empty() {
         match exit_code {
             Some(c) => format!("cli exited with status {c}"),
-            None => "cli terminated by signal".to_owned(),
+            None => KILLED_BY_SIGNAL.to_owned(),
         }
+    } else if exit_code.is_none() && stdout_error.is_none() {
+        // Warnings on stderr must not hide how it ended.
+        format!("{KILLED_BY_SIGNAL} | {}", parts.join(" | "))
     } else {
         parts.join(" | ")
     };

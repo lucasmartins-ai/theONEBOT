@@ -2651,7 +2651,7 @@ impl DaemonState {
                         role: &decision.role,
                         live_override,
                         project_override: None,
-                        exclude_family: None,
+                        exclude_families: &[],
                         cache_affinity_slot: None,
                         sensitivity: Sensitivity::Standard,
                     };
