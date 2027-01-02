@@ -693,7 +693,11 @@ mod tests {
             let text = String::from_utf8(out.unwrap().stdout).unwrap();
             text.trim().parse().unwrap()
         };
-        assert!(grandchild(background_command("sh")) < grandchild(command("sh")));
+        // What an app in use runs at (`BASEPRI_DEFAULT`). Not the caller's own level: a CI
+        // runner or a daemon may already be lowered, and then both would be equal.
+        const APPS_IN_USE: i32 = 31;
+        let (lowered, caller) = (grandchild(background_command("sh")), grandchild(command("sh")));
+        assert!(lowered < APPS_IN_USE, "lowered {lowered}, caller {caller}");
         for missing in ["nexus-no-such-cli", "/nonexistent/claude"] {
             let error = background_command(missing).spawn().unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::NotFound, "{missing}");
